@@ -9,13 +9,13 @@
 ---
 
 ## 바로가기
-[1. 프로젝트 소개](#project-intro)
-[2. 주요 기능](#main-features)
-[3. 개발 환경 & 기술 스택](#tech-stack)
-[4. 프로젝트 아키텍처](#architecture)
-[5. 핵심 구현 포인트](#implementation)
-[6. 검증 현황](#verification)
-[7. 현재 한계](#limitations)
+[1. 프로젝트 소개](#project-intro)  
+[2. 주요 기능](#main-features)  
+[3. 개발 환경 & 기술 스택](#tech-stack)  
+[4. 프로젝트 아키텍처](#architecture)  
+[5. 핵심 구현 포인트](#implementation)  
+[6. 검증 현황](#verification)  
+[7. 현재 한계](#limitations)  
 
 ---
 
