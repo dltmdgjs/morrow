@@ -1,2 +1,524 @@
-# Fit-Buddy
-AI 건강 코칭 앱
+# AI 기반 건강 코칭 서비스
+
+사용자의 **식단·운동·체중 기록을 통합 관리**하고, 실제 기록과 공식 건강 지식을 활용해 AI 코칭을 제공하는 Android 기반 건강 관리 서비스입니다.
+
+단순 기록 기능에 그치지 않고, 사용자의 행동을 기록하고 이해한 뒤 AI 피드백과 보상 구조로 다시 행동을 이어가도록 만드는 것을 목표로 개발했습니다.
+
+> **건강 기록 → 통계/요약 → AI 코칭 → 공식 건강 지식 검색 → 행동 지속**
+
+---
+
+## 바로가기
+[1. 프로젝트 소개](#project-intro)
+[2. 주요 기능](#main-features)
+[3. 개발 환경 & 기술 스택](#tech-stack)
+[4. 프로젝트 아키텍처](#architecture)
+[5. 핵심 구현 포인트](#implementation)
+[6. 검증 현황](#verification)
+[7. 현재 한계](#limitations)
+
+---
+
+<a id="project-intro"></a>
+
+## 1. 프로젝트 소개
+
+기존 건강 기록 서비스는 기록 자체에 기능이 집중되어 있어, 사용자가 기록한 데이터를 이후 행동으로 연결하기 어렵다는 점에 주목했습니다.
+
+이 프로젝트는 사용자가 입력한 식단, 운동, 체중 기록을 서버에서 통합 관리하고, 이를 AI가 읽어 최근 상태를 요약하거나 질문에 답할 수 있도록 구성했습니다. 또한 건강 행동을 꾸준히 이어갈 수 있도록 XP, Level, Streak, Achievement를 적용했습니다.
+
+AI 기능은 두 종류의 데이터를 구분해 사용합니다.
+
+- **개인 건강 데이터**: MySQL에 저장된 사용자의 식단, 운동, 체중 기록
+- **공개 건강 지식**: PostgreSQL + pgvector에 저장된 공식 건강 문서
+
+개인 기록을 벡터 DB에 저장하거나 Embedding 입력으로 사용하지 않고, 개인 데이터와 공개 지식을 분리해 처리합니다.
+
+### 핵심 특징
+
+- Android ↔ Spring Boot ↔ MySQL 기반 End-to-End 건강 기록 서비스
+- 식단·운동·체중 CRUD 및 통계
+- AI 건강 브리핑 및 대화형 AI Coach
+- 사용자 건강 기록을 조회하는 Tool Calling
+- 음식 사진 인식 후 FoodMaster 기반 검증 및 기록
+- XP / Level / Streak / Achievement 기반 Gamification
+- 공식 건강 문서 기반 RAG
+- AI 응답의 Evidence / Source / 숫자 Claim 검증
+- JWT 기반 인증 및 회원별 데이터 접근 제어
+
+---
+
+<a id="main-features"></a>
+
+## 2. 주요 기능
+
+### 2.1 건강 기록 관리
+
+#### 식단
+
+- 날짜별 식사 기록
+- FoodMaster 기반 음식 검색
+- 섭취량에 따른 영양 정보 비례 계산
+- 기록 당시 영양 정보를 Snapshot으로 저장
+
+#### 운동
+
+- ExerciseMaster 기반 운동 기록
+- 운동 시간 관리
+- MET 기반 소모 칼로리 계산
+- 기록 당시 체중을 기준으로 계산 결과 저장
+
+#### 체중
+
+- 날짜별 체중 기록
+- 동일 날짜 Upsert
+- 이전 기록 대비 변화 확인
+- 초기 프로필 체중과 기록 연동
+
+#### 통계
+
+- 날짜별 식단·운동·체중 통합 조회
+- 캘린더 기록 여부 표시
+- 최근 영양 섭취 평균
+- 체중 변화 흐름
+- 운동량 및 소모 칼로리 확인
+
+---
+
+### 2.2 음식 사진 인식
+
+음식 사진에서 영양 정보를 AI가 직접 생성하지 않고, 실제 FoodMaster 데이터와 연결해 기록합니다.
+
+```text
+음식 사진
+→ Vision 모델이 음식명 추정
+→ FoodMaster 후보 검색
+→ 사용자가 후보 및 섭취량 확인
+→ 서버에서 영양 정보 계산
+→ FoodRecord 저장
+```
+
+주요 원칙:
+
+- Vision 모델은 음식 식별에 집중
+- kcal / 탄수화물 / 단백질 / 지방 값을 AI가 임의 생성하지 않음
+- 실제 FoodMaster 후보를 사용자에게 제시
+- 사용자가 확인한 데이터만 최종 기록
+- 원본 이미지는 서버에 장기 저장하지 않음
+
+---
+
+### 2.3 AI 건강 브리핑
+
+최근 식단, 운동, 체중 데이터를 기반으로 AI가 건강 상태를 요약합니다.
+
+주요 분석 정보:
+
+- 최근 체중 변화
+- 최근 영양 섭취
+- 최근 운동 기록
+- 최근 7일과 이전 기간 비교
+- 식사 및 운동 패턴
+
+응답은 전체 요약, 체중, 영양, 운동, 데이터 부족 안내 등으로 구분해 제공합니다.
+
+---
+
+### 2.4 AI Coach Chat
+
+건강 기록을 기반으로 AI Coach와 대화할 수 있습니다.
+
+- 대화 저장
+- 최근 대화 Context 유지
+- Cursor 기반 이전 대화 조회
+- `clientRequestId` 기반 중복 요청 방지
+- `PENDING / SUCCEEDED / FAILED` 상태 관리
+- SSE 기반 응답
+- 연결 종료 후에도 서버에서 결과 저장
+- Android 임시 메시지와 서버 결과 동기화
+
+---
+
+### 2.5 Health Tool Calling
+
+AI가 필요한 경우 사용자의 실제 기록을 읽을 수 있습니다.
+
+지원 범위:
+
+- 체중 기록 조회
+- 식단 기록 조회
+- 운동 기록 조회
+- 일별 기록 조회
+- 건강 요약 조회
+
+사용자의 memberId를 AI가 임의로 지정하지 않고, 인증된 회원 Context에서 서버가 바인딩합니다.
+
+또한 앱에 기록이 없다는 사실을 실제 생활에서 해당 행동을 하지 않았다는 의미로 단정하지 않도록 구분합니다.
+
+---
+
+### 2.6 Gamification
+
+건강 결과 자체가 아니라 **기록하고 행동을 지속하는 과정**을 보상합니다.
+
+- XP
+- Level
+- Current Streak
+- Longest Streak
+- Achievement
+- Reward Event
+
+하루 첫 식단, 운동, 체중 기록 등에 대해 서버에서 중복 여부를 확인한 뒤 보상을 지급합니다.
+
+삭제한 기록을 다시 추가해 XP를 반복 획득하거나 동일 보상이 중복 지급되지 않도록 서버에서 관리합니다.
+
+---
+
+### 2.7 AI Coach Home
+
+Home 화면에서 AI Coach와 현재 진행 상태를 함께 확인할 수 있습니다.
+
+- Coach Hero
+- Level / XP
+- Current Streak / Longest Streak
+- 캐릭터 상태 변화
+- AI Chat 진입
+- 오늘의 기록
+- AI 건강 브리핑 진입
+
+Home 진입만으로 AI Provider를 자동 호출하지 않고, 필요한 동작에서만 AI 기능을 사용합니다.
+
+---
+
+### 2.8 Health Knowledge RAG
+
+공식 건강 기준이나 근거가 필요한 질문에는 공개 건강 지식을 검색합니다.
+
+현재 Knowledge Base:
+
+- **Physical Activity Guidelines for Americans, 2nd edition**
+- **The Eatwell Guide**
+
+```text
+사용자 질문
+→ 공개 건강 개념 추출
+→ OpenAI Embedding
+→ PostgreSQL + pgvector
+→ 관련 Section 검색
+→ 근거 검증
+→ AI 답변
+```
+
+개인의 체중, 식단, 운동 기록은 Knowledge DB나 Embedding 입력에 포함하지 않습니다.
+
+---
+
+### 2.9 Grounded AI Response
+
+RAG 검색 결과를 단순히 Prompt에 넣는 방식이 아니라, 최종 응답 전에 서버에서 근거를 검증합니다.
+
+- Evidence ID
+- Source / Section 검증
+- Reviewed Knowledge Candidate
+- 숫자 및 단위 Claim 검증
+- 존재하지 않는 Evidence ID 거절
+- 근거 없는 공식 수치 생성 제한
+- Knowledge 검색 실패 시 모델 기억으로 공식 기준을 임의 보완하지 않는 Fail-Closed
+
+예를 들어 공식 문서에서 특정 기준을 확인할 수 없다면, 다른 운동 권장량을 임의로 가져와 답하지 않도록 제한합니다.
+
+---
+
+### 2.10 인증 및 접근 제어
+
+- Spring Security
+- JWT Access Token / Refresh Token
+- Refresh Token Rotation
+- BCrypt 비밀번호 저장
+- 회원별 데이터 Ownership 검증
+- Android 암호화 Token Storage
+- SSE 인증 처리
+
+---
+
+<a id="tech-stack"></a>
+
+## 3. 개발 환경 & 기술 스택
+
+### Backend
+
+| 구분 | 기술 |
+|---|---|
+| Language | Java 17 |
+| Framework | Spring Boot |
+| ORM | Spring Data JPA |
+| Dynamic Query | QueryDSL |
+| Security | Spring Security, JWT |
+| AI | Spring AI, OpenAI |
+| Main Database | MySQL |
+| Knowledge Database | PostgreSQL |
+| Vector Search | pgvector |
+| API | REST API |
+| Streaming | SSE |
+
+### Android
+
+| 구분 | 기술 |
+|---|---|
+| Language | Java |
+| UI | XML, Material Components |
+| Network | Retrofit, OkHttp |
+| State | ViewModel |
+| Streaming | OkHttp SSE |
+| Token Storage | Encrypted Storage |
+
+### AI / Data
+
+| 구분 | 기술 |
+|---|---|
+| Chat | OpenAI Chat Model |
+| Embedding | OpenAI Embedding |
+| RAG | Spring AI + PostgreSQL + pgvector |
+| Vision | OpenAI Vision |
+| Food Data | FoodMaster |
+| Exercise Data | ExerciseMaster |
+
+### Development / Test
+
+| 구분 | 환경 |
+|---|---|
+| Build | Gradle |
+| Mobile Test | Android Emulator |
+| Backend Test | Spring Test / Integration Test |
+| Database Verification | MySQL, PostgreSQL |
+| RAG Evaluation | TUNING / HOLDOUT Dataset |
+
+---
+
+<a id="architecture"></a>
+
+## 4. 프로젝트 아키텍처
+
+```mermaid
+%%{init: {"flowchart": {"curve": "linear", "nodeSpacing": 35, "rankSpacing": 55}}}%%
+flowchart LR
+
+    subgraph CLIENT["Android Client"]
+        direction TB
+        USER["User"]
+        APP["Android App<br/>Java · XML"]
+        USER --> APP
+    end
+
+    subgraph BACKEND["Spring Boot Backend"]
+        direction TB
+        SECURITY["Spring Security<br/>JWT Access / Refresh"]
+        API["REST API"]
+        CHAT["AI Coach Chat"]
+        HEALTH["Health Domain"]
+        GAME["Gamification"]
+
+        SECURITY --> API
+        API --> HEALTH
+        API --> CHAT
+        HEALTH --> GAME
+    end
+
+    subgraph SERVICE["Health Services"]
+        direction TB
+        FOOD["Food<br/>FoodMaster"]
+        EXERCISE["Exercise<br/>ExerciseMaster"]
+        WEIGHT["Weight"]
+        STATS["Daily Record<br/>Statistics"]
+        TOOLS["Health Tool Calling"]
+    end
+
+    subgraph AI_LAYER["AI / RAG"]
+        direction TB
+        OPENAI["Spring AI / OpenAI"]
+        VISION["Vision<br/>Food Recognition"]
+        RETRIEVER["Health Knowledge Retriever"]
+        EMBEDDING["OpenAI Embedding"]
+        VALIDATOR["Grounding Validator"]
+
+        RETRIEVER --> EMBEDDING
+        RETRIEVER --> VALIDATOR
+    end
+
+    subgraph DATA["Data Layer"]
+        direction TB
+        MYSQL[("MySQL<br/>User Health Data")]
+        PG[("PostgreSQL + pgvector<br/>Public Health Knowledge")]
+    end
+
+    APP -->|"REST"| SECURITY
+    APP -->|"SSE"| CHAT
+    APP -->|"Food Photo"| VISION
+
+    HEALTH --> FOOD
+    HEALTH --> EXERCISE
+    HEALTH --> WEIGHT
+    HEALTH --> STATS
+
+    FOOD --> MYSQL
+    EXERCISE --> MYSQL
+    WEIGHT --> MYSQL
+    STATS --> MYSQL
+    GAME --> MYSQL
+
+    CHAT --> TOOLS
+    TOOLS --> MYSQL
+
+    CHAT --> OPENAI
+    CHAT --> RETRIEVER
+    VISION --> OPENAI
+    VISION --> FOOD
+
+    EMBEDDING --> OPENAI
+    RETRIEVER --> PG
+    PG --> RETRIEVER
+    VALIDATOR --> CHAT
+```
+
+### 데이터 저장 영역
+
+#### MySQL
+
+사용자의 서비스 데이터를 저장합니다.
+
+- Member
+- Weight
+- Food
+- Exercise
+- Chat
+- Gamification
+
+#### PostgreSQL + pgvector
+
+공개 건강 지식 검색에만 사용합니다.
+
+- 건강 지침 원문 Metadata
+- Section Chunk
+- Embedding Vector
+- Source Information
+
+---
+
+<a id="implementation"></a>
+
+## 5. 핵심 구현 포인트
+
+### 5.1 개인 데이터와 RAG 데이터 분리
+
+개인 건강 기록과 공개 건강 지식을 서로 다른 DB와 흐름으로 처리했습니다.
+
+```text
+개인 기록
+→ MySQL
+→ Health Tool
+→ AI Chat
+
+공개 건강 지식
+→ PostgreSQL + pgvector
+→ Retriever
+→ Grounding
+→ AI Chat
+```
+
+사용자의 개인 기록을 Embedding Query에 포함하지 않도록 분리했습니다.
+
+### 5.2 서버를 Source of Truth로 사용
+
+Android 화면 상태만 수정하지 않고, 기록 저장 후 서버 데이터를 다시 조회해 실제 저장 상태를 기준으로 화면을 갱신합니다.
+
+AI, Gamification, 건강 기록 역시 서버에서 계산·검증된 값을 기준으로 처리합니다.
+
+### 5.3 비동기 응답과 중복 요청 처리
+
+AI Chat에서 네트워크 재연결이나 중복 요청으로 같은 응답이 여러 번 저장되지 않도록 `clientRequestId`를 사용합니다.
+
+서버에서는 요청 상태를 `PENDING / SUCCEEDED / FAILED`로 구분하고, SSE 연결이 종료되어도 AI 처리 결과를 저장할 수 있도록 구성했습니다.
+
+### 5.4 AI 결과를 그대로 신뢰하지 않는 구조
+
+Vision과 RAG 모두 AI 결과를 바로 서비스 데이터로 사용하지 않습니다.
+
+- Vision → FoodMaster 후보 검증
+- RAG → Evidence / Source / Section 검증
+- 숫자 Claim → 검색 근거 확인
+- 개인 기록 → 실제 MySQL Tool 결과 사용
+
+AI는 판단과 대화를 돕지만, 실제 서비스 데이터와 공식 근거는 별도로 검증합니다.
+
+---
+
+<a id="verification"></a>
+
+## 6. 검증 현황
+
+4.8.1 기준으로 다음 회귀 및 실제 연동 검증을 수행했습니다.
+
+### Backend
+
+- Spring Test: **651**
+- Failures: **0**
+- Errors: **0**
+
+### Android
+
+- JVM Test: **229**
+- Device Regression Test: **51**
+- `assembleDebug` 성공
+
+### 실제 Android E2E
+
+실제 Android → Spring → MySQL / PostgreSQL → OpenAI → SSE → Android 흐름으로 다음 시나리오를 확인했습니다.
+
+- 일반 성인 운동 공식 지침 검색
+- 영양 지침 검색
+- 개인 운동 기록 없음 처리
+- 개인 운동 기록 + 공식 지침 비교
+- 서비스 범위 밖 질문 차단
+- Prompt Injection 차단
+- 근거 없는 정확한 수치 요청 제한
+- Knowledge DB 장애 시 Fail-Closed
+
+RAG 검색 평가는 TUNING / HOLDOUT Dataset을 분리해 진행했습니다.
+
+---
+
+<a id="limitations"></a>
+
+## 7. 현재 한계
+
+### Chat Intent Routing
+
+4.8.1에서 RAG와 Scope Guard를 추가한 이후 일부 자연스러운 기존 Chat 요청이 지나치게 제한적으로 처리되는 문제가 확인되었습니다.
+
+예:
+
+- 가벼운 메뉴 추천
+- 자연스러운 건강 코칭
+- 운동 기록 요청
+- 앱 기능과 기록 행동이 함께 포함된 요청
+- 개발 환경이 생활 배경으로 등장하는 건강 질문
+- 일부 짧은 영어 후속 질문
+
+현재는 **기존 AI Chat을 기본 흐름으로 유지하고, 공식 건강 근거가 필요한 경우에만 RAG를 사용하도록 Chat / Knowledge Intent Routing을 개선 중**입니다.
+
+해당 기능은 아직 완료되지 않았기 때문에 이 README에서는 구현 완료 기능으로 포함하지 않았습니다.
+
+### Knowledge 범위
+
+현재 RAG는 제한된 공식 건강 문서를 대상으로 합니다.
+
+새 문서나 Section은 검토 및 Grounding Candidate 갱신 없이 자동으로 답변 근거에 포함하지 않습니다.
+
+### 의료 기능
+
+본 프로젝트는 의료 진단, 처방 또는 응급 판단을 목적으로 하지 않습니다.
+
+고위험 의료 요청은 일반 건강 코칭과 분리해 제한적으로 처리합니다.
+
+---
+
