@@ -52,6 +52,7 @@ import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.ViewMatchers.*;
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.*;
 import retrofit2.Call;
 import retrofit2.Callback;
@@ -77,7 +78,7 @@ public final class RichDiningLayoutTest {
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState state = new ViewModelProvider(activity).get(NearbyRestaurantsActivity.NearbyState.class);
                 state.result = NearbyRestaurantsActivity.PlacesResult.parse(fixture());
-                state.consented = true; state.stage = NearbyRestaurantsActivity.Stage.RESULTS; state.tab = 1; state.revision++; state.emit();
+                state.consented = true; state.stage = NearbyRestaurantsActivity.Stage.RESULTS; state.revision++; state.emit();
                 addBanner(activity); assertNoPhotoFetch(activity);
             });
             readable("반경 1.5km · 거리·평점 참고 순");
@@ -87,9 +88,11 @@ public final class RichDiningLayoutTest {
             readable("목표·기록 참고 메뉴");
             readable("• 검증용 이유: 출처에 있는 1회 분량과 입력한 목표를 비교한 예시입니다.");
             readable("열량 630 kcal");
+            navigateCard("다음 식당", "2 / 2");
             readable("평점 정보 없음 · 리뷰 수 미확인");
             readable("주변 식당 후보");
             host.onActivity(RichDiningLayoutTest::assertNoPhotoFetch);
+            navigateCard("이전 식당", "1 / 2");
             onView(allOf(withText("제공자 정보"), isClickable())).perform(revealPhysicalTarget(), click());
             onView(withText("사진 제공자 정보")).inRoot(isDialog()).check(matches(isDisplayed()));
             onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click());
@@ -128,7 +131,7 @@ public final class RichDiningLayoutTest {
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState state = new ViewModelProvider(activity).get(NearbyRestaurantsActivity.NearbyState.class);
                 state.result = NearbyRestaurantsActivity.PlacesResult.parse(fixture());
-                state.consented = true; state.stage = NearbyRestaurantsActivity.Stage.RESULTS; state.tab = 1; state.revision++; state.emit();
+                state.consented = true; state.stage = NearbyRestaurantsActivity.Stage.RESULTS; state.revision++; state.emit();
                 addBanner(activity);
                 for (View view : views(activity.getWindow().getDecorView())) if (view instanceof RestaurantPhotoPanel) {
                     RestaurantPhotoPanel original = (RestaurantPhotoPanel) view;
@@ -167,6 +170,49 @@ public final class RichDiningLayoutTest {
                 assertNull("A late callback must not restore a stopped photo", read(panel[0], "bitmap", Bitmap.class));
                 assertResultIntact(activity);
             });
+        } finally { worker.shutdownNow(); }
+    }
+
+    @Test public void changingRestaurantCancelsItsPhotoAndIgnoresAResponseForTheRemovedCard() throws Exception {
+        ControlledPhotos source = new ControlledPhotos();
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        final RestaurantPhotoPanel[] oldPanel = {null};
+        try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
+            host.onActivity(activity -> {
+                NearbyRestaurantsActivity.NearbyState state = new ViewModelProvider(activity).get(NearbyRestaurantsActivity.NearbyState.class);
+                state.result = NearbyRestaurantsActivity.PlacesResult.parse(fixture());
+                state.consented = true; state.stage = NearbyRestaurantsActivity.Stage.RESULTS; state.revision++; state.emit();
+                addBanner(activity);
+                for (View view : views(activity.getWindow().getDecorView())) if (view instanceof RestaurantPhotoPanel) {
+                    RestaurantPhotoPanel original = (RestaurantPhotoPanel) view;
+                    ViewGroup parent = (ViewGroup) original.getParent(); int index = parent.indexOfChild(original);
+                    original.dispose(); parent.removeView(original);
+                    oldPanel[0] = new RestaurantPhotoPanel(activity, source, "검증용 사진 · 실제 식당 사진 아님",
+                            state.result.places.get(0).photos, worker, () -> true,
+                            (title, url) -> fail("Fixture must not open external services"));
+                    parent.addView(oldPanel[0], index);
+                    java.util.List<RestaurantPhotoPanel> registered = read(activity, "photoPanels", java.util.List.class);
+                    registered.remove(original); registered.add(oldPanel[0]); break;
+                }
+                assertNotNull(oldPanel[0]); assertEquals(0, source.requests);
+            });
+            onView(allOf(withText("사진 보기"), isClickable())).perform(scrollTo(), click());
+            assertEquals(1, source.requests);
+            FixtureCall pending = source.call;
+            HealthGateway.Callback<byte[]> late = source.callback;
+            navigateCard("다음 식당", "2 / 2");
+            assertTrue("Removing a card must cancel its pending photo request", pending.cancelled);
+            byte[] image = tinySyntheticImage();
+            host.onActivity(activity -> {
+                late.onSuccess(image);
+                assertNull("A photo for a removed card must never be restored", read(oldPanel[0], "bitmap", Bitmap.class));
+                assertResultIntact(activity);
+                NearbyRestaurantsActivity.NearbyState value = new ViewModelProvider(activity).get(NearbyRestaurantsActivity.NearbyState.class);
+                assertSame(value.result.places.get(1), value.selected);
+            });
+            navigateCard("이전 식당", "1 / 2");
+            host.onActivity(RichDiningLayoutTest::assertNoPhotoFetch);
+            assertEquals("Returning to a card must not automatically fetch its photo", 1, source.requests);
         } finally { worker.shutdownNow(); }
     }
 
@@ -220,6 +266,20 @@ public final class RichDiningLayoutTest {
 
     private static void readable(String text) {
         onView(withText(text)).perform(scrollTo()).check(matches(isDisplayed()));
+    }
+
+    private static void navigateCard(String description, String expectedPosition) {
+        onView(withContentDescription(description)).perform(scrollTo(), click());
+        onView(withTagValue(is((Object) "restaurant-card-position"))).perform(new ViewAction() {
+            @Override public Matcher<View> getConstraints() { return isAssignableFrom(TextView.class); }
+            @Override public String getDescription() { return "wait for the restaurant card transition to finish"; }
+            @Override public void perform(UiController controller, View view) {
+                long deadline = SystemClock.uptimeMillis() + 1500;
+                while (!expectedPosition.contentEquals(((TextView) view).getText()) && SystemClock.uptimeMillis() < deadline)
+                    controller.loopMainThreadForAtLeast(20);
+                assertEquals(expectedPosition, ((TextView) view).getText().toString());
+            }
+        }).check(matches(withText(expectedPosition)));
     }
 
     private static ViewAction revealPhysicalTarget() {

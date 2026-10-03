@@ -64,4 +64,29 @@ public final class NearbyRestaurantsActivityTest {
         assertFalse(NearbyRestaurantsActivity.Place.validCoordinates(90.1, 0));
         assertFalse(NearbyRestaurantsActivity.Place.validCoordinates(0, -180.1));
     }
+
+    @Test public void cardSelectionUsesCurrentResultsAndRejectsInvalidOrClearedIndexes() {
+        NearbyRestaurantsActivity.NearbyState state = new NearbyRestaurantsActivity.NearbyState();
+        assertEquals(-1, state.selectedIndex());
+        assertFalse(state.selectPlace(0));
+        state.result = NearbyRestaurantsActivity.PlacesResult.parse(json(
+                "{\"ranking\":\"PERSONALIZED_MENU_REFERENCE\",\"restaurants\":["
+                        + "{\"placeId\":\"first\",\"name\":\"Synthetic A\",\"distanceMeters\":900},"
+                        + "{\"placeId\":\"second\",\"name\":\"Synthetic B\",\"distanceMeters\":80}]}"));
+        assertEquals(0, state.selectedIndex());
+        assertTrue(state.selectPlace(1));
+        assertSame(state.result.places.get(1), state.selected);
+        assertEquals(1, state.selectedIndex());
+        assertFalse(state.selectPlace(-1));
+        assertFalse(state.selectPlace(2));
+        assertSame(state.result.places.get(1), state.selected);
+        state.selected = NearbyRestaurantsActivity.Place.parse(json("{\"name\":\"Old response item\"}"));
+        assertEquals("An item from another response must never produce a stale index", 0, state.selectedIndex());
+        assertTrue(state.selectPlace(0));
+        state.cleared = true;
+        assertFalse(state.selectPlace(1));
+        assertSame(state.result.places.get(0), state.selected);
+        state.result = NearbyRestaurantsActivity.PlacesResult.empty();
+        assertEquals(-1, state.selectedIndex());
+    }
 }
