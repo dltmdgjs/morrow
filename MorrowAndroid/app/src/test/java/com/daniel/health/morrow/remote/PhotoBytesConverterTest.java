@@ -1,6 +1,8 @@
 package com.daniel.health.morrow.remote;
 
 import java.io.IOException;
+import java.lang.annotation.Annotation;
+import java.lang.reflect.GenericArrayType;
 import okhttp3.MediaType;
 import okhttp3.ResponseBody;
 import okio.Buffer;
@@ -9,6 +11,19 @@ import static org.junit.Assert.*;
 
 /** Synthetic headers only. Image decoding is a separate Android boundary. */
 public final class PhotoBytesConverterTest {
+    @Test public void resolvesClassAndAndroidGenericArrayTypeBeforeJsonConverter() throws Exception {
+        PhotoBytesConverter factory = new PhotoBytesConverter();
+        GenericArrayType androidBytes = () -> byte.class;
+        for (java.lang.reflect.Type type : new java.lang.reflect.Type[]{byte[].class, androidBytes}) {
+            retrofit2.Converter<ResponseBody, ?> converter = factory.responseBodyConverter(type, new Annotation[0], null);
+            assertNotNull("Primitive array reflection must select the binary converter", converter);
+            byte[] bytes = fixture("image/jpeg");
+            assertArrayEquals(bytes, (byte[]) converter.convert(ResponseBody.create(MediaType.get("image/jpeg"), bytes)));
+        }
+        assertNull(factory.responseBodyConverter((GenericArrayType) () -> Byte.class, new Annotation[0], null));
+        assertNull(factory.responseBodyConverter((GenericArrayType) () -> byte[].class, new Annotation[0], null));
+        assertNull(factory.responseBodyConverter(com.google.gson.JsonObject.class, new Annotation[0], null));
+    }
     @Test public void acceptsSupportedMimeAndMatchingMagic() throws Exception {
         for (String mime : new String[]{"image/png", "image/jpeg", "image/webp"}) {
             byte[] bytes = fixture(mime);
