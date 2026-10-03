@@ -6,7 +6,7 @@
 고정 40문항 검색 평가와 현재 에뮬레이터의 실제 Chat 6개 시나리오를 실행했다.
 통신·스트리밍·저장·화면은 통과했지만, 검색 Hit@5 33.33% 및 빈 검색 결과에서 수치/미검색 출처를
 생성하는 문제가 확인되어 **4.8 전체 완료 판정은 여전히 보류**한다.
-최신 실측과 실패 항목은 [2026-09-20 테스트 결과 보고서](/Users/daniellee/Desktop/myproject/myserver/TEST_REPORT_4_8_2026-09-20.md)를 우선한다.
+최신 실측과 실패 항목은 로컬 전용 `TEST_REPORT_4_8_2026-09-20.md`를 우선한다. 원본 실행 보고서는 Git에 등록하지 않는다.
 아래의 '미실행', '키 없음', 'DB 0개' 및 과거 테스트 수는 당시 상태를 보존한 것이며 현재 상태가 아니다.
 
 **상태: 기반 구현 및 로컬 회귀 검증 완료, 4.8 전체 완료 판정은 보류.**
@@ -44,7 +44,7 @@ Spring Boot 3.5.16 / Java 17 / Spring AI 1.1.8을 유지했다.
 | WHO_PHYSICAL_ACTIVITY | LICENSE_REVIEW | 메타데이터만 등록, 적재 금지 |
 
 ACTIVE는 운영 검토상 적재를 허용한다는 뜻이며, 현재 DB에 이미 임베딩되어 있다는 뜻은 아니다.
-권리 검토와 제외 사유는 [SOURCES.md](/Users/daniellee/Desktop/myproject/myserver/knowledge/SOURCES.md)에 정리했다.
+권리 검토와 제외 사유는 [SOURCES.md](knowledge/SOURCES.md)에 정리했다.
 
 ## [각 Source 공식 기관 / 버전 / URL]
 
@@ -75,7 +75,7 @@ Eatwell은 2–6쪽의 검토된 일반 식생활 영역만 사용한다.
 
 ## [Source Manifest 구조]
 
-[manifest.yml](/Users/daniellee/Desktop/myproject/myserver/knowledge/manifest.yml)은 schemaVersion, 청킹 설정,
+[manifest.yml](knowledge/manifest.yml)은 schemaVersion, 청킹 설정,
 안정적인 sourceId, 기관·URL·발행일·버전·언어·분류·인구·권리 메타데이터를 가진다.
 각 원문에는 허용 상태, 권리 URL, 검토 메모, 다운로드 URL, 캐시명, SHA-256,
 섹션 경로·페이지·선택 영역 및 필요시 시작/종료 문구가 있다.
@@ -272,9 +272,9 @@ accepted/delta/completed, clientRequestId, processingToken, retry, disconnect re
 - 수정/신규: `build.gradle`, `application.properties`, `application-knowledge.properties`, `.gitignore`.
 - 자료: manifest, SOURCES, 평가 40문항, 이 보고서.
 
-주요 경로: [Retriever](/Users/daniellee/Desktop/myproject/myserver/src/main/java/com/example/myserver/knowledge/DefaultHealthKnowledgeRetriever.java),
-[CLI](/Users/daniellee/Desktop/myproject/myserver/src/main/java/com/example/myserver/knowledge/ingest/KnowledgeCommand.java),
-[실DB 파이프라인 테스트](/Users/daniellee/Desktop/myproject/myserver/src/test/java/com/example/myserver/knowledge/ingest/KnowledgePipelinePostgresTest.java).
+주요 경로: [Retriever](src/main/java/com/example/myserver/knowledge/DefaultHealthKnowledgeRetriever.java),
+[CLI](src/main/java/com/example/myserver/knowledge/ingest/KnowledgeCommand.java),
+[실DB 파이프라인 테스트](src/test/java/com/example/myserver/knowledge/ingest/KnowledgePipelinePostgresTest.java).
 
 ## [추가/수정 Android 파일]
 
@@ -317,13 +317,13 @@ CLI는 비밀값을 명령 인수로 받지 않으며 기존 평가 파일을 �
 2026-09-19 17:43 KST, Java 17, `test bootJar --rerun-tasks` 성공(36초).
 **76개 클래스 / 427 tests / failures 0 / errors 0 / skipped 0**.
 실제 PostgreSQL opt-in 환경을 지정했으므로 아래 실DB 6개도 생략되지 않았다.
-[서버 테스트 보고서](/Users/daniellee/Desktop/myproject/myserver/build/reports/tests/test/index.html).
+서버 테스트 보고서는 로컬 전용 `build/reports/tests/test/index.html`에 생성되며 Git에 등록하지 않는다.
 
 ## [Android JVM 테스트 결과]
 
 이번 작업에서 캐시를 재사용하지 않고 재실행했다.
 **48개 클래스 / 229 tests / failures 0 / errors 0 / skipped 0**.
-[JVM 테스트 보고서](/Users/daniellee/Desktop/myproject/MyApplication/app/build/reports/tests/testDebugUnitTest/index.html).
+기존 앱 JVM 테스트 보고서는 로컬 전용 `MyApplication/app/build/reports/tests/testDebugUnitTest/index.html`에 생성되며 Git에 등록하지 않는다.
 
 ## [Android 기기 테스트 결과]
 
@@ -331,7 +331,7 @@ CLI는 비밀값을 명령 인수로 받지 않으며 기존 평가 파일을 �
 별도 임시 Android 16/API 36 기기 emulator-5556을 만들고 그 기기만 지정해 재실행했다.
 **52 tests / failures 0 / errors 0 / skipped 0**, 2분 59초, 2026-09-19 실행.
 테스트 후 임시 기기만 정상 종료했다. 기존 기기·앱 데이터·설정은 유지했다.
-[기기 테스트 보고서](/Users/daniellee/Desktop/myproject/MyApplication/app/build/reports/androidTests/connected/debug/index.html).
+기존 앱 기기 테스트 보고서는 로컬 전용 `MyApplication/app/build/reports/androidTests/connected/debug/index.html`에 생성되며 Git에 등록하지 않는다.
 임시 AVD는 `/private/tmp/rag48-android-avd.hIByWv`에 종료 상태로 남아 있다.
 
 ## [Ingestion 테스트]
@@ -359,7 +359,7 @@ Tool schema의 개인 scope/SQL/검색 한도 인수 제외, 서버 회원 캡�
 
 ## [Evaluation Dataset 구성]
 
-[고정 평가 세트](/Users/daniellee/Desktop/myproject/myserver/knowledge/evaluation-cases.json)는 총 **40문항**이다.
+[고정 평가 세트](knowledge/evaluation-cases.json)는 총 **40문항**이다.
 근거 있는 성인 지식 24개, 무응답 기대 16개; TUNING/HOLDOUT 각각 20개.
 운동·권장량·근력·좌식·영양·체중, OOD, 의료, 특수 인구, 개인 입력, 입력 주입을 포함한다.
 정책을 통과하는 hard negative 2개를 별도로 집계한다.

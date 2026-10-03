@@ -105,8 +105,10 @@ Google Cloud → **API 및 서비스 → 사용자 인증 정보 → 서버용 P
 
 재발 시 실행 중인 해당 에뮬레이터를 먼저 종료한 뒤, 터미널에서 다음처럼 실행합니다. 앱 데이터는 유지하며 **Wipe Data는 사용하지 않습니다.** 다른 AVD 이름을 사용하는 경우 이름만 바꾸세요.
 
+아래 `ANDROID_HOME`은 본인의 Android SDK 설치 위치로 설정되어 있어야 합니다.
+
 ```sh
-/Users/daniellee/Library/Android/sdk/emulator/emulator -avd Medium_Phone -dns-server 8.8.8.8,8.8.4.4 -no-snapshot-load
+"${ANDROID_HOME}/emulator/emulator" -avd Medium_Phone -dns-server 8.8.8.8,8.8.4.4 -no-snapshot-load
 ```
 
 이 옵션은 해당 에뮬레이터 실행에만 적용하며 Mac 전체 DNS를 바꾸지 않습니다. 학교·회사 네트워크가 외부 DNS를 차단하면 네트워크 관리자가 허용하는 DNS 주소를 사용하세요. 키 제한을 풀어서 해결하지 마세요.
