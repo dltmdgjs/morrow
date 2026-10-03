@@ -1,0 +1,536 @@
+package com.daniel.health.morrow.remote;
+
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import com.daniel.health.morrow.BuildConfig;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import java.io.IOException;
+import java.time.LocalDate;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.function.BooleanSupplier;
+import okhttp3.HttpUrl;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okio.Timeout;
+import retrofit2.Call;
+import retrofit2.Response;
+import retrofit2.Retrofit;
+import retrofit2.converter.gson.GsonConverterFactory;
+
+/**
+ * Real, account-scoped API facade. No demonstration fallback or production credentials.
+ * Each call returns a cancellable Retrofit Call; callbacks execute on the main thread in app use.
+ * 202 is a successful response: callers must render PENDING/responseStatus from its JSON body.
+ * Transport failures never replay mutations. A rejected access token gets at most one refresh replay.
+ */
+public final class HealthGateway {
+    public interface Callback<T> {
+        void onSuccess(T value);
+        void onError(ApiError error);
+    }
+
+    public enum RecordType {
+        FOOD("foods"), EXERCISE("exercises"), WEIGHT("weights");
+        final String resource;
+        RecordType(String resource) { this.resource = resource; }
+    }
+
+    private static volatile HealthGateway instance;
+    private final SessionStore store;
+    private final Executor callbacks;
+    private final HealthApi auth;
+    private final HealthApi api;
+    private final SessionTransport sessions;
+    private final OkHttpClient authenticatedClient;
+    private final HttpUrl baseUrl;
+    private final AtomicLong authenticationAttempt = new AtomicLong();
+    private final Object authenticationLock = new Object();
+
+    public static HealthGateway get(Context context) {
+        if (instance == null) synchronized (HealthGateway.class) {
+            if (instance == null) {
+                Context app = context.getApplicationContext();
+                HttpUrl url = Transport.baseUrl(BuildConfig.API_BASE_URL, BuildConfig.DEBUG);
+                Handler main = new Handler(Looper.getMainLooper());
+                instance = new HealthGateway(url.toString(), BuildConfig.DEBUG,
+                        new AndroidSessionStore(app, url.toString()), main::post);
+            }
+        }
+        return instance;
+    }
+
+    /** Injection boundary for socket-level contract tests; never reads device credentials. */
+    HealthGateway(String baseUrl, boolean debug, SessionStore store, Executor callbacks) {
+        this.baseUrl = Transport.baseUrl(baseUrl, debug);
+        this.store = Objects.requireNonNull(store);
+        this.callbacks = Objects.requireNonNull(callbacks);
+        OkHttpClient publicClient = Transport.client().callTimeout(30, TimeUnit.SECONDS).build();
+        auth = retrofit(publicClient).create(HealthApi.class);
+        sessions = new SessionTransport(store, auth, this.baseUrl);
+        authenticatedClient = Transport.client(true).addInterceptor(sessions).authenticator(sessions)
+                .addNetworkInterceptor(chain -> {
+                    SessionSnapshot scope = chain.request().tag(SessionSnapshot.class);
+                    if (scope == null || !scope.sameSession(store.current())) {
+                        throw new IOException("Session changed before network exchange");
+                    }
+                    return chain.proceed(chain.request());
+                }).build();
+        api = retrofit(authenticatedClient).create(HealthApi.class);
+    }
+
+    private Retrofit retrofit(OkHttpClient client) {
+        return new Retrofit.Builder().baseUrl(baseUrl).client(client)
+                .callbackExecutor(callbacks).addConverterFactory(new PhotoBytesConverter())
+                .addConverterFactory(GsonConverterFactory.create()).build();
+    }
+
+    public String getBaseUrl() { return baseUrl.toString(); }
+
+    public boolean hasSession() {
+        SessionSnapshot current = store.current();
+        return current != null && current.refreshExpiresAt > System.currentTimeMillis();
+    }
+
+    public long memberId() { SessionSnapshot current = store.current(); return current == null ? 0 : current.memberId; }
+
+    /** Opaque guard for asynchronous image decoding, including same-member session replacement. */
+    public BooleanSupplier sessionValidity() {
+        SessionSnapshot scope = store.current();
+        return () -> {
+            SessionSnapshot current = store.current();
+            return scope != null && scope.sameSession(current)
+                    && current.refreshExpiresAt > System.currentTimeMillis();
+        };
+    }
+
+    public JsonObject currentMember() {
+        SessionSnapshot current = store.current();
+        return current == null ? null : current.member.deepCopy();
+    }
+
+    public Call<?> login(String email, String password, Callback<JsonObject> callback) {
+        return authenticate(email, password, null, false, callback);
+    }
+
+    public Call<?> signup(String email, String password, String name, Callback<JsonObject> callback) {
+        return authenticate(email, password, name, true, callback);
+    }
+
+    private Call<?> authenticate(String email, String password, String name, boolean signup,
+                                 Callback<JsonObject> callback) {
+        if (email == null || email.trim().isEmpty() || password == null || password.isEmpty()
+                || password.length() > 100 || signup && (password.length() < 8 || name == null
+                || name.trim().isEmpty() || name.trim().length() > 100)) {
+            return reject(callback, new ApiError(400, "INVALID_INPUT", "이메일, 비밀번호와 이름을 확인해 주세요."));
+        }
+        JsonObject body = new JsonObject();
+        body.addProperty("email", email.trim()); body.addProperty("password", password);
+        if (signup) body.addProperty("name", name.trim());
+        final long attempt;
+        synchronized (authenticationLock) { attempt = authenticationAttempt.incrementAndGet(); }
+        Call<JsonObject> call = signup ? auth.signup(body) : auth.login(body);
+        call.enqueue(new retrofit2.Callback<JsonObject>() {
+            @Override public void onResponse(Call<JsonObject> call, Response<JsonObject> response) {
+                if (!response.isSuccessful()) { if (!call.isCanceled()) callback.onError(ApiError.from(response)); return; }
+                SessionSnapshot authenticated = null;
+                try {
+                    authenticated = SessionSnapshot.validate(response.body(), null);
+                    synchronized (authenticationLock) {
+                        if (call.isCanceled() || authenticationAttempt.get() != attempt) {
+                            sessions.revoke(authenticated.refreshToken);
+                            if (!call.isCanceled()) callback.onError(ApiError.changed());
+                            return;
+                        }
+                        SessionSnapshot previous = store.current();
+                        store.replace(authenticated);
+                        if (previous != null) {
+                            cancelScope(previous);
+                            sessions.revoke(previous.refreshToken);
+                        }
+                    }
+                } catch (RuntimeException invalid) {
+                    if (authenticated != null) sessions.revoke(authenticated.refreshToken);
+                    else if (response.body() != null && response.body().has("refreshToken")
+                            && response.body().get("refreshToken").isJsonPrimitive()) {
+                        sessions.revoke(response.body().get("refreshToken").getAsString());
+                    }
+                    callback.onError(new ApiError(0, "SESSION_STORAGE_ERROR",
+                            "로그인 정보를 안전하게 저장하지 못했어요. 다시 시도해 주세요."));
+                    return;
+                }
+                callback.onSuccess(authenticated.member.deepCopy());
+            }
+            @Override public void onFailure(Call<JsonObject> call, Throwable failure) {
+                if (!call.isCanceled()) callback.onError(ApiError.network(false));
+            }
+        });
+        return call;
+    }
+
+    /** Detaches locally first, so an in-flight login or refresh cannot restore a signed-out session. */
+    public Call<?> logout(Callback<Void> callback) {
+        final SessionSnapshot previous;
+        final boolean persistent;
+        synchronized (authenticationLock) {
+            authenticationAttempt.incrementAndGet();
+            previous = store.clear();
+            persistent = store.lastClearWasPersistent();
+        }
+        ApiError erasureError = new ApiError(0, "SESSION_CLEAR_FAILED",
+                "기기의 로그인 정보를 완전히 지우지 못했어요. 기기 저장소를 확인하고 앱 데이터를 초기화해 주세요.");
+        if (previous == null) return persistent ? completeLocally(callback) : reject(callback, erasureError);
+        cancelScope(previous);
+        JsonObject body = new JsonObject(); body.addProperty("refreshToken", previous.refreshToken);
+        Callback<Void> result = persistent ? callback : new Callback<Void>() {
+            @Override public void onSuccess(Void ignored) { callback.onError(erasureError); }
+            @Override public void onError(ApiError ignored) { callback.onError(erasureError); }
+        };
+        return enqueue(auth.logout(body), null, result, true, null);
+    }
+
+    public Call<?> member(Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.member(scope.memberId, scope), false, this::rememberMember);
+    }
+
+    public Call<?> updateProfile(JsonObject profile, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.profile(scope.memberId, copy(profile), scope), false, this::rememberMember);
+    }
+
+    /** A server-calculated proposal, never a profile save or a local cached goal. */
+    public Call<?> previewGoals(JsonObject request, Callback<JsonObject> callback) {
+        Callback<JsonObject> result = new Callback<JsonObject>() {
+            @Override public void onSuccess(JsonObject value) { callback.onSuccess(value); }
+            @Override public void onError(ApiError failure) {
+                callback.onError(failure.status == 404
+                        ? new ApiError(404, "GOAL_PREVIEW_UNAVAILABLE", "목표 자동 설정을 사용하려면 서버를 업데이트해야 합니다.")
+                        : failure);
+            }
+        };
+        return withSession(result, scope -> api.goalPreview(scope.memberId, copy(request), scope));
+    }
+
+    public Call<?> daily(LocalDate date, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.daily(scope.memberId, date(date), scope));
+    }
+
+    public Call<?> weights(LocalDate start, LocalDate end, Callback<JsonArray> callback) {
+        return records(RecordType.WEIGHT, start, end, callback);
+    }
+
+    public Call<?> foods(LocalDate start, LocalDate end, Callback<JsonArray> callback) {
+        return records(RecordType.FOOD, start, end, callback);
+    }
+
+    public Call<?> exercises(LocalDate start, LocalDate end, Callback<JsonArray> callback) {
+        return records(RecordType.EXERCISE, start, end, callback);
+    }
+
+    private Call<?> records(RecordType type, LocalDate start, LocalDate end, Callback<JsonArray> callback) {
+        return withSession(callback, scope -> {
+            checkRange(start, end);
+            return api.records(scope.memberId, type.resource, date(start), date(end), scope);
+        });
+    }
+
+    public Call<?> statistics(LocalDate start, LocalDate end, Callback<JsonObject> callback) {
+        return range("statistics", start, end, callback);
+    }
+
+    public Call<?> summary(LocalDate start, LocalDate end, Callback<JsonObject> callback) {
+        return range("health-summary", start, end, callback);
+    }
+
+    public Call<?> calendar(LocalDate start, LocalDate end, Callback<JsonObject> callback) {
+        return range("records/calendar", start, end, callback);
+    }
+
+    private Call<?> range(String resource, LocalDate start, LocalDate end, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> {
+            checkRange(start, end);
+            return api.range(scope.memberId, resource, date(start), date(end), scope);
+        });
+    }
+
+    public Call<?> latestWeight(LocalDate beforeDate, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.latestWeight(scope.memberId, date(beforeDate), scope));
+    }
+
+    public Call<?> createRecord(RecordType type, JsonObject body, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.create(scope.memberId, type.resource, copy(body), scope));
+    }
+
+    public Call<?> updateRecord(RecordType type, long id, JsonObject body, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.update(scope.memberId, type.resource, id(id), copy(body), scope));
+    }
+
+    public Call<?> deleteRecord(RecordType type, long id, Callback<Void> callback) {
+        return withSession(callback, scope -> api.delete(scope.memberId, type.resource, id(id), scope), true, null);
+    }
+
+    public Call<?> searchFoods(String query, Callback<JsonArray> callback) { return search("foods", query, callback); }
+    public Call<?> searchExercises(String query, Callback<JsonArray> callback) { return search("exercises", query, callback); }
+
+    private Call<?> search(String resource, String query, Callback<JsonArray> callback) {
+        return withSession(callback, scope -> {
+            if (query == null || query.trim().isEmpty()) throw new IllegalArgumentException("검색어를 입력해 주세요.");
+            return api.search(resource, query.trim(), scope);
+        });
+    }
+
+    public Call<?> createFoodFromMaster(JsonObject body, Callback<JsonObject> callback) {
+        return createSpecial("foods/from-master", body, callback);
+    }
+
+    public Call<?> updateFoodFromMaster(long id, JsonObject body, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.updateFromMaster(scope.memberId, "foods", id(id), copy(body), scope));
+    }
+
+    public Call<?> createFoodsFromMasterBatch(JsonObject body, Callback<JsonArray> callback) {
+        return withSession(callback, scope -> api.foodBatch(scope.memberId, copy(body), scope));
+    }
+
+    public Call<?> createExerciseFromMaster(JsonObject body, Callback<JsonObject> callback) {
+        return createSpecial("exercises/from-master", body, callback);
+    }
+
+    public Call<?> updateExerciseFromMaster(long id, JsonObject body, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.updateFromMaster(scope.memberId, "exercises", id(id), copy(body), scope));
+    }
+
+    public Call<?> estimateExercise(JsonObject body, Callback<JsonObject> callback) {
+        return createSpecial("exercises/estimate", body, callback);
+    }
+
+    private Call<?> createSpecial(String resource, JsonObject body, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.create(scope.memberId, resource, copy(body), scope));
+    }
+
+    public Call<?> mission(boolean ensure, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> ensure ? api.ensureMission(scope.memberId, scope) : api.mission(scope.memberId, scope));
+    }
+
+    public Call<?> completeMission(long id, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.completeMission(scope.memberId, id(id), scope));
+    }
+
+    public Call<?> progress(Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.progress(scope.memberId, scope));
+    }
+
+    public Call<?> chatHistory(Long beforeId, int size, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> {
+            if (beforeId != null) id(beforeId);
+            if (size < 1 || size > 100) throw new IllegalArgumentException("대화 조회 개수를 확인해 주세요.");
+            return api.history(scope.memberId, beforeId, size, scope);
+        });
+    }
+
+    public Call<?> sendChat(String text, String clientRequestId, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.chat(scope.memberId, chatBody(text, clientRequestId), scope));
+    }
+
+    public Call<?> chatStatus(long id, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.chatStatus(scope.memberId, id(id), scope));
+    }
+
+    public Call<?> retryChat(long id, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.retryChat(scope.memberId, id(id), scope));
+    }
+
+    public Call<?> rooms(Long beforeId, int size, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> {
+            checkPage(beforeId, size);
+            return api.rooms(scope.memberId, beforeId, size, scope);
+        });
+    }
+
+    /** Null/blank title requests the server's default room title. */
+    public Call<?> createRoom(String title, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> {
+            JsonObject body = new JsonObject();
+            if (title != null && !title.trim().isEmpty()) {
+                if (title.trim().length() > 80) throw new IllegalArgumentException("대화방 이름은 80자 이하로 입력해 주세요.");
+                body.addProperty("title", title.trim());
+            }
+            return api.createRoom(scope.memberId, body, scope);
+        });
+    }
+
+    public Call<?> deleteRoom(long roomId, Callback<Void> callback) {
+        return withSession(callback, scope -> api.deleteRoom(scope.memberId, id(roomId), scope), true, null);
+    }
+
+    public Call<?> roomHistory(long roomId, Long beforeId, int size, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> {
+            checkPage(beforeId, size);
+            return api.roomHistory(scope.memberId, id(roomId), beforeId, size, scope);
+        });
+    }
+
+    public Call<?> sendRoomChat(long roomId, String text, String clientRequestId, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.roomChat(scope.memberId, id(roomId), chatBody(text, clientRequestId), scope));
+    }
+
+    public Call<?> roomChatStatus(long roomId, long messageId, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.roomChatStatus(scope.memberId, id(roomId), id(messageId), scope));
+    }
+
+    public Call<?> retryRoomChat(long roomId, long messageId, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.retryRoomChat(scope.memberId, id(roomId), id(messageId), scope));
+    }
+
+    /** Coordinates are ephemeral request input: never cached, persisted, put in URLs or logged. */
+    public Call<?> nearbyRestaurants(double latitude, double longitude, int radiusMeters, int maxResults,
+                                     Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.nearbyRestaurants(scope.memberId,
+                nearbyRequest(latitude, longitude, radiusMeters, maxResults), scope));
+    }
+
+    /** Saved health records are resolved on our server, never appended to Places requests. */
+    public Call<?> nearbyRestaurantRecommendations(double latitude, double longitude, int radiusMeters, int maxResults,
+                                                   Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.nearbyRestaurantRecommendations(scope.memberId,
+                nearbyRequest(latitude, longitude, radiusMeters, maxResults), scope));
+    }
+
+    /** Google image identifiers stay in the request body; only our authenticated server is contacted. */
+    public Call<?> nearbyRestaurantPhoto(String photoName, Callback<byte[]> callback) {
+        return withSession(callback, scope -> {
+            if (photoName == null || photoName.length() > 4096
+                    || !photoName.matches("places/[A-Za-z0-9_-]{1,200}/photos/[A-Za-z0-9_-]{1,2048}"))
+                throw new IllegalArgumentException("Invalid photo resource");
+            JsonObject body = new JsonObject(); body.addProperty("photoName", photoName);
+            Call<byte[]> call = api.nearbyRestaurantPhoto(scope.memberId, body, scope);
+            call.timeout().timeout(25, TimeUnit.SECONDS);
+            return call;
+        });
+    }
+
+    private JsonObject nearbyRequest(double latitude, double longitude, int radiusMeters, int maxResults) {
+        if (!Double.isFinite(latitude) || latitude < -90 || latitude > 90
+                || !Double.isFinite(longitude) || longitude < -180 || longitude > 180
+                || radiusMeters < 100 || radiusMeters > 5000 || maxResults < 1 || maxResults > 10) {
+            throw new IllegalArgumentException("위치와 검색 범위를 확인해 주세요.");
+        }
+        JsonObject body = new JsonObject();
+        body.addProperty("latitude", latitude); body.addProperty("longitude", longitude);
+        body.addProperty("radiusMeters", radiusMeters); body.addProperty("maxResults", maxResults);
+        return body;
+    }
+
+    public Call<?> feedback(Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.feedback(scope.memberId, scope));
+    }
+
+    private <T> Call<?> withSession(Callback<T> callback, RequestFactory<T> factory) {
+        return withSession(callback, factory, false, null);
+    }
+
+    private <T> Call<?> withSession(Callback<T> callback, RequestFactory<T> factory,
+                                  boolean emptyAllowed, Consumer<T> update) {
+        SessionSnapshot scope = store.current();
+        if (scope == null || scope.refreshExpiresAt <= System.currentTimeMillis()) {
+            if (scope != null) store.clearIfCurrent(scope);
+            return reject(callback, ApiError.unauthorized());
+        }
+        try { return enqueue(factory.create(scope), scope, callback, emptyAllowed, update); }
+        catch (RuntimeException invalid) {
+            return reject(callback, new ApiError(400, "INVALID_INPUT", "입력값과 날짜 범위를 확인해 주세요."));
+        }
+    }
+
+    private <T> Call<?> enqueue(Call<T> call, SessionSnapshot scope, Callback<T> callback,
+                              boolean emptyAllowed, Consumer<T> update) {
+        call.enqueue(new retrofit2.Callback<T>() {
+            @Override public void onResponse(Call<T> call, Response<T> response) {
+                if (call.isCanceled()) return;
+                if (scope != null && !scope.sameSession(store.current())) {
+                    if (response.errorBody() != null) response.errorBody().close();
+                    callback.onError(ApiError.changed()); return;
+                }
+                if (!response.isSuccessful()) { callback.onError(ApiError.from(response)); return; }
+                if (!emptyAllowed && response.body() == null) {
+                    callback.onError(new ApiError(0, "INVALID_RESPONSE", "서버 응답을 확인하지 못했어요.")); return;
+                }
+                try { if (update != null) update.accept(response.body()); }
+                catch (RuntimeException invalid) {
+                    callback.onError(new ApiError(0, "INVALID_RESPONSE", "서버 응답을 안전하게 저장하지 못했어요.")); return;
+                }
+                callback.onSuccess(response.body());
+            }
+            @Override public void onFailure(Call<T> call, Throwable failure) {
+                if (!call.isCanceled()) callback.onError(scope != null && !scope.sameSession(store.current())
+                        ? ApiError.changed() : ApiError.network(false));
+            }
+        });
+        return call;
+    }
+
+    private void rememberMember(JsonObject member) {
+        SessionSnapshot current = store.current();
+        if (current != null) store.replaceIfCurrent(current, current.withMember(member));
+    }
+
+    private void cancelScope(SessionSnapshot scope) {
+        for (okhttp3.Call call : authenticatedClient.dispatcher().queuedCalls()) {
+            if (scope.sameSession(call.request().tag(SessionSnapshot.class))) call.cancel();
+        }
+        for (okhttp3.Call call : authenticatedClient.dispatcher().runningCalls()) {
+            if (scope.sameSession(call.request().tag(SessionSnapshot.class))) call.cancel();
+        }
+    }
+
+    private <T> Call<?> reject(Callback<T> callback, ApiError error) {
+        LocalCall<T> call = new LocalCall<>();
+        callbacks.execute(() -> { if (!call.isCanceled()) callback.onError(error); });
+        return call;
+    }
+
+    private Call<?> completeLocally(Callback<Void> callback) {
+        LocalCall<Void> call = new LocalCall<>();
+        callbacks.execute(() -> { if (!call.isCanceled()) callback.onSuccess(null); });
+        return call;
+    }
+
+    private static String date(LocalDate date) { return Objects.requireNonNull(date).toString(); }
+    private static long id(long value) { if (value <= 0) throw new IllegalArgumentException("Invalid id"); return value; }
+    private static JsonObject copy(JsonObject value) { return Objects.requireNonNull(value).deepCopy(); }
+    private static void checkRange(LocalDate start, LocalDate end) {
+        if (Objects.requireNonNull(start).isAfter(Objects.requireNonNull(end))) throw new IllegalArgumentException("Invalid date range");
+    }
+    private static void checkPage(Long beforeId, int size) {
+        if (beforeId != null) id(beforeId);
+        if (size < 1 || size > 100) throw new IllegalArgumentException("Invalid page size");
+    }
+    private static JsonObject chatBody(String text, String clientRequestId) {
+        if (text == null || text.trim().isEmpty() || text.length() > 2000) {
+            throw new IllegalArgumentException("대화 내용을 1~2000자로 입력해 주세요.");
+        }
+        if (clientRequestId == null || !UUID.fromString(clientRequestId).toString().equalsIgnoreCase(clientRequestId)) {
+            throw new IllegalArgumentException("대화 요청 식별자가 올바르지 않아요.");
+        }
+        JsonObject body = new JsonObject(); body.addProperty("message", text.trim());
+        body.addProperty("clientRequestId", clientRequestId); return body;
+    }
+    private interface RequestFactory<T> { Call<T> create(SessionSnapshot scope); }
+
+    /** Cancellable local validation result; it deliberately never creates a network exchange. */
+    private static final class LocalCall<T> implements Call<T> {
+        private volatile boolean cancelled;
+        @Override public Response<T> execute() throws IOException { throw new IOException("Local validation result"); }
+        @Override public void enqueue(retrofit2.Callback<T> callback) { throw new IllegalStateException("Already executed"); }
+        @Override public boolean isExecuted() { return true; }
+        @Override public void cancel() { cancelled = true; }
+        @Override public boolean isCanceled() { return cancelled; }
+        @Override public Call<T> clone() { return new LocalCall<>(); }
+        @Override public Request request() { return new Request.Builder().url("https://localhost/").build(); }
+        @Override public Timeout timeout() { return new Timeout(); }
+    }
+}

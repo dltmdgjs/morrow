@@ -1,0 +1,214 @@
+package com.example.myserver.service.places;
+
+import com.example.myserver.dto.places.NearbyRecommendationsResponse;
+import com.example.myserver.dto.places.NearbyRecommendationsResponse.MenuRecommendation;
+import com.example.myserver.dto.places.NearbyRecommendationsResponse.Personalization;
+import com.example.myserver.dto.places.NearbyRecommendationsResponse.RecommendationPolicy;
+import com.example.myserver.dto.places.NearbyRecommendationsResponse.RestaurantRecommendation;
+import com.example.myserver.dto.places.NearbyRestaurantsResponse;
+import com.example.myserver.service.places.OfficialMenuCatalogProperties.Entry;
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import org.springframework.stereotype.Component;
+
+/** Explainable product comparisons. Never infers menus/nutrition from names or Google types. */
+@Component
+public class DiningRecommendationRanker {
+    private static final int DISTANCE_BAND_METERS = 250;
+    private static final int REVIEW_PRIOR_COUNT = 20;
+    private static final double REVIEW_PRIOR_RATING = 4.0;
+    private static final Map<String, String> TYPE_LABELS = Map.ofEntries(
+            Map.entry("korean_restaurant", "한식"), Map.entry("japanese_restaurant", "일식"),
+            Map.entry("chinese_restaurant", "중식"), Map.entry("vegetarian_restaurant", "채식"),
+            Map.entry("vegan_restaurant", "비건"), Map.entry("salad_shop", "샐러드"),
+            Map.entry("sandwich_shop", "샌드위치"), Map.entry("fast_food_restaurant", "패스트푸드"),
+            Map.entry("pizza_restaurant", "피자"), Map.entry("seafood_restaurant", "해산물"), Map.entry("cafe", "카페"));
+    private final OfficialMenuCatalog catalog;
+
+    public DiningRecommendationRanker(OfficialMenuCatalog catalog) { this.catalog = catalog; }
+
+    public NearbyRecommendationsResponse rank(NearbyRestaurantsResponse places, Personalization context) {
+        List<RankedRestaurant> ranked = new ArrayList<>();
+        for (var place : places.restaurants()) {
+            List<RankedMenu> menus = catalog.find(place.placeId()).stream().map(menu -> compare(menu, context))
+                    .sorted(Comparator.comparing((RankedMenu menu) -> menu.score() == null)
+                            .thenComparing(menu -> menu.score() == null ? Double.POSITIVE_INFINITY : menu.score())
+                            .thenComparing(menu -> menu.response().menuId())).toList();
+            List<String> types = place.types() == null ? List.of() : List.copyOf(place.types());
+            List<String> hints = types.stream().filter(TYPE_LABELS::containsKey).map(type -> "Google에 " + TYPE_LABELS.get(type)
+                    + " 유형으로 분류되어 있어요. 실제 메뉴·조리법·제공량은 식당에서 확인해 주세요.").distinct().limit(3).toList();
+            if (!hints.isEmpty()) {
+                hints = new ArrayList<>(hints);
+                hints.add("업종 분류는 건강식 인증이나 메뉴·영양정보의 근거가 아니에요.");
+            }
+            Double menuScore = menus.isEmpty() ? null : menus.get(0).score();
+            String tier = menuScore != null ? "VERIFIED_MENU_MATCH" : menus.isEmpty() ? "DISCOVERY_ONLY" : "VERIFIED_MENU_AVAILABLE";
+            RestaurantRecommendation restaurant = new RestaurantRecommendation(place.placeId(), place.name(), place.address(),
+                    place.latitude(), place.longitude(), place.distanceMeters(), place.googleMapsUri(), place.attributions(),
+                    types, List.copyOf(hints), menus.isEmpty() ? "UNAVAILABLE" : "AVAILABLE",
+                    menus.isEmpty() ? "메뉴 출처가 아직 확인되지 않았어요. 식당의 공식 메뉴를 확인하면 음식과 영양 정보를 함께 비교할 수 있어요."
+                            : "공식 출처와 해당 식당을 확인한 메뉴예요. 제공량·확인일과 현재 판매 여부를 함께 확인해 주세요.",
+                    menus.stream().limit(3).map(RankedMenu::response).toList(), validRating(place.rating()) ? place.rating() : null,
+                    place.userRatingCount() != null && place.userRatingCount() >= 0 ? place.userRatingCount() : null,
+                    place.photos() == null ? List.of() : List.copyOf(place.photos()), tier,
+                    restaurantReasons(place, menus, context, tier));
+            ranked.add(new RankedRestaurant(restaurant, menuScore));
+        }
+        boolean personalized = ranked.stream().anyMatch(item -> item.score() != null);
+        boolean ratingComparison = ranked.stream().anyMatch(item -> hasReviewEvidence(item.response()));
+        ranked.sort(Comparator.comparing((RankedRestaurant item) -> personalized && item.score() == null)
+                .thenComparing(item -> personalized && item.score() != null ? item.score() : 0d)
+                .thenComparingLong(item -> ratingComparison ? item.response().distanceMeters() / DISTANCE_BAND_METERS : item.response().distanceMeters())
+                .thenComparingDouble(item -> ratingComparison ? -confidenceAdjustedRating(item.response()) : 0d)
+                .thenComparingInt(item -> ratingComparison && hasReviewEvidence(item.response()) ? -item.response().userRatingCount() : 0)
+                .thenComparingLong(item -> item.response().distanceMeters())
+                .thenComparing(item -> item.response().placeId()));
+        int verifiedCount = (int) ranked.stream().filter(item -> !item.response().recommendedMenus().isEmpty()).count();
+        int comparedCount = (int) ranked.stream().filter(item -> item.score() != null).count();
+        List<String> criteria = new ArrayList<>();
+        if (personalized) {
+            criteria.add("공식 메뉴의 열량을 저장 목표의 1/3과 비교한 뒤, 비교 가능한 기록과 공식 탄단지 구성 차이를 참고해요.");
+            criteria.add("비교 가능한 메뉴가 먼저예요. 공식 영양값이 없는 메뉴와 미확인 메뉴에는 건강 순위를 부여하지 않아요.");
+        }
+        if (ratingComparison) {
+            criteria.add((personalized ? "메뉴 비교가 같은 경우 " : "") + "비슷한 거리(250m 구간) 안에서는 평가 수를 반영한 Google 평점을 참고하고, 이어 평가 수·실제 거리를 비교해요.");
+            criteria.add("평점은 4.0점·20개 평가의 중립 기준과 실제 평가를 함께 계산해, 소수의 높은 평점이 과대 반영되지 않게 해요.");
+        } else criteria.add((personalized ? "메뉴 비교가 같은 경우 " : "") + "평가 수가 확인된 평점이 없어 실제 거리가 가까운 순으로 비교해요.");
+        criteria.add("평점·사진·업종은 메뉴의 영양이나 건강 적합성을 판단하는 근거로 쓰지 않아요.");
+        criteria.add("음식 기록이 없는 날을 0으로 계산하거나 운동 열량을 식사 목표에 더하지 않아요.");
+        return new NearbyRecommendationsResponse(places.provider(), places.attribution(),
+                personalized ? "PERSONALIZED_MENU_REFERENCE" : ratingComparison ? "DISCOVERY_BALANCED" : "DISTANCE", context,
+                ranked.stream().map(RankedRestaurant::response).toList(),
+                new RecommendationPolicy("2.0", List.copyOf(criteria), verifiedCount, comparedCount));
+    }
+
+    private static RankedMenu compare(Entry menu, Personalization context) {
+        List<String> reasons = new ArrayList<>();
+        reasons.add("공식 출처의 '" + menu.portion() + "' 기준 정보예요. 미공개 영양값은 추정하지 않아요.");
+        boolean complete = menu.calories() != null && menu.carbohydrate() != null && menu.protein() != null && menu.fat() != null;
+        boolean anyNutrition = menu.calories() != null || menu.carbohydrate() != null || menu.protein() != null || menu.fat() != null;
+        Double score = null;
+        if (usableGoal(context) && menu.calories() != null) {
+            double reference = context.dailyCalorieGoal() / 3.0;
+            score = Math.abs(menu.calories() - reference) / reference;
+            reasons.add("저장된 일일 목표 " + context.dailyCalorieGoal() + " kcal의 1/3과 메뉴 열량의 차이를 비교했어요. 한 끼 권장량이나 섭취 제한이 아니에요.");
+            double[] observed = observedMacros(context);
+            if (observed != null && complete && PersonalDiningContextService.positiveMacroEnergy(menu.carbohydrate(), menu.protein(), menu.fat())) {
+                double menuEnergy = macroEnergy(menu.carbohydrate(), menu.protein(), menu.fat());
+                double combinedEnergy = observed[0] + menuEnergy;
+                double carbohydrateShare = (observed[1] * 4 + menu.carbohydrate().doubleValue() * 4) / combinedEnergy;
+                double proteinShare = (observed[2] * 4 + menu.protein().doubleValue() * 4) / combinedEnergy;
+                double fatShare = (observed[3] * 9 + menu.fat().doubleValue() * 9) / combinedEnergy;
+                score += (Math.abs(carbohydrateShare - 0.50) + Math.abs(proteinShare - 0.20) + Math.abs(fatShare - 0.30)) / 2;
+                reasons.add(("TODAY_RECORDS".equals(context.proteinComparisonBasis()) ? "오늘 입력한 기록" : "최근 7일 중 기록한 날의 평균 구성")
+                        + "과 이 메뉴의 탄단지 구성을 함께 비교했어요. 50:20:30 에너지 비율은 제품의 비교 참고값이며 부족 여부 판단이 아니에요.");
+            } else if (observed != null) {
+                // Unknown nutrition must not obtain a better score by having a missing penalty.
+                score += 1;
+                reasons.add("영양 정보가 일부 없거나 비교 가능한 영양 에너지가 없어 기록과의 탄단지 구성 비교는 하지 않았어요.");
+            }
+        } else reasons.add("저장 목표 또는 공식 열량 정보가 없어 개인화 순위 비교 없이 공식 메뉴 정보만 보여드려요.");
+        return new RankedMenu(new MenuRecommendation(menu.menuId(), menu.name(), menu.portion(), menu.calories(),
+                menu.carbohydrate(), menu.protein(), menu.fat(), complete ? "SOURCE_REPORTED" : anyNutrition ? "PARTIAL" : "UNAVAILABLE",
+                menu.sourceUrl(), menu.checkedAt(), menu.expiresAt(), List.copyOf(reasons)), score);
+    }
+
+    private static double[] observedMacros(Personalization context) {
+        BigDecimal carbohydrate, protein, fat;
+        if ("TODAY_RECORDS".equals(context.proteinComparisonBasis()) && context.today().foodRecorded() && context.today().foodRecordCount() > 0) {
+            carbohydrate = context.today().carbohydrate(); protein = context.today().protein(); fat = context.today().fat();
+        } else if ("RECENT_RECORDED_DAYS".equals(context.proteinComparisonBasis()) && context.recent().foodRecordedDays() >= 3) {
+            carbohydrate = context.recent().averageCarbohydratePerRecordedDay(); protein = context.recent().averageProteinPerRecordedDay(); fat = context.recent().averageFatPerRecordedDay();
+        } else return null;
+        return PersonalDiningContextService.positiveMacroEnergy(carbohydrate, protein, fat)
+                ? new double[]{macroEnergy(carbohydrate, protein, fat), carbohydrate.doubleValue(), protein.doubleValue(), fat.doubleValue()} : null;
+    }
+
+    private static boolean usableGoal(Personalization context) {
+        return "READY".equals(context.status()) && context.dailyCalorieGoal() != null
+                && context.dailyCalorieGoal() >= 1200 && context.dailyCalorieGoal() <= 5000;
+    }
+
+    private static List<String> restaurantReasons(NearbyRestaurantsResponse.Restaurant place, List<RankedMenu> menus,
+            Personalization context, String tier) {
+        if ("DISCOVERY_ONLY".equals(tier)) return discoveryReasons(place, context);
+        List<String> reasons = new ArrayList<>();
+        if ("VERIFIED_MENU_MATCH".equals(tier)) {
+            reasons.add("공식 열량이 확인된 '" + menus.get(0).response().name() + "'를 하루 목표 " + context.dailyCalorieGoal() + " kcal 기준으로 비교했어요.");
+        } else if ("VERIFIED_MENU_AVAILABLE".equals(tier)) {
+            reasons.add(usableGoal(context) ? "공식 메뉴는 확인됐지만 열량 정보가 없어 메뉴명과 제공량만 참고해 주세요."
+                    : "공식 메뉴는 확인됐어요. 저장 목표 확인이 필요해 개인화 순위 대신 메뉴명과 제공량을 보여드려요.");
+        }
+        if (context.today().foodRecorded()) {
+            String protein = context.today().protein() == null ? "" : " · 단백질 " + decimalLabel(context.today().protein()) + " g";
+            reasons.add(context.today().calories() == null ? "오늘 음식 기록은 있지만 열량 정보가 확인되지 않았어요. 기록 유무와 미확인 영양값을 구분했어요."
+                    : "오늘 기록 " + context.today().calories() + " kcal" + protein + ". 입력된 기록만 참고했어요.");
+            if (context.dailyCalorieGoal() != null && context.today().calories() != null && context.today().calories() >= context.dailyCalorieGoal())
+                reasons.add("오늘 기록이 목표 이상이어도 끼니 생략이나 운동 열량 상쇄 기준으로 사용하지 않아요.");
+        } else if ("RECENT_RECORDED_DAYS".equals(context.proteinComparisonBasis()) && context.recent().foodRecordedDays() >= 3) {
+            reasons.add("오늘 음식 기록은 없고 최근 7일 중 " + context.recent().foodRecordedDays() + "일의 기록 평균을 참고했어요. 무기록일은 제외했어요.");
+        } else reasons.add("오늘 음식 기록이 없어 섭취량을 0으로 계산하지 않았어요.");
+        reasons.add("현재 위치에서 직선거리 " + Math.max(0, place.distanceMeters()) + "m예요. 실제 이동 거리는 다를 수 있어요.");
+        if (hasReviewEvidence(place.rating(), place.userRatingCount())) {
+            reasons.add("Google 평점 " + String.format(Locale.ROOT, "%.1f", place.rating()) + "/5 · " + place.userRatingCount() + "개 평가. 비슷한 거리 안에서는 평가 수도 함께 참고했어요.");
+        } else if (validRating(place.rating())) {
+            reasons.add("Google 평점 " + String.format(Locale.ROOT, "%.1f", place.rating()) + "/5. 평가 수가 확인되지 않아 평점 순위 비교에는 쓰지 않았어요.");
+        }
+        return List.copyOf(reasons);
+    }
+
+    /** Keep the first two card-visible reasons useful: practical choice first, personal record context second. */
+    private static List<String> discoveryReasons(NearbyRestaurantsResponse.Restaurant place, Personalization context) {
+        List<String> reasons = new ArrayList<>();
+        String distance = "현재 위치에서 직선거리 " + Math.max(0, place.distanceMeters()) + "m";
+        if (hasReviewEvidence(place.rating(), place.userRatingCount())) {
+            reasons.add(distance + " · Google 평점 " + String.format(Locale.ROOT, "%.1f", place.rating()) + "/5(" + place.userRatingCount()
+                    + "개 평가). 비슷한 거리 안에서 평가 수도 함께 참고했어요.");
+        } else if (validRating(place.rating())) {
+            reasons.add(distance + " · Google 평점 " + String.format(Locale.ROOT, "%.1f", place.rating())
+                    + "/5. 평가 수가 확인되지 않아 평점 순위 비교에는 쓰지 않았어요.");
+        } else reasons.add(distance + "라 가까운 거리의 식당 탐색 결과에 포함했어요. 실제 이동 거리는 다를 수 있어요.");
+
+        String record;
+        if (context.today().foodRecorded()) {
+            String protein = context.today().protein() == null ? "" : " · 단백질 " + decimalLabel(context.today().protein()) + " g";
+            record = context.today().calories() == null ? "오늘 음식 기록은 있지만 열량 정보가 확인되지 않았어요."
+                    : "오늘 기록 " + context.today().calories() + " kcal" + protein + ".";
+        } else if ("RECENT_RECORDED_DAYS".equals(context.proteinComparisonBasis()) && context.recent().foodRecordedDays() >= 3) {
+            record = "오늘 음식 기록은 없고 최근 7일 중 " + context.recent().foodRecordedDays() + "일의 기록 평균을 참고했어요. 무기록일은 제외했어요.";
+        } else record = "오늘 음식 기록이 없어 섭취량을 0으로 계산하지 않았어요.";
+        String goal = context.dailyCalorieGoal() == null ? "" : " 저장 목표는 하루 " + context.dailyCalorieGoal() + " kcal예요.";
+        reasons.add(record + goal + " 메뉴 영양이 확인되기 전에는 목표와의 적합도를 판단하지 않아요.");
+        reasons.add("확인된 메뉴가 없어 음식·영양 추천이 아닌 식당 탐색 결과예요.");
+        if (context.dailyCalorieGoal() != null && context.today().foodRecorded() && context.today().calories() != null
+                && context.today().calories() >= context.dailyCalorieGoal())
+            reasons.add("오늘 기록이 목표 이상이어도 끼니 생략이나 운동 열량 상쇄 기준으로 사용하지 않아요.");
+        if (hasReviewEvidence(place.rating(), place.userRatingCount())) reasons.add("직선거리 기준이라 실제 이동 거리는 다를 수 있어요.");
+        return List.copyOf(reasons);
+    }
+
+    private static String decimalLabel(BigDecimal value) { return value.stripTrailingZeros().toPlainString(); }
+
+    private static boolean validRating(Double rating) { return rating != null && Double.isFinite(rating) && rating >= 1 && rating <= 5; }
+
+    private static boolean hasReviewEvidence(Double rating, Integer count) { return validRating(rating) && count != null && count > 0; }
+
+    private static boolean hasReviewEvidence(RestaurantRecommendation place) { return hasReviewEvidence(place.rating(), place.userRatingCount()); }
+
+    private static double confidenceAdjustedRating(RestaurantRecommendation place) {
+        // Unknown ratings use a neutral prior only; they are never displayed as a made-up rating.
+        if (!hasReviewEvidence(place)) return REVIEW_PRIOR_RATING;
+        double reviews = place.userRatingCount().doubleValue();
+        return (reviews * place.rating() + REVIEW_PRIOR_COUNT * REVIEW_PRIOR_RATING) / (reviews + REVIEW_PRIOR_COUNT);
+    }
+
+    private static double macroEnergy(BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat) {
+        return carbohydrate.add(protein).doubleValue() * 4 + fat.doubleValue() * 9;
+    }
+    private record RankedMenu(MenuRecommendation response, Double score) {}
+    private record RankedRestaurant(RestaurantRecommendation response, Double score) {}
+}

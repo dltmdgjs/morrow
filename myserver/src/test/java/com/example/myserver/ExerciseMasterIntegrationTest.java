@@ -1,0 +1,169 @@
+package com.example.myserver;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.example.myserver.domain.exercise.ExerciseCategory;
+import com.example.myserver.domain.exercise.ExerciseInputType;
+import com.example.myserver.domain.exercise.ExerciseMaster;
+import com.example.myserver.domain.member.ActivityLevel;
+import com.example.myserver.domain.member.Gender;
+import com.example.myserver.dto.exercise.ExerciseMasterRecordRequest;
+import com.example.myserver.dto.exercise.ExerciseRecordRequest;
+import com.example.myserver.dto.member.MemberRequest;
+import com.example.myserver.dto.weight.WeightRecordRequest;
+import com.example.myserver.exception.ApiException;
+import com.example.myserver.exception.RecordNotFoundException;
+import com.example.myserver.repository.ExerciseMasterRepository;
+import com.example.myserver.service.ExerciseRecordService;
+import com.example.myserver.service.MemberService;
+import com.example.myserver.service.WeightRecordService;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpStatus;
+import org.springframework.transaction.annotation.Transactional;
+
+@SpringBootTest
+@Transactional
+class ExerciseMasterIntegrationTest {
+    private static final LocalDate DATE = LocalDate.of(2026, 8, 12);
+
+    @Autowired ExerciseMasterRepository masters;
+    @Autowired ExerciseRecordService records;
+    @Autowired MemberService members;
+    @Autowired WeightRecordService weights;
+
+    Long memberId;
+    Long otherId;
+    ExerciseMaster running;
+
+    @BeforeEach
+    void setUp() {
+        memberId = member("exercise-main@example.com", "운동회원");
+        otherId = member("exercise-other@example.com", "다른회원");
+        running = masters.save(master(1_001L, "러닝", "러닝", "8.5"));
+    }
+
+    @Test
+    void estimateUsesLatestWeightOnOrBeforeExerciseDateAndNeverFutureWeight() {
+        weights.save(memberId, new WeightRecordRequest(DATE.minusDays(2), new BigDecimal("70")));
+        weights.save(memberId, new WeightRecordRequest(DATE, new BigDecimal("77.5")));
+        weights.save(memberId, new WeightRecordRequest(DATE.plusDays(1), new BigDecimal("99")));
+
+        var sameDay = records.estimate(memberId, request(running.getId(), DATE, 30));
+        var previousOnly = records.estimate(memberId, request(running.getId(), DATE.minusDays(1), 30));
+
+        assertThat(sameDay.bodyWeightUsed()).isEqualByComparingTo("77.5");
+        assertThat(sameDay.estimatedCalories()).isEqualTo(346);
+        assertThat(previousOnly.bodyWeightUsed()).isEqualByComparingTo("70");
+        assertThat(previousOnly.estimatedCalories()).isEqualTo(312);
+    }
+
+    @Test
+    void estimateFailsWith422WhenOnlyFutureWeightExists() {
+        weights.save(memberId, new WeightRecordRequest(DATE.plusDays(1), new BigDecimal("70")));
+
+        assertThatThrownBy(() -> records.estimate(memberId, request(running.getId(), DATE, 30)))
+                .isInstanceOfSatisfying(ApiException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+                    assertThat(error.getMessage()).contains("체중 기록");
+                });
+    }
+
+    @Test
+    void createFromMasterStoresServerCalculatedSnapshotAndLink() {
+        weights.save(memberId, new WeightRecordRequest(DATE, new BigDecimal("77.5")));
+
+        var saved = records.createFromMaster(memberId, request(running.getId(), DATE, 30));
+
+        assertThat(saved.exerciseName()).isEqualTo("러닝");
+        assertThat(saved.duration()).isEqualTo(30);
+        assertThat(saved.caloriesBurned()).isEqualTo(346);
+        assertThat(saved.exerciseMasterId()).isEqualTo(running.getId());
+        assertThat(saved.metSnapshot()).isEqualByComparingTo("8.5");
+        assertThat(saved.bodyWeightUsed()).isEqualByComparingTo("77.5");
+    }
+
+    @Test
+    void snapshotDoesNotChangeWhenMasterMetOrLaterWeightChanges() {
+        weights.save(memberId, new WeightRecordRequest(DATE, new BigDecimal("70")));
+        var saved = records.createFromMaster(memberId, request(running.getId(), DATE, 30));
+
+        running.reviseMet(new BigDecimal("10.0"));
+        weights.save(memberId, new WeightRecordRequest(DATE, new BigDecimal("80")));
+        masters.flush();
+
+        var loaded = records.date(memberId, DATE).get(0);
+        assertThat(loaded.metSnapshot()).isEqualByComparingTo("8.5");
+        assertThat(loaded.bodyWeightUsed()).isEqualByComparingTo("70");
+        assertThat(loaded.caloriesBurned()).isEqualTo(saved.caloriesBurned());
+    }
+
+    @Test
+    void catalogUpdateRecalculatesAndKeepsOwnership() {
+        weights.save(memberId, new WeightRecordRequest(DATE, new BigDecimal("70")));
+        var saved = records.createFromMaster(memberId, request(running.getId(), DATE, 30));
+
+        var updated = records.updateFromMaster(
+                memberId, saved.id(), request(running.getId(), DATE, 60));
+
+        assertThat(updated.duration()).isEqualTo(60);
+        assertThat(updated.caloriesBurned()).isEqualTo(625);
+        assertThatThrownBy(() -> records.updateFromMaster(
+                otherId, saved.id(), request(running.getId(), DATE, 30)))
+                .isInstanceOf(RecordNotFoundException.class);
+    }
+
+    @Test
+    void legacyCreateRemainsCompatibleAndManualUpdateClearsCatalogLineage() {
+        weights.save(memberId, new WeightRecordRequest(DATE, new BigDecimal("70")));
+        var catalog = records.createFromMaster(memberId, request(running.getId(), DATE, 30));
+        var manual = new ExerciseRecordRequest(DATE, "직접 입력 운동", 20, 100);
+
+        var updated = records.update(memberId, catalog.id(), manual);
+        var legacy = records.create(memberId, manual);
+
+        assertThat(updated.exerciseMasterId()).isNull();
+        assertThat(updated.metSnapshot()).isNull();
+        assertThat(updated.bodyWeightUsed()).isNull();
+        assertThat(updated.exerciseName()).isEqualTo("직접 입력 운동");
+        assertThat(legacy.exerciseMasterId()).isNull();
+        records.delete(memberId, legacy.id());
+        assertThat(records.date(memberId, DATE)).extracting(record -> record.id())
+                .containsExactly(updated.id());
+    }
+
+    private Long member(String email, String name) {
+        return members.create(new MemberRequest(
+                email,
+                "password",
+                name,
+                Gender.FEMALE,
+                30,
+                new BigDecimal("165"),
+                new BigDecimal("55"),
+                1800,
+                ActivityLevel.LIGHT)).id();
+    }
+
+    private static ExerciseMasterRecordRequest request(
+            Long masterId, LocalDate date, int durationMinutes) {
+        return new ExerciseMasterRecordRequest(date, masterId, durationMinutes);
+    }
+
+    private static ExerciseMaster master(
+            Long id, String name, String searchName, String met) {
+        return new ExerciseMaster(
+                id,
+                name,
+                searchName,
+                ExerciseCategory.CARDIO,
+                new BigDecimal(met),
+                ExerciseInputType.DURATION,
+                true);
+    }
+}

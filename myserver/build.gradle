@@ -1,0 +1,61 @@
+plugins {
+    id 'java'
+    id 'org.springframework.boot' version '3.5.16'
+    id 'io.spring.dependency-management' version '1.1.7'
+}
+
+group = 'com.example'
+version = '0.0.1-SNAPSHOT'
+
+ext {
+    set('springAiVersion', '1.1.8')
+}
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }
+
+repositories { mavenCentral() }
+
+dependencyManagement {
+    imports {
+        mavenBom "org.springframework.ai:spring-ai-bom:${springAiVersion}"
+    }
+}
+
+dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'org.springframework.boot:spring-boot-starter-security'
+    implementation 'io.jsonwebtoken:jjwt-api:0.13.0'
+    implementation 'org.apache.commons:commons-csv:1.14.1'
+    implementation 'org.springframework.ai:spring-ai-starter-model-openai'
+    implementation 'com.twelvemonkeys.imageio:imageio-webp:3.14.0'
+    implementation 'org.apache.pdfbox:pdfbox:3.0.7'
+    implementation 'com.fasterxml.jackson.dataformat:jackson-dataformat-yaml'
+    implementation 'com.knuddels:jtokkit:1.1.0'
+    runtimeOnly 'org.postgresql:postgresql'
+    runtimeOnly 'io.jsonwebtoken:jjwt-impl:0.13.0'
+    runtimeOnly 'io.jsonwebtoken:jjwt-jackson:0.13.0'
+    runtimeOnly 'com.mysql:mysql-connector-j'
+    testRuntimeOnly 'com.h2database:h2'
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation 'org.springframework.security:spring-security-test'
+}
+
+tasks.named('test') { useJUnitPlatform() }
+
+// Explicit maintenance CLI; never attached to bootRun, test or application startup.
+tasks.register('knowledge', JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.example.myserver.knowledge.ingest.KnowledgeCommand'
+    if (project.hasProperty('knowledgeArgs')) {
+        args project.property('knowledgeArgs').toString().split(' ').findAll { !it.isBlank() }
+    }
+}
+
+// Explicit opt-in paid classifier check, isolated from every normal test/build/startup.
+tasks.register('scopeEvaluation', JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.example.myserver.service.chatguard.ScopeEvaluationCommand'
+    if (project.hasProperty('scopeReport')) args project.property('scopeReport').toString()
+}

@@ -1,0 +1,100 @@
+package com.example.myserver.service.places;
+
+import com.example.myserver.dto.places.NearbyRecommendationsResponse.Personalization;
+import com.example.myserver.dto.places.NearbyRecommendationsResponse.Recent;
+import com.example.myserver.dto.places.NearbyRecommendationsResponse.Today;
+import com.example.myserver.repository.ExerciseRecordRepository;
+import com.example.myserver.repository.FoodRecordRepository;
+import com.example.myserver.repository.WeightRecordRepository;
+import com.example.myserver.service.MemberService;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Function;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** Local-only snapshot; no location parameter and no provider/LLM dependency. */
+@Service
+public class PersonalDiningContextService {
+    private final MemberService members;
+    private final FoodRecordRepository foods;
+    private final ExerciseRecordRepository exercises;
+    private final WeightRecordRepository weights;
+    private final Clock clock;
+
+    public PersonalDiningContextService(MemberService members, FoodRecordRepository foods,
+            ExerciseRecordRepository exercises, WeightRecordRepository weights, Clock clock) {
+        this.members = members; this.foods = foods; this.exercises = exercises; this.weights = weights; this.clock = clock;
+    }
+
+    @Transactional(readOnly = true)
+    public Personalization create(Long memberId) {
+        var member = members.require(memberId);
+        LocalDate today = LocalDate.now(clock), start = today.minusDays(6);
+        // Aggregation produces at most seven rows, not an unbounded list of food/exercise entities.
+        var foodDays = foods.aggregateDays(memberId, start, today);
+        var exerciseDays = exercises.aggregateDays(memberId, start, today);
+        var todayFood = foodDays.stream().filter(day -> day.getDate().equals(today)).findFirst().orElse(null);
+        var todayExercise = exerciseDays.stream().filter(day -> day.getDate().equals(today)).findFirst().orElse(null);
+        var latest = weights.findFirstByMemberIdAndDateLessThanEqualOrderByDateDesc(memberId, today).orElse(null);
+        Integer goal = member.isProfileCompleted() && member.getDailyCalorieGoal() != null && member.getDailyCalorieGoal() > 0
+                ? member.getDailyCalorieGoal() : null;
+        String status = goal == null ? "NO_GOAL" : goal < 1200 || goal > 5000 || member.getAge() == null
+                || member.getAge() < 18 || member.getAge() > 78 ? "GOAL_REVIEW_REQUIRED" : "READY";
+        Today observed = new Today(todayFood != null, todayFood == null ? 0 : (int) Math.min(Integer.MAX_VALUE, todayFood.getRecordCount()),
+                todayFood == null ? null : todayFood.getCalories(), todayFood == null ? null : todayFood.getCarbohydrate(),
+                todayFood == null ? null : todayFood.getProtein(), todayFood == null ? null : todayFood.getFat(),
+                todayExercise != null, todayExercise == null ? null : todayExercise.getMinutes());
+        Recent recent = new Recent(start, today, 7, foodDays.size(),
+                foodDays.isEmpty() ? null : average(foodDays, row -> BigDecimal.valueOf(row.getCalories())),
+                average(foodDays, FoodRecordRepository.DailyTotals::getCarbohydrate),
+                average(foodDays, FoodRecordRepository.DailyTotals::getProtein),
+                average(foodDays, FoodRecordRepository.DailyTotals::getFat), exerciseDays.size(),
+                exerciseDays.stream().mapToLong(ExerciseRecordRepository.DailyTotals::getMinutes).sum());
+        String proteinBasis = positiveMacroEnergy(observed.carbohydrate(), observed.protein(), observed.fat()) ? "TODAY_RECORDS"
+                : foodDays.size() >= 3 && positiveMacroEnergy(recent.averageCarbohydratePerRecordedDay(), recent.averageProteinPerRecordedDay(), recent.averageFatPerRecordedDay())
+                ? "RECENT_RECORDED_DAYS" : "NONE";
+        List<String> guidance = new ArrayList<>();
+        if (goal == null) guidance.add("일일 목표를 설정하면 메뉴 비교에 참고할 수 있어요.");
+        else if (!"READY".equals(status)) guidance.add("저장 목표는 " + goal + " kcal예요. 자동 메뉴 비교 전에 목표를 확인해 주세요.");
+        else guidance.add("저장한 일일 목표는 " + goal + " kcal예요.");
+        if (observed.foodRecorded()) {
+            String action = goal != null && observed.calories() >= goal ? "목표에 도달했어도 자동으로 끼니를 거르는 기준은 아니에요."
+                    : "TODAY_RECORDS".equals(proteinBasis) && belowProteinReference(observed.carbohydrate(), observed.protein(), observed.fat())
+                    ? "확인된 메뉴의 단백질 정보도 비교해 보세요." : "메뉴의 제공량과 구성을 함께 확인해 보세요.";
+            guidance.add("오늘 기록 " + observed.calories() + " kcal · 단백질 " + observed.protein().stripTrailingZeros().toPlainString() + " g. " + action);
+        } else guidance.add("오늘 음식 기록이 없어요. 메뉴를 고를 때 구성과 1인분 제공량부터 확인해 보세요.");
+        if (!foodDays.isEmpty()) guidance.add("최근 7일 중 " + foodDays.size() + "일 기록 · 기록한 날 평균 "
+                + recent.averageCaloriesPerRecordedDay().stripTrailingZeros().toPlainString() + " kcal예요."
+                + ("RECENT_RECORDED_DAYS".equals(proteinBasis) && belowProteinReference(recent.averageCarbohydratePerRecordedDay(), recent.averageProteinPerRecordedDay(), recent.averageFatPerRecordedDay())
+                ? " 확인된 메뉴의 단백질 정보도 비교해 보세요." : ""));
+        List<String> activityAndWeight = new ArrayList<>();
+        if (!exerciseDays.isEmpty()) activityAndWeight.add("최근 7일 운동 " + exerciseDays.size() + "일·" + recent.exerciseMinutes() + "분");
+        if (latest != null) activityAndWeight.add("체중 " + latest.getWeight().stripTrailingZeros().toPlainString() + " kg(" + latest.getDate() + ")");
+        if (!activityAndWeight.isEmpty()) guidance.add(String.join(" · ", activityAndWeight));
+        return new Personalization(status, today, goal, latest == null ? null : latest.getWeight(), latest == null ? null : latest.getDate(),
+                member.isProfileCompleted() ? member.getGoalWeight() : null, observed, recent, proteinBasis,
+                List.copyOf(guidance), List.of("기록은 부분적일 수 있어요. 무기록은 섭취 0이 아니며, 기록량·목표 체중만으로 부족 여부나 남은 식사 허용량을 정하지 않아요.",
+                "일일 목표의 1/3과 탄수화물·단백질·지방 에너지 50:20:30은 비교용 제품 가정이지 개인별 식사 처방이 아니에요. 목표 초과 시 끼니 생략을 권하거나 운동 열량을 목표에 더하지 않아요.",
+                "알레르기·질환·임신·수유 등에 맞는 안전한 메뉴인지 판단하지 않아요. 필요한 경우 식당과 전문가에게 확인해 주세요."));
+    }
+
+    static boolean positiveMacroEnergy(BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat) {
+        return carbohydrate != null && protein != null && fat != null && carbohydrate.signum() >= 0 && protein.signum() >= 0 && fat.signum() >= 0
+                && carbohydrate.add(protein).multiply(new BigDecimal("4")).add(fat.multiply(new BigDecimal("9"))).signum() > 0;
+    }
+
+    private static boolean belowProteinReference(BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat) {
+        return positiveMacroEnergy(carbohydrate, protein, fat) && protein.multiply(new BigDecimal("4"))
+                .compareTo(carbohydrate.add(protein).multiply(new BigDecimal("4")).add(fat.multiply(new BigDecimal("9"))).multiply(new BigDecimal("0.20"))) < 0;
+    }
+
+    private static BigDecimal average(List<FoodRecordRepository.DailyTotals> rows, Function<FoodRecordRepository.DailyTotals, BigDecimal> value) {
+        if (rows.isEmpty() || rows.stream().anyMatch(row -> value.apply(row) == null)) return null;
+        return rows.stream().map(value).reduce(BigDecimal.ZERO, BigDecimal::add).divide(BigDecimal.valueOf(rows.size()), 1, RoundingMode.HALF_UP);
+    }
+}

@@ -1,5 +1,64 @@
 # AI 기반 건강 코칭 서비스
 
+## 소스 코드 · 현재 실행 안내 (2026-10-03)
+
+이 저장소에는 새 Android 클라이언트와 기존 Spring 서버를 함께 관리합니다. 아래의 기존 프로젝트 소개와4.8.1 검증 기록은 보존하되, 새 클라이언트의 실제 지원 범위는 [MorrowAndroid 안내](MorrowAndroid/README.md)를 기준으로 확인하세요.
+
+| 위치 | 내용 |
+| --- | --- |
+| `MorrowAndroid/` | Java/XML 기반 새 앱. 오늘·기록·코치, 인증·건강 목표, 기록 CRUD, 채팅방, 주변 식당 |
+| `myserver/` | Java17·Spring Boot·JPA 서버. MySQL 건강 기록, AI/RAG, 인증, 목표 계산, 식당·공식 메뉴 비교 |
+
+기존 픽셀 앱 `MyApplication/`은 이 저장소의 관리 대상이 아닙니다. 비밀키·로컬 환경·빌드 결과·개발 캐시·기기/DB 자동화 스크립트·원본 실행 로그·캡처는 등록하지 않습니다. 기존 로컬 파일은 삭제하지 않습니다.
+
+### 빌드와 실행
+
+- Android Studio에서 `MorrowAndroid/`를 엽니다. JDK17·Android SDK37이 필요하며 SDK 위치는 본인 환경에 설정합니다. `./gradlew :app:assembleDebug`로 빌드합니다.
+- debug 서버 주소는 에뮬레이터용 `http://10.0.2.2:8080/`입니다. 실기기와 배포 주소는 [앱 안내](MorrowAndroid/README.md)의 별도 설정을 사용합니다.
+- 서버는 `myserver/`에서 JDK17로 실행합니다. MySQL과 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, 32바이트 이상 서명 재료를 담은 `JWT_SECRET`을 본인 실행 환경에 설정하세요. 실제 값은 Git이나 채팅에 올리지 않습니다.
+- AI와 Places는 기본 비활성입니다. 별도 활성화에는 본인 키·결제·할당량 설정이 필요합니다. [Google 설정과 비용 안내](MorrowAndroid/GOOGLE_MAPS_SETUP.md)를 확인하세요.
+- 기존 MySQL의 정식 배포는 백업·마이그레이션 절차를 따르세요. 소스 등록 작업은 서버 재시작이나 DB 변경을 수행하지 않습니다.
+
+### 음식·운동 데이터는 별도 준비
+
+사용자가 제공한 두 CSV의 재배포 권한을 확인하지 못해 Git에서 제외합니다. 데이터가 필요한 운영자는 권한을 확인한 자료를 아래 로컬 경로에 준비해야 합니다. 실제 로컬 자료는 삭제하거나 변경하지 않습니다.
+
+- `myserver/src/main/resources/data/food-master-v1.csv`
+- `myserver/src/main/resources/data/exercise-master-v1.csv`
+
+Importer는 기존 데이터 형식·행 수·ID 계약을 검사하므로 임의의 다른 CSV로 대체하지 마세요. 원본 없이 서버 구조를 확인할 때는 자동 가져오기를 명시적으로 끕니다.
+
+```sh
+cd myserver
+./gradlew bootRun --args='--food-master.import.enabled=false --exercise-master.import.enabled=false'
+```
+
+별도 DB/서명 환경 설정은 이 경우에도 필요합니다. 가져오기를 끄면 음식·운동 목록은 비어 있을 수 있으며 예시 데이터로 채우지 않습니다. 원본 CSV가 필요한 검사만 해당 파일이 없을 때 건너뛰고, 합성 CSV의 가져오기·중복 방지 검사는 실행합니다.
+
+### 주변 식당과 검증 범위
+
+새 앱0.6.0은 검색 반경 선택, 평점·리뷰 수, 사용자가 요청한 사진, 목표·오늘/최근 기록을 참고한 추천 이유를 제공합니다. 메뉴는 공식 출처·해당 지점·분량·확인일/유효기간이 검수된 자료만 표시합니다. 운영 메뉴 카탈로그는 기본0건이며 Google Places 결과로 메뉴나 영양값을 생성하지 않습니다. 평점·사진·업종을 건강 적합성 근거로 사용하지 않습니다.
+
+식당 기능의 최근 로컬 검증은 Android 단위154개, 서버 관련82개, 격리 기기 화면10개 통과입니다. 실제 Google 검색·사진200, 실제 메뉴 공급, 전체 서비스 배포 검증과 구분합니다. 원본 로그·스크린샷은 개인정보 보호를 위해 로컬에만 유지합니다. 자동 단위 검사는 다음과 같이 실행합니다.
+
+2026-10-03 Git 등록 대상만 별도로 복사한 환경에서도 Android APK 빌드와 단위154개가 통과했습니다. Android lint는 오류0건·경고12건입니다. 서버 전체944개 중936개가 통과했고, 별도 PostgreSQL이 필요한6개와 제외된 원본 CSV를 사용하는2개는 건너뛰었습니다. 합성 CSV 가져오기·중복 방지 검사는 통과했으며 실제 MySQL이나 실행 중인 앱의 데이터는 사용하지 않았습니다.
+
+```sh
+cd MorrowAndroid
+./gradlew :app:testDebugUnitTest :app:lintDebug
+```
+
+```sh
+cd myserver
+./gradlew test
+```
+
+### 제3자 자료와 라이선스
+
+프로젝트 자체 코드는 기존 MIT License를 유지합니다. 포함된 정부 건강 텍스트와 테스트 발췌문은 MIT로 다시 라이선스하지 않으며 [출처·재사용 조건 대장](myserver/knowledge/SOURCES.md)의 원출처 조건을 유지합니다. HHS/ODPHP 출처 표시와 비후원 조건, Crown copyright2018 및 Open Government Licence v3.0 조건을 보존하세요. 해당 기관의 승인·후원을 의미하지 않습니다. 원본 PDF·추출 전체 문서·벡터 캐시·권한 검토 보류 자료는 등록하지 않습니다.
+
+---
+
 사용자의 **식단·운동·체중 기록을 통합 관리**하고, 실제 기록과 공식 건강 지식을 활용해 AI 코칭을 제공하는 Android 기반 건강 관리 서비스입니다.
 
 단순 기록 기능에 그치지 않고, 사용자의 행동을 기록하고 이해한 뒤 AI 피드백과 보상 구조로 다시 행동을 이어가도록 만드는 것을 목표로 개발했습니다.
@@ -521,4 +580,3 @@ RAG 검색 평가는 TUNING / HOLDOUT Dataset을 분리해 진행했습니다.
 고위험 의료 요청은 일반 건강 코칭과 분리해 제한적으로 처리합니다.
 
 ---
-

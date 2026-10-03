@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.Morrow.Navigation" parent="Theme.Morrow">
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

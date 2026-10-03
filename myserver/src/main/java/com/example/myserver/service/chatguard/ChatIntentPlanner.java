@@ -1,0 +1,95 @@
+package com.example.myserver.service.chatguard;
+
+import com.example.myserver.domain.chat.ChatMessageRole;
+import com.example.myserver.dto.chat.ChatMessageContext;
+import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
+import org.springframework.stereotype.Component;
+import static com.example.myserver.service.chatguard.ChatIntent.*;
+import static com.example.myserver.service.chatguard.ChatIntentDecision.RecordType.FOOD;
+import static com.example.myserver.service.chatguard.ChatIntentDecision.RecordType.EXERCISE;
+import static com.example.myserver.service.chatguard.ChatIntentDecision.RecordType.WEIGHT;
+
+/** Intent only, not a second Scope classifier. No tools, provider calls or persisted private slots. */
+@Component
+public final class ChatIntentPlanner {
+    private static final Pattern GREETING = pattern("^(?:안녕(?:하세요)?|반가워(?:요)?|고마워(?:요)?|감사(?:해요|합니다)|hello|hi|hey|thanks|thank you)[.!?~ ]*$");
+    private static final Pattern APP_HELP = pattern("(?:어디|화면|버튼|메뉴|사용법).{0,24}(?:기록|확인|추가|수정|삭제|입력|저장)|(?:기록|앱|사진|계정).{0,24}(?:어디|화면|버튼|사용법)|(?:기록|사진).{0,15}(?:추가|수정|삭제|입력).{0,10}(?:방법|어떻게)|\\b(?:where|how).{0,30}(?:view|find|add|edit|delete|log|record).{0,30}(?:app|screen|records?|workout|weight|food)\\b|\\bwhere.{0,30}(?:records?|workout|weight|food)\\b");
+    private static final Pattern RECORD_ACTION = pattern("(?:기록|저장|입력|추가)(?:을|를)?\\s*(?:해\\s*줘|해\\s*주|해주세요|하자|할래|할게|하고\\s*싶|해볼|부탁)|\\b(?:record|log|save|add)\\s+(?:my\\s+|this\\s+|a\\s+|an\\s+)?(?:exercise|workout|run|running|walk|weight|meal|food|breakfast|lunch|dinner|\\d)\\b");
+    private static final Pattern PERSONAL = pattern("(?:운동|체중|식단|식사|음식|건강)\\s*기록|(?:오늘|어제|이번\\s*주|지난\\s*주|최근).{0,24}(?:기록|운동량|섭취량|먹은|먹었|체중)|(?:내|나의|저의|제)\\s*(?:최근\\s*|이번\\s*주\\s*|오늘\\s*)?(?:운동량|섭취량|운동|체중|식단|식사|기록)|\\b(?:my|our)\\s+(?:(?:recent|weekly|daily|recorded|logged|current)\\s+)?(?:exercise|workouts?|weight|meals?|food|diet|records?|activity)\\b|\\b(?:records?|history|logged|recorded)\\b|\\b(?:what i ate|i ate|i have eaten|i exercised)\\b");
+    // A dated retrospective can refer to the user's meals without saying "내" or "기록".
+    // Keep the past-tense review explicit so ordinary meal ideas do not read private records.
+    private static final Pattern FOOD_REVIEW = pattern("(?:오늘|어제|이번\\s*주|지난\\s*주|최근)\\s*(?:식단|식사)(?:은|는|이|가)?\\s*어땠");
+    private static final Pattern COACHING = pattern("추천|아이디어|메뉴|뭐\\s*(?:먹|할)|무엇.{0,8}(?:먹|할)|뭘\\s*(?:먹|할)|가볍게|습관|동기|응원|격려|힘내|꾸준|\\b(?:suggest\\w*|recommend\\w*|ideas?|menu|motivat\\w*|encourag\\w*|habit\\w*|what (?:should|can|could) i (?:eat|do)|what (?:exercise|activity|workout) (?:should|can|could) i do|what to (?:eat|do))\\b");
+    private static final Pattern OFFICIAL = pattern("공식|권장량|권장\\s*(?:섭취|기준|시간|빈도)|권고|지침|근거|기준.{0,8}비교|비교.{0,8}기준|\\b(?:hhs|eatwell|who)(?=\\b|에서|에|의|가|는)|\\b(?:official|guidelines?|evidence|standards?|according to|recommended (?:intake|amount|duration|frequency)|recommendations?)\\b");
+    private static final Pattern QUANTITY = pattern("얼마나|몇\\s*(?:분|시간|회|번|일)|며칠|\\b(?:how much|how many|how often)\\b");
+    private static final Pattern HEALTH_TOPIC = pattern("성인|근력|운동|유산소|영양|단백질|섭취|수분|걷기|\\b(?:adults?|strength\\w*|muscle|training|exercise|aerobic|nutrition|protein|intake|hydration|walking)\\b");
+    private static final Pattern NORMATIVE = pattern("해야|하는\\s*게|권장|성인|\\b(?:should|adults?|recommended|need)\\b");
+    private static final Pattern QUANTITY_FOLLOWUP = pattern("^(?:그럼|그러면|그렇다면)\\s*(?:일주일|하루|한\\s*주)?(?:에는|에|는)?\\s*(?:몇\\s*(?:번|분|회|일)|며칠|얼마나)(?:이야|인가요|일까요|해야\\s*(?:해|하나요))?[.!?~ ]*$|^(?:then|and)\\s+how\\s+(?:many\\s+(?:days?|minutes?|times?)(?:\\s+(?:per|a)\\s+(?:week|day))?|often|much)[.!? ]*$");
+    private static final Pattern COACH_FOLLOWUP = pattern("^(?:(?:그럼|그러면|그렇다면)\\s*)?(?:다른\\s*(?:거|것|메뉴|운동)|또\\s*다른\\s*거).{0,14}(?:추천(?:해\\s*줘|해주세요)?|알려(?:줘|주세요)?|있어|있을까|어때)[.!?~ ]*$|^(?:then |and )?(?:another|a different|other) (?:one|option|meal|idea)(?: please)?[.!? ]*$|^(?:then |and )?(?:can you |could you )?(?:suggest|recommend) (?:something else|another (?:one|option|meal|idea))[.!? ]*$");
+    private static final Pattern RECORD_FOLLOWUP = pattern("^(?:러닝|달리기|걷기|수영|자전거|스쿼트|running|ran|walking|walked|swimming|cycling).{0,12}\\d+(?:[.]\\d+)?\\s*(?:분|시간|minutes?|mins?|hours?)(?:\\s*(?:했어|했어요|했음))?[.!? ]*$");
+
+    public ChatIntentDecision plan(List<ChatMessageContext> history, ScopeDecision scope) {
+        List<String> users = new ArrayList<>();
+        if (history != null) for (int i = history.size() - 1; i >= 0 && users.size() < 3; i--) {
+            var turn = history.get(i);
+            if (turn != null && turn.role() == ChatMessageRole.USER) users.add(turn.content());
+        }
+        String current = users.isEmpty() ? "" : users.get(0);
+        if (scope.scope() == ChatScope.OUT_OF_SCOPE || scope.scope() == ChatScope.MEDICAL_HIGH_RISK
+                || scope.scope() == ChatScope.UNCERTAIN)
+            return new ChatIntentDecision(UNKNOWN, type(current), false, current);
+        ChatIntentDecision direct = direct(current);
+        if (users.size() > 1 && current.length() <= 160) {
+            ChatIntentDecision prior = direct(users.get(1));
+            String query = normalize(current);
+            if (QUANTITY_FOLLOWUP.matcher(query).matches() && HEALTH_TOPIC.matcher(normalize(prior.resolvedQuestion())).find()) {
+                return new ChatIntentDecision(prior.needsHealthTools() ? PERSONAL_KNOWLEDGE_COMPARISON : KNOWLEDGE_QUESTION,
+                        prior.recordType(), true, prior.resolvedQuestion() + "\n" + current);
+            }
+            if (COACH_FOLLOWUP.matcher(query).matches()
+                    && (prior.intent() == CASUAL_COACHING || prior.intent() == PERSONAL_COACHING)) {
+                return new ChatIntentDecision(prior.intent(), prior.recordType(), true, prior.resolvedQuestion() + "\n" + current);
+            }
+            if (RECORD_FOLLOWUP.matcher(query).matches() && prior.intent() == ChatIntent.RECORD_ACTION) {
+                return new ChatIntentDecision(ChatIntent.RECORD_ACTION, prior.recordType() == ChatIntentDecision.RecordType.UNKNOWN ? type(current) : prior.recordType(),
+                        true, prior.resolvedQuestion() + "\n" + current);
+            }
+        }
+        return direct;
+    }
+
+    private ChatIntentDecision direct(String question) {
+        String query = normalize(question);
+        ChatIntent intent;
+        if (GREETING.matcher(query).matches()) intent = ChatIntent.GREETING;
+        else if (APP_HELP.matcher(query).find()) intent = ChatIntent.APP_HELP;
+        else if (RECORD_ACTION.matcher(query).find()) intent = ChatIntent.RECORD_ACTION;
+        else {
+            boolean personal = PERSONAL.matcher(query).find() || FOOD_REVIEW.matcher(query).find();
+            boolean official = OFFICIAL.matcher(query).find()
+                    || !personal && QUANTITY.matcher(query).find() && HEALTH_TOPIC.matcher(query).find()
+                    && NORMATIVE.matcher(query).find();
+            if (official) intent = personal ? PERSONAL_KNOWLEDGE_COMPARISON : KNOWLEDGE_QUESTION;
+            else if (personal) intent = COACHING.matcher(query).find() ? PERSONAL_COACHING : PERSONAL_RECORD_QUERY;
+            else intent = COACHING.matcher(query).find() ? CASUAL_COACHING : GENERAL_HEALTH_CHAT;
+        }
+        return new ChatIntentDecision(intent, type(question), false, question);
+    }
+
+    private static ChatIntentDecision.RecordType type(String text) {
+        String query = normalize(text);
+        if (pattern("먹|식사|식단|음식|메뉴|아침|저녁|점심|\\b(?:food|meal|diet|breakfast|lunch|dinner|ate|eat)\\b").matcher(query).find()) return FOOD;
+        if (pattern("운동|근력|러닝|달리|걷|수영|\\b(?:exercise|workout|running|run|ran|walking|walk|swimming|strength|training)\\b").matcher(query).find()) return EXERCISE;
+        if (pattern("체중|몸무게|\\bweight\\b").matcher(query).find()) return WEIGHT;
+        return ChatIntentDecision.RecordType.UNKNOWN;
+    }
+    private static Pattern pattern(String expression) { return Pattern.compile(expression, Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE); }
+    private static String normalize(String text) {
+        return text == null ? "" : Normalizer.normalize(text, Normalizer.Form.NFKC).replaceAll("\\p{Cf}", "")
+                .strip().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+    }
+}
