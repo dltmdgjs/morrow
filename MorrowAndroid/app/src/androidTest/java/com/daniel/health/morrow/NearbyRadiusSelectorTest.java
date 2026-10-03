@@ -27,6 +27,7 @@ import androidx.test.espresso.action.Swipe;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.daniel.health.morrow.data.NearbySearchRadius;
+import com.daniel.health.morrow.data.NearbyLocationConsent;
 import com.daniel.health.morrow.ui.DesignUi;
 import com.daniel.health.morrow.ui.RadiusSlider;
 import com.google.android.gms.maps.MapView;
@@ -42,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.hamcrest.Matcher;
 import org.junit.Before;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import static androidx.test.espresso.Espresso.onView;
@@ -63,6 +65,7 @@ public final class NearbyRadiusSelectorTest {
     private static final String SLIDER_TAG = "restaurant-radius-slider";
     private static final String VALUE_TAG = "restaurant-radius-value";
     private static final int[] METERS = {100, 300, 500, 1000, 1500, 3000, 5000};
+    private Context consentContext;
 
     @Before public void requireIsolatedTargetWithoutLocationPermission() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
@@ -71,6 +74,15 @@ public final class NearbyRadiusSelectorTest {
         assertFalse(BuildConfig.MAPS_CONFIGURED);
         assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION));
         assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION));
+        consentContext = context;
+        clearNearbyConsent();
+    }
+
+    @After public void clearTestOwnedConsent() { clearNearbyConsent(); }
+
+    private void clearNearbyConsent() {
+        if (consentContext != null) assertTrue("Disposable nearby consent must be cleared",
+                consentContext.getSharedPreferences(NearbyLocationConsent.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit());
     }
 
     @Test public void allSevenInlineStopsBeforeConsentOnlyChangeRadiusAndSurviveRecreation() throws Exception {

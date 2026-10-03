@@ -11,6 +11,8 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import androidx.lifecycle.ViewModelProvider;
@@ -26,6 +28,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.daniel.health.morrow.ui.DesignUi;
 import com.daniel.health.morrow.remote.ApiError;
 import com.daniel.health.morrow.remote.HealthGateway;
+import com.daniel.health.morrow.data.NearbyLocationConsent;
 import com.google.android.gms.maps.MapView;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
@@ -34,13 +37,17 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.time.LocalDate;
 import java.util.ArrayDeque;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import org.hamcrest.Matcher;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -60,10 +67,14 @@ import retrofit2.Response;
 import okhttp3.Request;
 import okio.Timeout;
 
-/** Explicitly labeled synthetic rendering/decoder fixtures. No HTTP, GPS, photo fetch or real recommendation. */
+/** Labeled synthetic rendering/decoder fixtures. PhotoSource is controlled; no HTTP, GPS, or real recommendation. */
 @RunWith(AndroidJUnit4.class)
 public final class RichDiningLayoutTest {
     private static final String BANNER = "레이아웃 검증 · 실제 식당 추천 아님";
+    private static final String CONTROLLED_PANEL = "controlled-restaurant-photo";
+    private static final String PHOTO_URI = "https://www.google.com/maps/place/?q=photo_layout_fixture_only";
+    private static final String AUTHOR_URI = "https://maps.google.com/maps/contrib/layout_fixture_only";
+    private Context consentContext;
 
     @Before public void requireDisposableApp() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
@@ -71,6 +82,12 @@ public final class RichDiningLayoutTest {
         assertEquals("http://10.0.2.2:18090/", BuildConfig.API_BASE_URL);
         assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION));
         assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION));
+        consentContext = context;
+        assertTrue("Reset only the guarded disposable app's nearby disclosure", new NearbyLocationConsent(context).revoke());
+    }
+
+    @After public void clearDisposableNearbyConsent() {
+        if (consentContext != null) assertTrue(new NearbyLocationConsent(consentContext).revoke());
     }
 
     @Test public void photoCreditsRatingAndActualReasonsRenderWithoutFetchingOrInventingMissingFacts() throws Exception {
@@ -79,11 +96,10 @@ public final class RichDiningLayoutTest {
                 NearbyRestaurantsActivity.NearbyState state = new ViewModelProvider(activity).get(NearbyRestaurantsActivity.NearbyState.class);
                 state.result = NearbyRestaurantsActivity.PlacesResult.parse(fixture());
                 state.consented = true; state.stage = NearbyRestaurantsActivity.Stage.RESULTS; state.revision++; state.emit();
-                addBanner(activity); assertNoPhotoFetch(activity);
+                addBanner(activity); assertNoPhotoFetch(activity); assertNoLargePhotoControls(activity);
             });
             readable("반경 1.5km · 거리·평점 참고 순");
             readable("사진 제공 · 검증용 사진 제공자");
-            readable("사진 보기");
             readable("★ 4.7 · Google 리뷰 127개");
             readable("목표·기록 참고 메뉴");
             readable("• 검증용 이유: 출처에 있는 1회 분량과 입력한 목표를 비교한 예시입니다.");
@@ -93,7 +109,7 @@ public final class RichDiningLayoutTest {
             readable("주변 식당 후보");
             host.onActivity(RichDiningLayoutTest::assertNoPhotoFetch);
             navigateCard("이전 식당", "1 / 2");
-            onView(allOf(withText("제공자 정보"), isClickable())).perform(revealPhysicalTarget(), click());
+            onView(allOf(withText("사진 제공 · 검증용 사진 제공자"), isClickable())).perform(revealPhysicalTarget(), click());
             onView(withText("사진 제공자 정보")).inRoot(isDialog()).check(matches(isDisplayed()));
             onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click());
             host.onActivity(RichDiningLayoutTest::assertNoPhotoFetch);
@@ -126,47 +142,75 @@ public final class RichDiningLayoutTest {
         ControlledPhotos source = new ControlledPhotos();
         ExecutorService worker = Executors.newSingleThreadExecutor();
         final RestaurantPhotoPanel[] panel = {null};
-        final AtomicBoolean ownerActive = new AtomicBoolean(true);
+        final AtomicBoolean ownerActive = new AtomicBoolean(false);
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState state = new ViewModelProvider(activity).get(NearbyRestaurantsActivity.NearbyState.class);
                 state.result = NearbyRestaurantsActivity.PlacesResult.parse(fixture());
                 state.consented = true; state.stage = NearbyRestaurantsActivity.Stage.RESULTS; state.revision++; state.emit();
                 addBanner(activity);
-                for (View view : views(activity.getWindow().getDecorView())) if (view instanceof RestaurantPhotoPanel) {
-                    RestaurantPhotoPanel original = (RestaurantPhotoPanel) view;
-                    ViewGroup parent = (ViewGroup) original.getParent(); int index = parent.indexOfChild(original);
-                    original.dispose(); parent.removeView(original);
-                    panel[0] = new RestaurantPhotoPanel(activity, source, "검증용 사진 · 실제 식당 사진 아님",
-                            state.result.places.get(0).photos, worker, ownerActive::get, (title, url) -> fail("Fixture must not open external services"));
-                    parent.addView(panel[0], index);
-                    java.util.List<RestaurantPhotoPanel> registered = read(activity, "photoPanels", java.util.List.class);
-                    registered.remove(original); registered.add(panel[0]); break;
-                }
+                panel[0] = replaceWithControlledPanel(activity, source, worker, ownerActive::get,
+                        (title, url) -> confirmFixturePhotoExternal(activity, title, url));
                 assertNotNull(panel[0]); assertEquals(0, source.requests);
             });
-            onView(allOf(withText("사진 보기"), isClickable())).perform(scrollTo(), click());
+            scrollToPanelAndLoad(host, panel[0], ownerActive);
             assertEquals(1, source.requests);
             byte[] image = tinySyntheticImage();
             host.onActivity(activity -> source.callback.onSuccess(image));
             awaitBitmap(host, panel[0], true);
-            host.onActivity(activity -> assertResultIntact(activity));
+            host.onActivity(activity -> {
+                assertResultIntact(activity); assertNoLargePhotoControls(activity);
+                panel[0].ensureLoaded(); panel[0].ensureLoaded(); assertEquals(1, source.requests);
+                ImageView rendered = read(panel[0], "image", ImageView.class);
+                assertTrue(rendered.isClickable());
+                assertTrue(rendered.getContentDescription().toString().contains("Google Maps에서 이 사진 열기"));
+            });
+            onView(allOf(isAssignableFrom(ImageView.class), withContentDescription(containsString("Google Maps에서 이 사진 열기"))))
+                    .perform(revealPhysicalTarget(), click());
+            onView(withText("Google Maps 사진 열기")).inRoot(isDialog()).check(matches(isDisplayed()));
+            // Cancel the confirmation: fixtures never launch Google Maps or a browser.
+            onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click());
             source.sessionActive.set(false);
             awaitBitmap(host, panel[0], false);
-            host.onActivity(activity -> assertResultIntact(activity));
+            host.onActivity(activity -> {
+                assertResultIntact(activity); panel[0].ensureLoaded(); panel[0].ensureLoaded();
+                assertEquals("Session invalidation must not start an automatic retry", 1, source.requests);
+            });
             source.sessionActive.set(true);
-            onView(allOf(withText("사진 보기"), isClickable())).perform(scrollTo(), click());
+            onView(allOf(withText("사진 다시 보기"), isClickable())).perform(scrollTo(), click());
+            assertEquals(2, source.requests);
             host.onActivity(activity -> source.callback.onError(new ApiError(503, "FIXTURE_FAILURE", "검증용 사진 실패")));
             readable("사진을 불러오지 못했어요. 다시 확인해 주세요.");
-            host.onActivity(activity -> { assertResultIntact(activity); assertNull(read(panel[0], "bitmap", Bitmap.class)); });
+            host.onActivity(activity -> {
+                assertResultIntact(activity); assertNull(read(panel[0], "bitmap", Bitmap.class));
+                panel[0].ensureLoaded(); panel[0].ensureLoaded();
+                assertEquals("A failed visible display must not loop automatically", 2, source.requests);
+            });
             onView(allOf(withText("사진 다시 보기"), isClickable())).perform(scrollTo(), click());
+            assertEquals(3, source.requests);
             FixtureCall pending = source.call;
             HealthGateway.Callback<byte[]> late = source.callback;
-            ownerActive.set(false); host.moveToState(Lifecycle.State.CREATED);
-            assertTrue("Leaving the screen must cancel a pending photo request", pending.cancelled);
-            ownerActive.set(true); host.moveToState(Lifecycle.State.RESUMED);
+            ownerActive.set(false); host.moveToState(Lifecycle.State.STARTED);
+            assertTrue("Pausing without stopping must cancel a pending photo request", pending.cancelled);
             host.onActivity(activity -> {
                 late.onSuccess(image);
+                assertNull("A paused callback must not display a photo", read(panel[0], "bitmap", Bitmap.class));
+            });
+            ownerActive.set(true); host.moveToState(Lifecycle.State.RESUMED);
+            awaitRequests(host, source, 4);
+            host.onActivity(activity -> {
+                late.onSuccess(image);
+                assertSame("Resume starts a fresh request, unaffected by the paused callback", source.call, read(panel[0], "request", Call.class));
+                assertNull(read(panel[0], "bitmap", Bitmap.class)); assertResultIntact(activity);
+            });
+            FixtureCall stopped = source.call;
+            HealthGateway.Callback<byte[]> stoppedLate = source.callback;
+            ownerActive.set(false); host.moveToState(Lifecycle.State.CREATED);
+            assertTrue("Leaving the screen must cancel a pending photo request", stopped.cancelled);
+            ownerActive.set(true); host.moveToState(Lifecycle.State.RESUMED);
+            awaitRequests(host, source, 5);
+            host.onActivity(activity -> {
+                stoppedLate.onSuccess(image);
                 assertNull("A late callback must not restore a stopped photo", read(panel[0], "bitmap", Bitmap.class));
                 assertResultIntact(activity);
             });
@@ -177,26 +221,18 @@ public final class RichDiningLayoutTest {
         ControlledPhotos source = new ControlledPhotos();
         ExecutorService worker = Executors.newSingleThreadExecutor();
         final RestaurantPhotoPanel[] oldPanel = {null};
+        final AtomicBoolean ownerActive = new AtomicBoolean(false);
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState state = new ViewModelProvider(activity).get(NearbyRestaurantsActivity.NearbyState.class);
                 state.result = NearbyRestaurantsActivity.PlacesResult.parse(fixture());
                 state.consented = true; state.stage = NearbyRestaurantsActivity.Stage.RESULTS; state.revision++; state.emit();
                 addBanner(activity);
-                for (View view : views(activity.getWindow().getDecorView())) if (view instanceof RestaurantPhotoPanel) {
-                    RestaurantPhotoPanel original = (RestaurantPhotoPanel) view;
-                    ViewGroup parent = (ViewGroup) original.getParent(); int index = parent.indexOfChild(original);
-                    original.dispose(); parent.removeView(original);
-                    oldPanel[0] = new RestaurantPhotoPanel(activity, source, "검증용 사진 · 실제 식당 사진 아님",
-                            state.result.places.get(0).photos, worker, () -> true,
-                            (title, url) -> fail("Fixture must not open external services"));
-                    parent.addView(oldPanel[0], index);
-                    java.util.List<RestaurantPhotoPanel> registered = read(activity, "photoPanels", java.util.List.class);
-                    registered.remove(original); registered.add(oldPanel[0]); break;
-                }
+                oldPanel[0] = replaceWithControlledPanel(activity, source, worker, ownerActive::get,
+                        (title, url) -> fail("Fixture must not open external services"));
                 assertNotNull(oldPanel[0]); assertEquals(0, source.requests);
             });
-            onView(allOf(withText("사진 보기"), isClickable())).perform(scrollTo(), click());
+            scrollToPanelAndLoad(host, oldPanel[0], ownerActive);
             assertEquals(1, source.requests);
             FixtureCall pending = source.call;
             HealthGateway.Callback<byte[]> late = source.callback;
@@ -211,9 +247,121 @@ public final class RichDiningLayoutTest {
                 assertSame(value.result.places.get(1), value.selected);
             });
             navigateCard("이전 식당", "1 / 2");
-            host.onActivity(RichDiningLayoutTest::assertNoPhotoFetch);
-            assertEquals("Returning to a card must not automatically fetch its photo", 1, source.requests);
+            host.onActivity(activity -> {
+                assertNoPhotoFetch(activity); oldPanel[0].ensureLoaded();
+                assertTrue(read(oldPanel[0], "disposed", Boolean.class));
+            });
+            assertEquals("Returning creates a fresh panel; the disposed panel must never load again", 1, source.requests);
         } finally { worker.shutdownNow(); }
+    }
+
+    @Test public void automaticPhotosRequireAnAttachedActiveOwnerAndNeverLoopAfterFailureOrSessionChange() throws Exception {
+        ControlledPhotos selectedSource = new ControlledPhotos(), previewSource = new ControlledPhotos();
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        AtomicBoolean selectedOwner = new AtomicBoolean(true), previewOwner = new AtomicBoolean(false);
+        RestaurantPhotoPanel[] selected = {null}, preview = {null};
+        byte[] image = tinySyntheticImage();
+        try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
+            host.onActivity(activity -> {
+                java.util.List<NearbyRestaurantsActivity.Photo> photos = NearbyRestaurantsActivity.PlacesResult.parse(fixture()).places.get(0).photos;
+                selected[0] = new RestaurantPhotoPanel(activity, selectedSource, "선택된 검증용 사진", photos, worker,
+                        selectedOwner::get, (title, url) -> fail("No fixture external launch"));
+                preview[0] = new RestaurantPhotoPanel(activity, previewSource, "미리보기 검증용 사진", photos, worker,
+                        previewOwner::get, (title, url) -> fail("No preview external launch"));
+                selected[0].ensureLoaded(); preview[0].ensureLoaded();
+                assertEquals("Constructor and unattached ensure calls never request photos", 0, selectedSource.requests);
+                assertEquals(0, previewSource.requests);
+                LinearLayout content = DesignUi.column(activity);
+                content.addView(selected[0]); content.addView(preview[0]); activity.setContentView(content);
+            });
+            host.onActivity(activity -> {
+                assertTrue(selected[0].isAttachedToWindow()); assertTrue(preview[0].isAttachedToWindow());
+                selected[0].ensureLoaded(); selected[0].ensureLoaded(); preview[0].ensureLoaded();
+                assertEquals("Repeated layout/resume/visibility signals share one attempt", 1, selectedSource.requests);
+                assertEquals("An attached drag preview must not request its photo", 0, previewSource.requests);
+                HealthGateway.Callback<byte[]> beforeClear = selectedSource.callback;
+                selectedSource.callback.onError(new ApiError(503, "FIXTURE_FAILURE", "검증용 실패"));
+                selected[0].ensureLoaded(); selected[0].ensureLoaded();
+                assertEquals("Failure does not schedule a new automatic attempt", 1, selectedSource.requests);
+
+                selected[0].clear(); selected[0].setVisibility(View.GONE); selected[0].ensureLoaded();
+                assertEquals("A hidden panel must not start a new display", 1, selectedSource.requests);
+                selected[0].setVisibility(View.VISIBLE); selected[0].ensureLoaded();
+                assertEquals(2, selectedSource.requests);
+                FixtureCall currentRequest = selectedSource.call;
+                beforeClear.onSuccess(image);
+                assertSame("A stale callback must not erase the current request", currentRequest, read(selected[0], "request", Call.class));
+                assertNull(read(selected[0], "bitmap", Bitmap.class));
+
+                selectedSource.sessionActive.set(false); selectedSource.callback.onSuccess(image);
+                assertNull("An expired session response must never be decoded or displayed", read(selected[0], "bitmap", Bitmap.class));
+                assertNull(read(selected[0], "decodeTask", java.util.concurrent.Future.class));
+                selectedSource.sessionActive.set(true); selected[0].ensureLoaded(); selected[0].ensureLoaded();
+                assertEquals("A changed session needs manual retry or a genuine new display", 2, selectedSource.requests);
+
+                selected[0].clear(); selected[0].ensureLoaded(); assertEquals(3, selectedSource.requests);
+                selectedOwner.set(false); selectedSource.callback.onSuccess(image);
+                assertNull("An inactive owner's delayed response must not restore a photo", read(selected[0], "bitmap", Bitmap.class));
+                selectedOwner.set(true); selected[0].ensureLoaded(); selected[0].ensureLoaded();
+                assertEquals("Abandoning an inactive display permits one fresh automatic attempt on return", 4, selectedSource.requests);
+                selectedOwner.set(false); selected[0].clear(); selected[0].ensureLoaded();
+                assertEquals(4, selectedSource.requests);
+                preview[0].ensureLoaded(); assertEquals(0, previewSource.requests);
+                previewOwner.set(true); preview[0].ensureLoaded(); preview[0].ensureLoaded();
+                assertEquals("The preview requests only when promoted to active owner", 1, previewSource.requests);
+                FixtureCall pending = previewSource.call;
+                preview[0].dispose(); assertTrue(pending.cancelled); preview[0].ensureLoaded();
+                assertEquals(1, previewSource.requests);
+                selected[0].dispose();
+            });
+        } finally { worker.shutdownNow(); }
+    }
+
+    private static RestaurantPhotoPanel replaceWithControlledPanel(NearbyRestaurantsActivity activity, ControlledPhotos source,
+                                                                    ExecutorService worker, BooleanSupplier ownerActive,
+                                                                    BiConsumer<String, String> openExternal) {
+        NearbyRestaurantsActivity.NearbyState state = new ViewModelProvider(activity).get(NearbyRestaurantsActivity.NearbyState.class);
+        for (View view : views(activity.getWindow().getDecorView())) if (view instanceof RestaurantPhotoPanel) {
+            RestaurantPhotoPanel original = (RestaurantPhotoPanel) view;
+            ViewGroup parent = (ViewGroup) original.getParent(); int index = parent.indexOfChild(original);
+            original.dispose(); parent.removeView(original);
+            RestaurantPhotoPanel panel = new RestaurantPhotoPanel(activity, source, "검증용 사진 · 실제 식당 사진 아님",
+                    state.result.places.get(0).photos, worker, ownerActive, openExternal);
+            panel.setTag(CONTROLLED_PANEL); panel.ensureLoaded();
+            assertEquals("The constructor and unattached panel never fetch", 0, source.requests);
+            parent.addView(panel, index);
+            java.util.List<RestaurantPhotoPanel> registered = read(activity, "photoPanels", java.util.List.class);
+            registered.remove(original); registered.add(panel); return panel;
+        }
+        throw new AssertionError("The fixture photo panel must exist");
+    }
+
+    private static void scrollToPanelAndLoad(ActivityScenario<NearbyRestaurantsActivity> host, RestaurantPhotoPanel panel,
+                                            AtomicBoolean ownerActive) {
+        onView(withTagValue(is((Object) CONTROLLED_PANEL))).perform(scrollTo());
+        host.onActivity(activity -> { ownerActive.set(true); panel.ensureLoaded(); panel.ensureLoaded(); });
+    }
+
+    private static void confirmFixturePhotoExternal(NearbyRestaurantsActivity activity, String title, String url) {
+        assertEquals("The image opens its individual source, not the restaurant's general Maps link", PHOTO_URI, url);
+        assertEquals("Google Maps 사진 열기", title);
+        try {
+            Method confirm = NearbyRestaurantsActivity.class.getDeclaredMethod("confirmPhotoExternal", String.class, String.class);
+            confirm.setAccessible(true); confirm.invoke(activity, title, url);
+        } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+    }
+
+    private static void assertNoLargePhotoControls(NearbyRestaurantsActivity activity) {
+        for (View view : views(activity.getWindow().getDecorView())) if (view instanceof TextView) {
+            String label = ((TextView) view).getText().toString();
+            assertFalse("Initial fetch and large attribution/source buttons must be removed",
+                    "사진 보기".equals(label) || "제공자 정보".equals(label) || "사진 원본 보기".equals(label)
+                            || "리뷰 정책".equals(label) || "현재 위치로 다시 찾기".equals(label));
+            if ("사진 제공 · 검증용 사진 제공자".equals(label)) {
+                assertTrue(view.isClickable()); assertTrue(view.isFocusable());
+                assertTrue(((TextView) view).getMinHeight() >= DesignUi.dp(activity, 48));
+            }
+        }
     }
 
     private static byte[] tinySyntheticImage() throws Exception {
@@ -230,6 +378,17 @@ public final class RichDiningLayoutTest {
             SystemClock.sleep(100);
         } while (SystemClock.uptimeMillis() < deadline);
         fail("Controlled photo bitmap state did not settle: expected present=" + expected);
+    }
+
+    private static void awaitRequests(ActivityScenario<NearbyRestaurantsActivity> host, ControlledPhotos source, int expected) {
+        long deadline = SystemClock.uptimeMillis() + 5000; final int[] actual = {0};
+        do {
+            host.onActivity(activity -> actual[0] = source.requests);
+            if (actual[0] == expected) return;
+            assertTrue("Automatic signals must not create extra requests", actual[0] < expected);
+            SystemClock.sleep(100);
+        } while (SystemClock.uptimeMillis() < deadline);
+        fail("Visible resumed panel did not automatically request a photo: expected=" + expected + ", actual=" + actual[0]);
     }
 
     private static void assertResultIntact(NearbyRestaurantsActivity activity) {
@@ -344,9 +503,9 @@ public final class RichDiningLayoutTest {
         verified.addProperty("recommendationTier", "VERIFIED_MENU_MATCH");
         verified.add("recommendationReasons", array("검증용 이유: 출처에 있는 1회 분량과 입력한 목표를 비교한 예시입니다."));
         JsonObject photo = new JsonObject(); photo.addProperty("photoName", "places/fixture-rich-a/photos/layout_fixture_only");
-        photo.addProperty("googleMapsUri", "https://www.google.com/maps/place/?q=photo_layout_fixture_only");
+        photo.addProperty("googleMapsUri", PHOTO_URI);
         JsonObject author = new JsonObject(); author.addProperty("displayName", "검증용 사진 제공자");
-        author.addProperty("uri", "https://maps.google.com/maps/contrib/layout_fixture_only");
+        author.addProperty("uri", AUTHOR_URI);
         JsonArray authors = new JsonArray(); authors.add(author); photo.add("authorAttributions", authors);
         JsonArray photos = new JsonArray(); photos.add(photo); verified.add("photos", photos);
         JsonObject menu = new JsonObject(); menu.addProperty("name", "검증용 메뉴 · 실제 메뉴 아님"); menu.addProperty("portion", "검증용 1회 분량");

@@ -24,6 +24,7 @@ import androidx.test.espresso.action.Swipe;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.daniel.health.morrow.ui.DesignUi;
+import com.daniel.health.morrow.data.NearbyLocationConsent;
 import com.google.android.gms.maps.MapView;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -36,6 +37,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.hamcrest.Matcher;
 import org.junit.Before;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import static androidx.test.espresso.Espresso.onView;
@@ -64,6 +66,7 @@ public final class NearbySwipeCardsTest {
             "검증용 식당 C · 세 번째 항목"
     };
     private static final String LONG_MENU = "검증용 메뉴 · 이름과 출처가 길어도 영양 정보를 생략하지 않는 화면 예시";
+    private Context consentContext;
 
     @Before public void requireDisposableAppWithoutLocationOrMaps() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
@@ -72,6 +75,15 @@ public final class NearbySwipeCardsTest {
         assertFalse(BuildConfig.MAPS_CONFIGURED);
         assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION));
         assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION));
+        consentContext = context;
+        clearNearbyConsent();
+    }
+
+    @After public void clearTestOwnedConsent() { clearNearbyConsent(); }
+
+    private void clearNearbyConsent() {
+        if (consentContext != null) assertTrue("Disposable nearby consent must be cleared",
+                consentContext.getSharedPreferences(NearbyLocationConsent.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit());
     }
 
     @Test public void horizontalSwipesAndButtonsKeepServerOrderAndDoNotWrapAtTheEdges() throws Exception {

@@ -23,6 +23,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.daniel.health.morrow.remote.ApiError;
 import com.daniel.health.morrow.remote.HealthGateway;
+import com.daniel.health.morrow.data.NearbyLocationConsent;
 import com.daniel.health.morrow.ui.DesignUi;
 import com.google.android.gms.maps.MapView;
 import com.google.gson.JsonObject;
@@ -88,6 +89,7 @@ public final class LocationAcquisitionSmokeTest {
         assertTrue("The disposable app must not be a release build", BuildConfig.DEBUG);
         assertFalse("This location check must not use a configured Maps SDK key", BuildConfig.MAPS_CONFIGURED);
         optedIn = true;
+        clearNearbyConsent();
         api = HealthGateway.get(targetContext);
         assertEquals(TEST_SERVER, api.getBaseUrl());
         if (api.hasSession()) LocationAcquisitionSmokeTest.<Void>request(callback -> api.logout(callback));
@@ -112,6 +114,7 @@ public final class LocationAcquisitionSmokeTest {
                 LocationAcquisitionSmokeTest.<Void>request(callback -> api.logout(callback));
         } finally {
             if (optedIn) {
+                clearNearbyConsent();
                 Bundle metadata = new Bundle();
                 metadata.putString("locationSmokePermissionCleanup", "Uninstall only com.daniel.health.morrow.e2e and com.daniel.health.morrow.e2e.test after pulling evidence");
                 metadata.putBoolean("locationSmokeGrantedCoarse", grantedCoarse);
@@ -119,6 +122,11 @@ public final class LocationAcquisitionSmokeTest {
                 InstrumentationRegistry.getInstrumentation().addResults(metadata);
             }
         }
+    }
+
+    private void clearNearbyConsent() {
+        if (optedIn) assertTrue("Disposable nearby consent must be cleared",
+                targetContext.getSharedPreferences(NearbyLocationConsent.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit());
     }
 
     @Test public void realConsentAcquiresSystemGpsAndReachesDisabledPlacesWithoutChangingRecords() throws Exception {
@@ -138,7 +146,7 @@ public final class LocationAcquisitionSmokeTest {
         onView(allOf(withText("동의하고 현재 위치 확인"), isClickable())).perform(scrollTo(), click());
         awaitActualLocationAndServiceFailure();
         onView(withText(SERVICE_UNAVAILABLE)).perform(scrollTo()).check(matches(isDisplayed()));
-        onView(withText("다시 시도")).check(matches(isEnabled()));
+        onView(withContentDescription("현재 위치로 다시 찾기")).check(matches(isEnabled()));
         onView(withText(BANNER)).check(matches(isDisplayed()));
         assertFreshSystemGpsFix();
 
