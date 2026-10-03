@@ -5,48 +5,65 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
+import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowInsetsCompat;
+import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.espresso.UiController;
 import androidx.test.espresso.ViewAction;
+import androidx.test.espresso.action.GeneralSwipeAction;
+import androidx.test.espresso.action.Press;
+import androidx.test.espresso.action.Swipe;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.daniel.health.morrow.data.NearbySearchRadius;
 import com.daniel.health.morrow.ui.DesignUi;
+import com.daniel.health.morrow.ui.RadiusSlider;
+import com.google.android.gms.maps.MapView;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.hamcrest.Matcher;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import static androidx.test.espresso.Espresso.onView;
-import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
-import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.ViewMatchers.*;
 import static org.hamcrest.Matchers.*;
 import static org.junit.Assert.*;
 
 /**
- * Radius selector UI contracts in a disposable package only. One test follows the OS permission
- * gate without granting it. No GPS fix, Maps SDK, restaurant request, or production data is used.
+ * Disposable-package inline radius-bar contracts. Synthetic gesture fixtures never obtain GPS,
+ * instantiate Maps, or submit HTTP. One test follows the foreground permission gate after consent
+ * without granting location permission. These fixtures are not live restaurant recommendations.
  */
 @RunWith(AndroidJUnit4.class)
 public final class NearbyRadiusSelectorTest {
-    private static final String BANNER = "반경 선택 테스트 · 위치·검색 미사용";
+    private static final String BANNER = "반경 바 검증 · 위치·검색 미사용";
+    private static final String SLIDER_TAG = "restaurant-radius-slider";
+    private static final String VALUE_TAG = "restaurant-radius-value";
+    private static final int[] METERS = {100, 300, 500, 1000, 1500, 3000, 5000};
+
     @Before public void requireIsolatedTargetWithoutLocationPermission() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertEquals("com.daniel.health.morrow.e2e", context.getPackageName());
@@ -56,29 +73,258 @@ public final class NearbyRadiusSelectorTest {
         assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION));
     }
 
-    @Test public void choicesBeforeConsentChangeOnlyTheRadiusAndSurviveRecreation() throws Exception {
+    @Test public void allSevenInlineStopsBeforeConsentOnlyChangeRadiusAndSurviveRecreation() throws Exception {
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             if (captureRequested()) host.onActivity(NearbyRadiusSelectorTest::addFixtureBanner);
             onView(withContentDescription("검색 반경 선택")).check(matches(isEnabled()));
-            onView(withText("검색 반경 · 1.5km")).check(matches(isDisplayed()));
-            openChoices();
-            onView(withText("첫 검색에 사용할 반경을 선택하세요.")).inRoot(isDialog()).check(matches(isDisplayed()));
-            captureChoices(host);
-            for (int index = 0; index < NearbySearchRadius.labels().length; index++) {
-                onView(withTagValue(is((Object) ("choice-index-" + index)))).inRoot(isDialog()).perform(scrollTo())
-                        .check(matches(isDisplayed()));
+            assertRadiusValue(1500);
+            captureBar();
+            for (int index = 0; index < METERS.length; index++) {
+                tapStop(index);
+                assertRadiusValue(METERS[index]);
+                assertNoLocationOrRequest(host, METERS[index]);
+                assertRange(host, METERS[index]);
             }
-            onView(withTagValue(is((Object) "choice-index-0"))).inRoot(isDialog()).perform(scrollTo(), click());
-            onView(withText("검색 반경 · 100m")).check(matches(isDisplayed()));
-            assertNoLocationOrRequest(host, 100);
+            onView(withTagValue(is((Object) "choice-index-0"))).check(doesNotExist());
+            onView(withText("첫 검색에 사용할 반경을 선택하세요.")).check(doesNotExist());
             host.recreate();
-            onView(withText("검색 반경 · 100m")).check(matches(isDisplayed()));
-            assertNoLocationOrRequest(host, 100);
-            openChoices();
-            onView(withTagValue(is((Object) "choice-index-0"))).inRoot(isDialog()).check(matches(isSelected()));
-            onView(withTagValue(is((Object) "choice-index-6"))).inRoot(isDialog()).perform(scrollTo(), click());
-            onView(withText("검색 반경 · 5km")).check(matches(isDisplayed()));
+            assertRadiusValue(5000);
+            assertRange(host, 5000);
             assertNoLocationOrRequest(host, 5000);
+        }
+    }
+
+    @Test public void draggingPreviewsButCommitsOnlyOnceOnReleaseAndNotForTheSameStop() {
+        List<Integer> commits = new ArrayList<>();
+        AtomicInteger preview = new AtomicInteger(1500);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = sliderFixture(commits, preview)) {
+            onSlider().perform(scrollTo(), new ViewAction() {
+                @Override public Matcher<View> getConstraints() { return isDisplayed(); }
+                @Override public String getDescription() { return "drag across several radius stops and release once"; }
+                @Override public void perform(UiController controller, View view) {
+                    RadiusSlider slider = (RadiusSlider) view;
+                    long down = SystemClock.uptimeMillis();
+                    inject(controller, view, down, MotionEvent.ACTION_DOWN, 4, 0);
+                    inject(controller, view, down, MotionEvent.ACTION_MOVE, 0, 0);
+                    assertEquals(100, preview.get());
+                    assertEquals("A draft must not become the committed radius", 1500, slider.selectedMeters());
+                    assertTrue("Dragging must not repeatedly commit changes", commits.isEmpty());
+                    inject(controller, view, down, MotionEvent.ACTION_MOVE, 2, 0);
+                    assertEquals(500, preview.get());
+                    inject(controller, view, down, MotionEvent.ACTION_MOVE, 6, 0);
+                    assertEquals(5000, preview.get());
+                    assertTrue(commits.isEmpty());
+                    inject(controller, view, down, MotionEvent.ACTION_UP, 6, 0);
+                    assertEquals(Arrays.asList(5000), commits);
+                    assertEquals(5000, slider.selectedMeters());
+                }
+            });
+            tapStop(6);
+            assertEquals("Tapping the selected stop must not commit again", Arrays.asList(5000), commits);
+            tapStop(2);
+            assertEquals(Arrays.asList(5000, 500), commits);
+            assertNoLocationOrRequest(host, 1500);
+        }
+    }
+
+    @Test public void beforeConsentAccessibleAdjustmentsKeepTheSameFocusedInlineControl() {
+        try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
+            onSlider().perform(scrollTo());
+            // Keyboard input leaves touch mode; do not change the device's accessibility settings.
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_TAB);
+            host.onActivity(activity -> {
+                RadiusSlider original = slider(activity);
+                assertTrue(original.requestFocus());
+                assertTrue(original.isFocused());
+                assertTrue(setProgress(original, 1));
+                assertEquals(300, state(activity).radiusMeters);
+                assertSame("An accessible adjustment must not replace its focused control", original, slider(activity));
+                assertTrue(original.isFocused());
+                assertTrue(original.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null));
+                assertEquals(500, state(activity).radiusMeters);
+                assertSame(original, slider(activity));
+                assertTrue(original.isFocused());
+                assertTrue(original.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_END)));
+                assertEquals(5000, state(activity).radiusMeters);
+                assertSame(original, slider(activity));
+                assertTrue(original.isFocused());
+            });
+            assertRadiusValue(5000);
+            assertNoLocationOrRequest(host, 5000);
+        }
+    }
+
+    @Test public void cancelledAndMultiTouchGesturesRestoreTheCommittedRadiusWithoutCallbacks() {
+        List<Integer> commits = new ArrayList<>();
+        AtomicInteger preview = new AtomicInteger(1500);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = sliderFixture(commits, preview)) {
+            host.onActivity(activity -> {
+                RadiusSlider slider = slider(activity);
+                long down = SystemClock.uptimeMillis();
+                dispatch(slider, down, MotionEvent.ACTION_DOWN, 4, 0);
+                dispatch(slider, down, MotionEvent.ACTION_MOVE, 0, 0);
+                assertEquals(100, preview.get());
+                dispatch(slider, down, MotionEvent.ACTION_CANCEL, 0, 0);
+                assertEquals(1500, preview.get());
+                assertEquals(1500, slider.selectedMeters());
+                assertTrue(commits.isEmpty());
+                down = SystemClock.uptimeMillis();
+                dispatch(slider, down, MotionEvent.ACTION_DOWN, 4, 0);
+                dispatch(slider, down, MotionEvent.ACTION_MOVE, 6, 0);
+                dispatchSecondPointer(slider, down, MotionEvent.ACTION_POINTER_DOWN, 6);
+                assertEquals("A second finger must cancel the draft", 1500, preview.get());
+                dispatchSecondPointer(slider, down, MotionEvent.ACTION_POINTER_UP, 6);
+                dispatch(slider, down, MotionEvent.ACTION_UP, 6, 0);
+                assertEquals(1500, slider.selectedMeters());
+                assertTrue(commits.isEmpty());
+            });
+            tapStop(1);
+            assertEquals("Cancellation must not lock the next ordinary gesture", Arrays.asList(300), commits);
+            assertNoLocationOrRequest(host, 1500);
+        }
+    }
+
+    @Test public void aVerticalGestureRetainsPageScrollingWithoutChangingTheRadius() {
+        List<Integer> commits = new ArrayList<>();
+        AtomicInteger preview = new AtomicInteger(1500);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = sliderFixture(commits, preview)) {
+            host.onActivity(activity -> {
+                ScrollView scroll = firstScroll(activity.getWindow().getDecorView());
+                ViewGroup page = (ViewGroup) scroll.getChildAt(0);
+                View filler = new View(activity);
+                page.addView(filler, new ViewGroup.LayoutParams(-1, DesignUi.dp(activity, 1200)));
+            });
+            int[] before = {0}, after = {0};
+            onSlider().perform(scrollTo());
+            host.onActivity(activity -> before[0] = firstScroll(activity.getWindow().getDecorView()).getScrollY());
+            onSlider().perform(new ViewAction() {
+                @Override public Matcher<View> getConstraints() { return isDisplayed(); }
+                @Override public String getDescription() { return "scroll vertically starting on the radius thumb"; }
+                @Override public void perform(UiController controller, View view) {
+                    int[] origin = new int[2]; view.getLocationOnScreen(origin);
+                    float x = origin[0] + stopX(view, 4);
+                    float fromY = origin[1] + trackY(view);
+                    float toY = fromY - DesignUi.dp(view.getContext(), 110);
+                    new GeneralSwipeAction(Swipe.SLOW, ignored -> new float[]{x, fromY},
+                            ignored -> new float[]{x, toY}, Press.FINGER).perform(controller, view);
+                    controller.loopMainThreadForAtLeast(150);
+                }
+            });
+            host.onActivity(activity -> {
+                after[0] = firstScroll(activity.getWindow().getDecorView()).getScrollY();
+                assertEquals(1500, slider(activity).selectedMeters());
+            });
+            assertTrue("A bar must not trap a vertical page gesture", after[0] > before[0]);
+            assertTrue(commits.isEmpty());
+            assertEquals(1500, preview.get());
+            assertNoLocationOrRequest(host, 1500);
+        }
+    }
+
+    @Test public void accessibilityAndKeyboardActionsUseDiscreteStopsAndRespectBounds() {
+        List<Integer> commits = new ArrayList<>();
+        AtomicInteger preview = new AtomicInteger(1500);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = sliderFixture(commits, preview)) {
+            host.onActivity(activity -> {
+                RadiusSlider slider = slider(activity);
+                AccessibilityNodeInfo info = slider.createAccessibilityNodeInfo();
+                try {
+                    AccessibilityNodeInfo.RangeInfo range = info.getRangeInfo();
+                    assertNotNull("TalkBack must have a discrete slider range", range);
+                    assertEquals(0f, range.getMin(), 0f);
+                    assertEquals(6f, range.getMax(), 0f);
+                    assertEquals(4f, range.getCurrent(), 0f);
+                    assertTrue(info.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS));
+                } finally { info.recycle(); }
+                assertTrue(slider.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, null));
+                assertEquals(1000, slider.selectedMeters());
+                assertTrue(slider.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null));
+                assertEquals(1500, slider.selectedMeters());
+                assertTrue(setProgress(slider, 6));
+                assertEquals(5000, slider.selectedMeters());
+                assertFalse(slider.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null));
+                assertTrue(setProgress(slider, 0));
+                assertEquals(100, slider.selectedMeters());
+                assertFalse(slider.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, null));
+                assertFalse(slider.performAccessibilityAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId(), null));
+                assertFalse(setProgress(slider, Float.NaN));
+                assertFalse(setProgress(slider, Float.POSITIVE_INFINITY));
+                assertEquals(100, slider.selectedMeters());
+                assertTrue(slider.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT)));
+                assertEquals(300, slider.selectedMeters());
+                assertTrue(slider.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_END)));
+                assertEquals(5000, slider.selectedMeters());
+                assertTrue(slider.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_HOME)));
+                assertEquals(100, slider.selectedMeters());
+                assertEquals(Arrays.asList(1000, 1500, 5000, 100, 300, 5000, 100), commits);
+            });
+            assertNoLocationOrRequest(host, 1500);
+        }
+    }
+
+    @Test public void disablingOrBackgroundingTheBarCancelsAnUncommittedGesture() {
+        List<Integer> commits = new ArrayList<>();
+        AtomicInteger preview = new AtomicInteger(1500);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = sliderFixture(commits, preview)) {
+            host.onActivity(activity -> {
+                RadiusSlider slider = slider(activity);
+                long down = SystemClock.uptimeMillis();
+                dispatch(slider, down, MotionEvent.ACTION_DOWN, 4, 0);
+                dispatch(slider, down, MotionEvent.ACTION_MOVE, 6, 0);
+                assertEquals(5000, preview.get());
+                slider.setEnabled(false);
+                dispatch(slider, down, MotionEvent.ACTION_UP, 6, 0);
+                assertEquals(1500, slider.selectedMeters());
+                assertEquals(1500, preview.get());
+                assertTrue(commits.isEmpty());
+                assertFalse(setProgress(slider, 0));
+                slider.setEnabled(true);
+            });
+            tapStop(0);
+            assertEquals(Arrays.asList(100), commits);
+            assertNoLocationOrRequest(host, 1500);
+        }
+        // The second fixture uses the real Activity-owned bar and its lifecycle gate.
+        try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
+            long down = SystemClock.uptimeMillis();
+            host.onActivity(activity -> {
+                dispatch(slider(activity), down, MotionEvent.ACTION_DOWN, 4, 0);
+                dispatch(slider(activity), down, MotionEvent.ACTION_MOVE, 6, 0);
+                assertEquals("A draft must not become Activity state", 1500, state(activity).radiusMeters);
+            });
+            host.moveToState(Lifecycle.State.CREATED);
+            host.moveToState(Lifecycle.State.RESUMED);
+            host.onActivity(activity -> dispatch(slider(activity), down, MotionEvent.ACTION_UP, 6, 0));
+            assertRadiusValue(1500);
+            assertNoLocationOrRequest(host, 1500);
+        }
+    }
+
+    @Test public void a320DpPageKeepsTheEntireBarAndAllSevenStopsUsable() {
+        List<Integer> commits = new ArrayList<>();
+        AtomicInteger preview = new AtomicInteger(1500);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = sliderFixture(commits, preview)) {
+            host.onActivity(activity -> {
+                RadiusSlider slider = slider(activity);
+                ViewGroup.LayoutParams params = slider.getLayoutParams();
+                // 320dp phone minus the existing 24dp page insets; device settings stay unchanged.
+                params.width = DesignUi.dp(activity, 272); slider.setLayoutParams(params);
+            });
+            onSlider().perform(scrollTo()).check((view, missing) -> {
+                if (missing != null) throw missing;
+                assertEquals(DesignUi.dp(view.getContext(), 272), view.getWidth());
+                assertTrue("The complete bar needs a 44dp touch target", view.getHeight() >= DesignUi.dp(view.getContext(), 44));
+                Rect visible = new Rect(); assertTrue(view.getGlobalVisibleRect(visible));
+                assertEquals(view.getWidth(), visible.width()); assertEquals(view.getHeight(), visible.height());
+                assertTrue(stopX(view, 0) > 0); assertTrue(stopX(view, 6) < view.getWidth());
+            });
+            for (int index = 0; index < METERS.length; index++) {
+                tapStop(index);
+                final int expected = METERS[index];
+                host.onActivity(activity -> assertEquals(expected, slider(activity).selectedMeters()));
+            }
+            assertEquals(Arrays.asList(100, 300, 500, 1000, 1500, 3000, 5000), commits);
+            assertNoLocationOrRequest(host, 1500);
         }
     }
 
@@ -87,96 +333,205 @@ public final class NearbyRadiusSelectorTest {
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState state = state(activity);
-                state.consented = true; // Fixture state only: do not grant device permission.
+                state.consented = true; // Fixture only: never grant device permission.
                 state.stage = NearbyRestaurantsActivity.Stage.RESULTS;
                 state.changed.observe(activity, ignored -> {
                     if (state.stage == NearbyRestaurantsActivity.Stage.PERMISSION) permissionGateObserved.set(true);
                 });
                 state.emit();
             });
-            openChoices();
-            onView(withText("선택한 반경으로 현재 위치에서 다시 검색합니다."))
-                    .inRoot(isDialog()).check(matches(isDisplayed()));
-            onView(withTagValue(is((Object) "choice-index-2"))).inRoot(isDialog()).perform(scrollTo(), click());
+            tapStop(2);
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState state = state(activity);
-                assertTrue("A new choice must start the normal foreground permission path", permissionGateObserved.get());
-                assertEquals(500, state.radiusMeters);
-                assertEquals(1500, state.requestRadiusMeters);
-                assertTrue("No previous result may be presented as a newly searched radius",
-                        state.stage == NearbyRestaurantsActivity.Stage.PERMISSION
-                                || state.stage == NearbyRestaurantsActivity.Stage.DENIED);
-                assertNull(state.request);
-                assertTrue(Double.isNaN(state.latitude));
-                assertTrue(Double.isNaN(state.longitude));
-                assertEquals(PackageManager.PERMISSION_DENIED, activity.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION));
-                assertEquals(PackageManager.PERMISSION_DENIED, activity.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION));
+                assertTrue("A new stop must use the normal foreground permission path", permissionGateObserved.get());
+                assertEquals(500, state.radiusMeters); assertEquals(1500, state.requestRadiusMeters);
+                assertTrue("Previous results must not be relabeled as newly searched",
+                        state.stage == NearbyRestaurantsActivity.Stage.PERMISSION || state.stage == NearbyRestaurantsActivity.Stage.DENIED);
             });
-            // Close the disposable app's OS permission prompt without allowing a permission.
-            // If Android already denied it, back only closes this test Activity.
+            assertNoProviderRequests(host);
+            // Close this disposable app's permission prompt; never allow a permission.
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         }
     }
 
-    @Test public void busyAndExpiredLoginStatesDisableChoiceAndRejectProgrammaticChanges() {
+    @Test public void busyAndExpiredLoginStatesDisableTouchAccessibilityAndStateChanges() {
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             for (NearbyRestaurantsActivity.Stage stage : new NearbyRestaurantsActivity.Stage[]{
                     NearbyRestaurantsActivity.Stage.PERMISSION, NearbyRestaurantsActivity.Stage.LOCATING,
                     NearbyRestaurantsActivity.Stage.SEARCHING, NearbyRestaurantsActivity.Stage.UNAUTHORIZED}) {
                 host.onActivity(activity -> {
                     NearbyRestaurantsActivity.NearbyState state = state(activity);
-                    state.consented = true;
-                    state.stage = stage;
-                    state.emit();
-                    assertFalse(state.changeRadius(300));
-                    assertEquals(NearbySearchRadius.DEFAULT_METERS, state.radiusMeters);
-                    assertNull(state.request);
+                    state.consented = true; state.stage = stage; state.emit();
+                    assertFalse(state.changeRadius(300)); assertEquals(1500, state.radiusMeters);
+                    RadiusSlider slider = slider(activity);
+                    assertFalse(setProgress(slider, 0));
+                    long down = SystemClock.uptimeMillis();
+                    dispatch(slider, down, MotionEvent.ACTION_DOWN, 0, 0);
+                    dispatch(slider, down, MotionEvent.ACTION_UP, 0, 0);
+                    assertEquals(1500, slider.selectedMeters()); assertEquals(1500, state.radiusMeters);
                 });
-                onView(withContentDescription("검색 반경 선택")).check(matches(not(isEnabled())));
+                onSlider().check(matches(not(isEnabled())));
             }
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState state = state(activity);
-                state.stage = NearbyRestaurantsActivity.Stage.CONSENT;
-                state.consented = false;
-                assertFalse(state.changeRadius(NearbySearchRadius.DEFAULT_METERS));
-                assertThrows(IllegalArgumentException.class, () -> state.changeRadius(200));
-                state.emit();
+                state.stage = NearbyRestaurantsActivity.Stage.CONSENT; state.consented = false;
+                assertFalse(state.changeRadius(1500));
+                assertThrows(IllegalArgumentException.class, () -> state.changeRadius(200)); state.emit();
             });
-            onView(withContentDescription("검색 반경 선택")).check(matches(isEnabled()));
-            assertNoLocationOrRequest(host, NearbySearchRadius.DEFAULT_METERS);
+            onSlider().check(matches(isEnabled()));
+            assertNoLocationOrRequest(host, 1500);
         }
     }
 
-    @Test public void existingResultsDescribeTheRadiusActuallySearchedNotADifferentDraft() {
+    @Test public void existingResultsKeepTheActuallySearchedRadiusSeparateFromTheBarDraft() {
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState state = state(activity);
-                JsonObject fixture = new JsonObject();
-                fixture.addProperty("ranking", "PERSONALIZED_MENU_REFERENCE");
+                JsonObject fixture = new JsonObject(); fixture.addProperty("ranking", "PERSONALIZED_MENU_REFERENCE");
                 fixture.add("restaurants", new JsonArray());
                 state.result = NearbyRestaurantsActivity.PlacesResult.parse(fixture);
-                state.consented = true;
-                state.stage = NearbyRestaurantsActivity.Stage.RESULTS;
-                state.requestRadiusMeters = NearbySearchRadius.DEFAULT_METERS;
-                assertTrue(state.changeRadius(500)); // A draft alone must not relabel existing data.
-                state.emit();
+                state.consented = true; state.stage = NearbyRestaurantsActivity.Stage.RESULTS;
+                state.requestRadiusMeters = 1500;
+                assertTrue(state.changeRadius(500)); state.emit();
             });
-            onView(withText("검색 반경 · 500m")).check(matches(isDisplayed()));
+            assertRadiusValue(500);
             onView(withText("반경 1.5km · 확인된 메뉴 참고 순")).check(matches(isDisplayed()));
-            host.onActivity(activity -> {
-                NearbyRestaurantsActivity.NearbyState state = state(activity);
-                assertEquals(1500, state.requestRadiusMeters);
-                assertNull(state.request);
-                assertTrue(Double.isNaN(state.latitude));
-                assertTrue(Double.isNaN(state.longitude));
-            });
+            host.onActivity(activity -> assertEquals(1500, state(activity).requestRadiusMeters));
+            assertNoProviderRequests(host);
         }
     }
 
-    private static void openChoices() {
-        onView(withContentDescription("검색 반경 선택")).perform(scrollTo(), click());
-        onView(withText("검색 반경")).inRoot(isDialog()).check(matches(isDisplayed()));
+    private static androidx.test.espresso.ViewInteraction onSlider() {
+        return onView(withTagValue(is((Object) SLIDER_TAG)));
+    }
+
+    private static void tapStop(int index) {
+        onSlider().perform(scrollTo(), new ViewAction() {
+            @Override public Matcher<View> getConstraints() { return isDisplayed(); }
+            @Override public String getDescription() { return "tap the inline radius stop " + NearbySearchRadius.label(METERS[index]); }
+            @Override public void perform(UiController controller, View view) {
+                long down = SystemClock.uptimeMillis();
+                inject(controller, view, down, MotionEvent.ACTION_DOWN, index, 0);
+                inject(controller, view, down, MotionEvent.ACTION_UP, index, 0);
+                controller.loopMainThreadUntilIdle();
+            }
+        });
+    }
+
+    private static float stopX(View view, int index) {
+        float inset = DesignUi.dp(view.getContext(), 24);
+        float left = view.getPaddingLeft() + inset, right = view.getWidth() - view.getPaddingRight() - inset;
+        return left + (right - left) * index / 6f;
+    }
+
+    private static float trackY(View view) { return view.getPaddingTop() + DesignUi.dp(view.getContext(), 24); }
+
+    private static void inject(UiController controller, View view, long down, int action, int index, float dy) {
+        int[] origin = new int[2]; view.getLocationOnScreen(origin);
+        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                origin[0] + stopX(view, index), origin[1] + trackY(view) + dy, 0);
+        event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        try {
+            assertTrue("Physical radius input must reach the window", controller.injectMotionEvent(event));
+            controller.loopMainThreadUntilIdle();
+        } catch (Exception failure) { throw new AssertionError(failure); }
+        finally { event.recycle(); }
+    }
+
+    private static void dispatch(RadiusSlider slider, long down, int action, int index, float dy) {
+        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, stopX(slider, index), trackY(slider) + dy, 0);
+        try { slider.dispatchTouchEvent(event); } finally { event.recycle(); }
+    }
+
+    private static void dispatchSecondPointer(RadiusSlider slider, long down, int action, int index) {
+        MotionEvent.PointerProperties[] properties = {new MotionEvent.PointerProperties(), new MotionEvent.PointerProperties()};
+        MotionEvent.PointerCoords[] coordinates = {new MotionEvent.PointerCoords(), new MotionEvent.PointerCoords()};
+        for (int pointer = 0; pointer < 2; pointer++) {
+            properties[pointer].id = pointer; properties[pointer].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            coordinates[pointer].x = stopX(slider, index) - DesignUi.dp(slider.getContext(), pointer * 10);
+            coordinates[pointer].y = trackY(slider); coordinates[pointer].pressure = 1; coordinates[pointer].size = 1;
+        }
+        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                2, properties, coordinates, 0, 0, 1, 1, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try { slider.dispatchTouchEvent(event); } finally { event.recycle(); }
+    }
+
+    private static ActivityScenario<NearbyRestaurantsActivity> sliderFixture(List<Integer> commits, AtomicInteger preview) {
+        ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class);
+        host.onActivity(activity -> {
+            RadiusSlider original = slider(activity);
+            ViewGroup parent = (ViewGroup) original.getParent(); int index = parent.indexOfChild(original);
+            ViewGroup.LayoutParams params = original.getLayoutParams(); parent.removeView(original);
+            RadiusSlider fixture = new RadiusSlider(activity, 1500, commits::add);
+            fixture.setOnPreviewChanged(preview::set); parent.addView(fixture, index, params);
+        });
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync(); return host;
+    }
+
+    private static boolean setProgress(RadiusSlider slider, float ordinal) {
+        Bundle args = new Bundle(); args.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, ordinal);
+        return slider.performAccessibilityAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId(), args);
+    }
+
+    private static void assertRadiusValue(int radius) {
+        onView(withTagValue(is((Object) VALUE_TAG))).check(matches(withText(NearbySearchRadius.label(radius))));
+    }
+
+    private static void assertRange(ActivityScenario<NearbyRestaurantsActivity> host, int radius) {
+        host.onActivity(activity -> {
+            RadiusSlider slider = slider(activity); assertEquals(radius, slider.selectedMeters());
+            AccessibilityNodeInfo info = slider.createAccessibilityNodeInfo();
+            try { assertEquals(NearbySearchRadius.indexOf(radius), info.getRangeInfo().getCurrent(), 0f); }
+            finally { info.recycle(); }
+        });
+    }
+
+    private static RadiusSlider slider(NearbyRestaurantsActivity activity) {
+        for (View view : views(activity.getWindow().getDecorView())) if (SLIDER_TAG.equals(view.getTag())) {
+            assertTrue("The radius bar must be a custom control, not a platform SeekBar", view instanceof RadiusSlider);
+            return (RadiusSlider) view;
+        }
+        throw new AssertionError("The inline radius slider is missing");
+    }
+
+    private static List<View> views(View root) {
+        List<View> result = new ArrayList<>(); ArrayDeque<View> pending = new ArrayDeque<>(); pending.add(root);
+        while (!pending.isEmpty()) {
+            View view = pending.removeFirst(); result.add(view);
+            if (view instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) view).getChildCount(); index++)
+                pending.add(((ViewGroup) view).getChildAt(index));
+        }
+        return result;
+    }
+
+    private static ScrollView firstScroll(View root) {
+        for (View view : views(root)) if (view instanceof ScrollView) return (ScrollView) view;
+        throw new AssertionError("The radius fixture requires a content ScrollView");
+    }
+
+    private static NearbyRestaurantsActivity.NearbyState state(NearbyRestaurantsActivity activity) {
+        return new ViewModelProvider(activity).get(NearbyRestaurantsActivity.NearbyState.class);
+    }
+
+    private static void assertNoLocationOrRequest(ActivityScenario<NearbyRestaurantsActivity> host, int selected) {
+        host.onActivity(activity -> {
+            NearbyRestaurantsActivity.NearbyState state = state(activity);
+            assertEquals(selected, state.radiusMeters); assertEquals(1500, state.requestRadiusMeters);
+            assertEquals(NearbyRestaurantsActivity.Stage.CONSENT, state.stage); assertFalse(state.consented);
+            assertTrue(state.result.places.isEmpty());
+        });
+        assertNoProviderRequests(host);
+    }
+
+    private static void assertNoProviderRequests(ActivityScenario<NearbyRestaurantsActivity> host) {
+        host.onActivity(activity -> {
+            NearbyRestaurantsActivity.NearbyState state = state(activity);
+            assertNull(state.request); assertTrue(Double.isNaN(state.latitude)); assertTrue(Double.isNaN(state.longitude));
+            for (View view : views(activity.getWindow().getDecorView())) assertFalse(view instanceof MapView);
+            assertEquals(PackageManager.PERMISSION_DENIED, activity.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION));
+            assertEquals(PackageManager.PERMISSION_DENIED, activity.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION));
+        });
     }
 
     private static boolean captureRequested() {
@@ -187,89 +542,25 @@ public final class NearbyRadiusSelectorTest {
         ScrollView scroll = firstScroll(activity.getWindow().getDecorView());
         FrameLayout root = (FrameLayout) scroll.getParent();
         TextView banner = DesignUi.text(activity, BANNER, 13, DesignUi.INK, true);
-        banner.setGravity(Gravity.CENTER);
-        banner.setBackgroundColor(DesignUi.PEACH);
+        banner.setGravity(Gravity.CENTER); banner.setBackgroundColor(DesignUi.PEACH);
         root.addView(banner, new FrameLayout.LayoutParams(-1, DesignUi.dp(activity, 44), Gravity.TOP));
         scroll.setPadding(scroll.getPaddingLeft(), DesignUi.dp(activity, 48), scroll.getPaddingRight(), scroll.getPaddingBottom());
     }
 
-    private static ScrollView firstScroll(View root) {
-        if (root instanceof ScrollView) return (ScrollView) root;
-        if (root instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) root;
-            for (int index = 0; index < group.getChildCount(); index++) {
-                ScrollView found = findScroll(group.getChildAt(index));
-                if (found != null) return found;
-            }
-        }
-        throw new AssertionError("The radius fixture must have a content ScrollView");
-    }
-
-    private static ScrollView findScroll(View root) {
-        if (root instanceof ScrollView) return (ScrollView) root;
-        if (root instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) root;
-            for (int index = 0; index < group.getChildCount(); index++) {
-                ScrollView found = findScroll(group.getChildAt(index));
-                if (found != null) return found;
-            }
-        }
-        return null;
-    }
-
-    private static void captureChoices(ActivityScenario<NearbyRestaurantsActivity> host) throws Exception {
+    private static void captureBar() throws Exception {
         if (!captureRequested()) return;
-        onView(withText("검색 반경")).inRoot(isDialog()).perform(new ViewAction() {
+        onSlider().perform(scrollTo(), new ViewAction() {
             @Override public Matcher<View> getConstraints() { return isDisplayed(); }
-            @Override public String getDescription() { return "settle the explicitly labeled radius fixture sheet"; }
-            @Override public void perform(UiController controller, View view) { controller.loopMainThreadForAtLeast(750); }
+            @Override public String getDescription() { return "settle the labeled inline radius-bar fixture"; }
+            @Override public void perform(UiController controller, View view) { controller.loopMainThreadForAtLeast(500); }
         });
-        int[] bottomInset = {0};
-        host.onActivity(activity -> {
-            assertTrue(firstScroll(activity.getWindow().getDecorView()).getParent() instanceof FrameLayout);
-            WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(activity.getWindow().getDecorView());
-            assertNotNull("The physical capture must know the device's system bars", insets);
-            bottomInset[0] = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom;
-        });
-        Bitmap bitmap = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
-        assertNotNull(bitmap);
-        try {
-            int safeBottom = bitmap.getHeight() - bottomInset[0];
-            for (int index = 0; index < NearbySearchRadius.labels().length; index++) {
-                onView(withTagValue(is((Object) ("choice-index-" + index)))).inRoot(isDialog()).check((view, missing) -> {
-                    if (missing != null) throw missing;
-                    Rect visible = new Rect();
-                    assertTrue("Every radius choice must fit in the evidence viewport", view.getGlobalVisibleRect(visible));
-                    assertEquals(view.getHeight(), visible.height());
-                    assertTrue("Radius choices must stay above the physical gesture navigation area",
-                            visible.bottom <= safeBottom);
-                });
-            }
-            Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
-            File directory = context.getExternalFilesDir(null);
-            assertNotNull(directory);
-            assertTrue(directory.isDirectory() || directory.mkdirs());
-            try (FileOutputStream output = new FileOutputStream(new File(directory, "20-radius-selector-fixture.png"))) {
-                assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output));
-            }
+        onView(withText(BANNER)).check(matches(isDisplayed()));
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        File directory = context.getExternalFilesDir("verification"); assertNotNull(directory);
+        assertTrue(directory.isDirectory() || directory.mkdirs());
+        Bitmap bitmap = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot(); assertNotNull(bitmap);
+        try (FileOutputStream output = new FileOutputStream(new File(directory, "25-radius-slider-fixture.png"))) {
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output));
         } finally { bitmap.recycle(); }
-    }
-
-    private static void assertNoLocationOrRequest(ActivityScenario<NearbyRestaurantsActivity> host, int selected) {
-        host.onActivity(activity -> {
-            NearbyRestaurantsActivity.NearbyState state = state(activity);
-            assertEquals(selected, state.radiusMeters);
-            assertEquals(NearbySearchRadius.DEFAULT_METERS, state.requestRadiusMeters);
-            assertEquals(NearbyRestaurantsActivity.Stage.CONSENT, state.stage);
-            assertFalse(state.consented);
-            assertNull(state.request);
-            assertTrue(Double.isNaN(state.latitude));
-            assertTrue(Double.isNaN(state.longitude));
-            assertTrue(state.result.places.isEmpty());
-        });
-    }
-
-    private static NearbyRestaurantsActivity.NearbyState state(NearbyRestaurantsActivity activity) {
-        return new ViewModelProvider(activity).get(NearbyRestaurantsActivity.NearbyState.class);
     }
 }

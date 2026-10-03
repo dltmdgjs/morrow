@@ -44,7 +44,7 @@ import com.daniel.health.morrow.remote.ApiError;
 import com.daniel.health.morrow.remote.HealthGateway;
 import com.daniel.health.morrow.ui.DesignUi;
 import com.daniel.health.morrow.ui.ConfirmSheet;
-import com.daniel.health.morrow.ui.ChoiceSheet;
+import com.daniel.health.morrow.ui.RadiusSlider;
 import com.daniel.health.morrow.ui.SwipeCardDeck;
 import com.google.android.gms.maps.CameraUpdateFactory;
 import com.google.android.gms.maps.GoogleMap;
@@ -90,6 +90,8 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     private LinearLayout mapSection, cardSection;
     private SwipeCardDeck cardDeck;
     private TextView cardPosition;
+    private TextView radiusSummary;
+    private RadiusSlider radiusSlider;
     private ActionButton previousRestaurant, nextRestaurant;
     private final List<Marker> restaurantMarkers = new ArrayList<>();
     private FrameLayout mapContainer;
@@ -127,6 +129,8 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         if (screen == null || isFinishing()) return;
         disposeCardDeck();
         disposePhotos();
+        if (radiusSlider != null) radiusSlider.setEnabled(false);
+        radiusSlider = null;
         int oldY = screen.scroll.getScrollY();
         pauseMapTimeout();
         if (mapView != null && mapView.getParent() instanceof ViewGroup)
@@ -144,15 +148,20 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         String order = state.stage == Stage.RESULTS && "PERSONALIZED_MENU_REFERENCE".equals(state.result.ranking)
                 ? "확인된 메뉴 참고 순" : state.stage == Stage.RESULTS && "DISCOVERY_BALANCED".equals(state.result.ranking)
                 ? "거리·평점 참고 순" : "가까운 순";
-        add(page, text(this, "반경 " + NearbySearchRadius.label(shownRadius) + " · " + order, 14, MUTED, false), 10);
-        ActionButton radius = button(this, "검색 반경 · " + NearbySearchRadius.label(state.radiusMeters), false, this::chooseRadius);
-        // A wrap-content pill needs its own insets after the background drawable is installed.
-        radius.setPadding(dp(this, 16), dp(this, 10), dp(this, 16), dp(this, 10));
-        radius.setContentDescription("검색 반경 선택");
-        ViewCompat.setStateDescription(radius, NearbySearchRadius.label(state.radiusMeters));
-        radius.setEnabled(!state.busy() && state.stage != Stage.UNAUTHORIZED);
+        radiusSummary = text(this, getString(R.string.nearby_radius_summary, NearbySearchRadius.label(shownRadius), order), 14, MUTED, false);
+        add(page, radiusSummary, 10);
         LinearLayout radiusRow = row(this);
-        radiusRow.addView(radius, new LinearLayout.LayoutParams(-2, -2));
+        radiusRow.addView(text(this, "검색 반경", 14, INK, true), new LinearLayout.LayoutParams(-2, -2));
+        TextView radiusValue = text(this, NearbySearchRadius.label(state.radiusMeters), 13, BLUE, true);
+        radiusValue.setTag("restaurant-radius-value");
+        radiusValue.setGravity(Gravity.CENTER);
+        radiusValue.setPadding(dp(this, 10), dp(this, 6), dp(this, 10), dp(this, 6));
+        radiusValue.setBackground(round(this, SOFT, 10, 0));
+        // The bar owns the accessible value; avoid announcing the same value twice.
+        radiusValue.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams radiusValueParams = new LinearLayout.LayoutParams(-2, -2);
+        radiusValueParams.leftMargin = dp(this, 8); radiusRow.addView(radiusValue, radiusValueParams);
+        radiusRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
         if (hasCards) {
             ActionButton refresh = button(this, "다시 찾기", false, this::requestLocation);
             refresh.setContentDescription("현재 위치로 다시 찾기");
@@ -160,7 +169,11 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             LinearLayout.LayoutParams refreshParams = new LinearLayout.LayoutParams(-2, -2);
             refreshParams.leftMargin = dp(this, 8); radiusRow.addView(refresh, refreshParams);
         }
-        add(page, radiusRow, 10);
+        add(page, radiusRow, 14);
+        radiusSlider = new RadiusSlider(this, state.radiusMeters, this::selectRadius);
+        radiusSlider.setOnPreviewChanged(meters -> radiusValue.setText(NearbySearchRadius.label(meters)));
+        radiusSlider.setEnabled(!state.busy() && state.stage != Stage.UNAUTHORIZED);
+        add(page, radiusSlider, 2);
         if (!hasCards) add(page, text(this, "최대 8곳을 찾습니다. 영양 정보는 확인된 메뉴에만 표시합니다.", 13, MUTED, false), 8);
 
         if (!state.consented) {
@@ -233,18 +246,17 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void chooseRadius() {
-        if (state.busy() || state.stage == Stage.UNAUTHORIZED || isFinishing()) return;
-        ChoiceSheet.show(this, "검색 반경", state.consented
-                        ? "선택한 반경으로 현재 위치에서 다시 검색합니다."
-                        : "첫 검색에 사용할 반경을 선택하세요.",
-                NearbySearchRadius.labels(), NearbySearchRadius.indexOf(state.radiusMeters), index -> {
-                    if (isFinishing() || !state.changeRadius(NearbySearchRadius.optionsMeters()[index])) return;
-                    // Before consent this is only a local preference. A later selection is an
-                    // explicit fresh search: do not relabel or display results from the old radius.
-                    if (state.consented) requestLocation();
-                    else state.emit();
-                });
+    private void selectRadius(int meters) {
+        if (!started || !resumed || state.busy() || state.stage == Stage.UNAUTHORIZED || isFinishing()) return;
+        if (!state.changeRadius(meters)) return;
+        // Touch movement previews locally. Only the release commits a fresh foreground search.
+        // Before consent this remains a preference and must not acquire or send any location.
+        if (state.consented) requestLocation();
+        else if (radiusSummary != null) {
+            // Keep the same focused control for repeated keyboard/TalkBack adjustments.
+            // The ViewModel already holds the choice; recreation still renders that value.
+            radiusSummary.setText(getString(R.string.nearby_radius_summary, NearbySearchRadius.label(meters), "가까운 순"));
+        }
     }
 
     private void requestLocation() {
@@ -822,10 +834,11 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     }
 
     @Override protected void onStart() { super.onStart(); started = true; if (mapView != null) mapView.onStart(); }
-    @Override protected void onResume() { super.onResume(); resumed = true; if (cardDeck != null) cardDeck.setEnabled(true); if (mapView != null) mapView.onResume(); updateMap(); synchronizeMapVisibility(); }
-    @Override protected void onPause() { resumed = false; pauseMapTimeout(); if (mapView != null) mapView.onPause(); super.onPause(); }
+    @Override protected void onResume() { super.onResume(); resumed = true; if (radiusSlider != null) radiusSlider.setEnabled(!state.busy() && state.stage != Stage.UNAUTHORIZED); if (cardDeck != null) cardDeck.setEnabled(true); if (mapView != null) mapView.onResume(); updateMap(); synchronizeMapVisibility(); }
+    @Override protected void onPause() { resumed = false; if (radiusSlider != null) radiusSlider.setEnabled(false); pauseMapTimeout(); if (mapView != null) mapView.onPause(); super.onPause(); }
     @Override protected void onStop() {
         started = false;
+        if (radiusSlider != null) radiusSlider.setEnabled(false);
         if (cardDeck != null) { cardDeck.select(state.selectedIndex(), false); cardDeck.setEnabled(false); }
         clearPhotos(); pauseMapTimeout(); cancelLocation(true); if (mapView != null) mapView.onStop(); super.onStop();
     }
