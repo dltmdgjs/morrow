@@ -1,0 +1,61 @@
+plugins { id 'com.android.application' }
+
+def mapsSecrets = new Properties()
+def mapsSecretsFile = rootProject.file('secrets.properties')
+if (mapsSecretsFile.exists()) mapsSecretsFile.withInputStream { mapsSecrets.load(it) }
+def mapsKey = providers.environmentVariable('MORROW_MAPS_ANDROID_API_KEY').orElse(mapsSecrets.getProperty('MAPS_API_KEY', '')).get()
+
+android {
+    namespace 'com.daniel.health.morrow'
+    compileSdk { version = release(37) }
+    defaultConfig {
+        applicationId 'com.daniel.health.morrow'
+        minSdk 26
+        targetSdk 37
+        versionCode 8
+        versionName '0.6.0-personal-dining'
+        manifestPlaceholders = [MAPS_API_KEY: mapsKey]
+        buildConfigField 'boolean', 'MAPS_CONFIGURED', mapsKey.trim().isEmpty() ? 'false' : 'true'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    buildFeatures { viewBinding true; buildConfig true; resValues true }
+    buildTypes {
+        debug {
+            buildConfigField 'String', 'API_BASE_URL', '"' + (project.findProperty('morrowApiBaseUrl') ?: 'http://10.0.2.2:8080/') + '"'
+        }
+        release {
+            // Supply a real HTTPS endpoint before distributing a production build.
+            buildConfigField 'String', 'API_BASE_URL', '"' + (project.findProperty('morrowProductionUrl') ?: 'https://api.invalid/') + '"'
+        }
+        e2e {
+            initWith debug
+            manifestPlaceholders = [MAPS_API_KEY: '']
+            buildConfigField 'boolean', 'MAPS_CONFIGURED', 'false'
+            applicationIdSuffix '.e2e'
+            matchingFallbacks = ['debug']
+            buildConfigField 'String', 'API_BASE_URL', '"http://10.0.2.2:18090/"'
+            resValue 'string', 'app_name', 'morrow · 연결 테스트'
+        }
+    }
+    testBuildType project.findProperty('morrowTestBuildType') ?: 'debug'
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'com.google.android.material:material:1.10.0'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel:2.6.2'
+    implementation 'androidx.lifecycle:lifecycle-livedata:2.6.2'
+    implementation 'com.squareup.retrofit2:retrofit:2.11.0'
+    implementation 'com.squareup.retrofit2:converter-gson:2.11.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'com.google.code.gson:gson:2.10.1'
+    implementation 'com.google.android.gms:play-services-maps:20.0.0'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
+    androidTestImplementation 'androidx.test.ext:junit:1.1.5'
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.5.1'
+}

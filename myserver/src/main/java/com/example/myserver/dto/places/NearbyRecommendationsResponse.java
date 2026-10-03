@@ -1,0 +1,51 @@
+package com.example.myserver.dto.places;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+
+/** Source-reported menu facts and local planning comparisons, never a health score. */
+public record NearbyRecommendationsResponse(
+        String provider, String attribution, String ranking, Personalization personalization,
+        List<RestaurantRecommendation> restaurants, RecommendationPolicy policy) {
+    /** Compatibility constructor for callers that only need the original contract. */
+    public NearbyRecommendationsResponse(String provider, String attribution, String ranking, Personalization personalization,
+            List<RestaurantRecommendation> restaurants) {
+        this(provider, attribution, ranking, personalization, restaurants, null);
+    }
+    public record RecommendationPolicy(String version, List<String> criteria,
+                                       int verifiedMenuRestaurantCount, int comparedMenuRestaurantCount) {}
+    public record Personalization(
+            String status, LocalDate asOfDate, Integer dailyCalorieGoal,
+            BigDecimal latestWeight, LocalDate latestWeightDate, BigDecimal goalWeight,
+            Today today, Recent recent, String proteinComparisonBasis,
+            List<String> guidance, List<String> limitations) {}
+    public record Today(boolean foodRecorded, int foodRecordCount, Long calories,
+                        BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat,
+                        boolean exerciseRecorded, Long exerciseMinutes) {}
+    public record Recent(LocalDate startDate, LocalDate endDate, int days, int foodRecordedDays,
+                         BigDecimal averageCaloriesPerRecordedDay, BigDecimal averageCarbohydratePerRecordedDay,
+                         BigDecimal averageProteinPerRecordedDay, BigDecimal averageFatPerRecordedDay,
+                         int exerciseRecordedDays, long exerciseMinutes) {}
+    public record RestaurantRecommendation(
+            String placeId, String name, String address, double latitude, double longitude,
+            long distanceMeters, String googleMapsUri, List<NearbyRestaurantsResponse.Attribution> attributions,
+            List<String> types, List<String> typeHints, String menuAvailability, String menuGuide,
+            List<MenuRecommendation> recommendedMenus, Double rating, Integer userRatingCount,
+            List<NearbyRestaurantsResponse.Photo> photos, String recommendationTier,
+            List<String> recommendationReasons) {
+        public RestaurantRecommendation(String placeId, String name, String address, double latitude, double longitude,
+                long distanceMeters, String googleMapsUri, List<NearbyRestaurantsResponse.Attribution> attributions,
+                List<String> types, List<String> typeHints, String menuAvailability, String menuGuide,
+                List<MenuRecommendation> recommendedMenus) {
+            this(placeId, name, address, latitude, longitude, distanceMeters, googleMapsUri, attributions, types, typeHints,
+                    menuAvailability, menuGuide, recommendedMenus, null, null, List.of(),
+                    recommendedMenus == null || recommendedMenus.isEmpty() ? "DISCOVERY_ONLY" : "VERIFIED_MENU_AVAILABLE", List.of());
+        }
+    }
+    public record MenuRecommendation(
+            String menuId, String name, String portion, Integer calories,
+            BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat,
+            String nutritionStatus, String sourceUrl, LocalDate checkedAt, LocalDate expiresAt,
+            List<String> reasons) {}
+}

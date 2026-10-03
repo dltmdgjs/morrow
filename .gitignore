@@ -1,0 +1,50 @@
+# Monorepo scope: the new Android client and Spring backend only.
+/*
+!/.gitignore
+!/AGENTS.md
+!/README.md
+!/LICENSE
+!/MorrowAndroid/
+!/myserver/
+
+# Credentials, machine configuration and local tool state.
+**/.DS_Store
+**/.idea/
+**/.vscode/
+**/.gradle*/
+**/local.properties
+**/secrets.properties
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
+**/*.iml
+
+# Build outputs, caches and diagnostic artifacts (never delete local copies).
+**/build/
+**/bin/
+**/out/
+**/__pycache__/
+**/*.pyc
+**/*.log
+**/*.hprof
+**/*.heapdump
+**/*.apk
+**/captures/
+**/verification/
+/myserver/knowledge/cache/
+/myserver/knowledge/reports/
+
+# Local device/DB automation and historical reports may contain test account details.
+/myserver/scripts/
+/myserver/TEST_REPORT_*.md
+/myserver/AI_COACH_4_7.md
+/myserver/GAMIFICATION_4_6.md
+
+# User-supplied datasets: redistribution terms have not been established.
+/myserver/src/main/resources/data/food-master-v1.csv
+/myserver/src/main/resources/data/exercise-master-v1.csv

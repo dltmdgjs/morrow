@@ -1,0 +1,178 @@
+package com.example.myserver.service.places;
+
+import com.example.myserver.dto.places.NearbyRestaurantsRequest;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import java.math.BigDecimal;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+import static org.assertj.core.api.Assertions.*;
+
+class GooglePlacesClientTest {
+    private final ObjectMapper json = new ObjectMapper();
+    private final AtomicInteger requests = new AtomicInteger();
+    private final AtomicReference<String> requestBody = new AtomicReference<>();
+    private final AtomicReference<String> fieldMask = new AtomicReference<>();
+    private HttpServer server;
+    private ExecutorService executor;
+    private volatile String payload = "{}";
+    private volatile int status = 200;
+    private volatile long delay;
+
+    @BeforeEach void start() throws Exception {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        executor = Executors.newCachedThreadPool(); server.setExecutor(executor);
+        server.createContext("/", exchange -> {
+            requests.incrementAndGet();
+            requestBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            fieldMask.set(exchange.getRequestHeaders().getFirst("X-Goog-FieldMask"));
+            try { if (delay > 0) Thread.sleep(delay); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set("Location", endpoint().toString());
+            try { exchange.sendResponseHeaders(status, bytes.length); exchange.getResponseBody().write(bytes); }
+            finally { exchange.close(); }
+        });
+        server.start();
+    }
+    @AfterEach void stop() { server.stop(0); executor.shutdownNow(); }
+
+    @Test void sendsMinimalDistanceRequestAndMapsMarkersAttributionAndLinks() throws Exception {
+        payload = """
+                {"places":[{"id":"fixture-place","displayName":{"text":"검증 식당"},
+                "formattedAddress":"검증 주소","location":{"latitude":37.501,"longitude":127.001},
+                "googleMapsUri":"https://maps.google.com/?cid=123", "types":["korean_restaurant","restaurant","bad/type","restaurant"],
+                "attributions":[{"provider":"Fixture Provider","providerUri":"https://example.invalid/attribution"}]}]}
+                """;
+        var result = client(true, "fixture-not-a-real-key", Duration.ofSeconds(2)).search(location());
+        assertThat(result.provider()).isEqualTo("GOOGLE_PLACES"); assertThat(result.attribution()).isEqualTo("Google Maps");
+        assertThat(result.restaurants()).hasSize(1);
+        var restaurant = result.restaurants().get(0);
+        assertThat(restaurant.latitude()).isEqualTo(37.501); assertThat(restaurant.longitude()).isEqualTo(127.001);
+        assertThat(restaurant.distanceMeters()).isBetween(100L, 200L);
+        assertThat(restaurant.attributions().get(0).provider()).isEqualTo("Fixture Provider");
+        assertThat(restaurant.googleMapsUri()).isEqualTo("https://maps.google.com/?cid=123");
+        assertThat(restaurant.types()).containsExactly("korean_restaurant", "restaurant");
+        assertThat(restaurant.rating()).isNull(); assertThat(restaurant.userRatingCount()).isNull();
+        assertThat(restaurant.photos()).isEmpty();
+        var body = json.readTree(requestBody.get());
+        assertThat(body.path("rankPreference").asText()).isEqualTo("DISTANCE");
+        assertThat(body.path("includedTypes").get(0).asText()).isEqualTo("restaurant");
+        assertThat(body.path("maxResultCount").asInt()).isEqualTo(10);
+        assertThat(body.path("locationRestriction").path("circle").path("radius").asInt()).isEqualTo(1500);
+        assertThat(body.has("memberId")).isFalse(); assertThat(body.has("message")).isFalse();
+        assertThat(body.size()).isEqualTo(5);
+        assertThat(body.has("dailyCalorieGoal")).isFalse(); assertThat(body.has("health")).isFalse();
+        assertThat(fieldMask.get()).isEqualTo(GooglePlacesClient.FIELDS).contains("places.types")
+                .contains("places.rating", "places.userRatingCount", "places.photos")
+                .doesNotContain("reviews", "websiteUri", "generativeSummary");
+    }
+
+    @Test void mapsRealRatingsAndOneSamePlacePhotoWithRequiredAttributionAndPhotoLink() {
+        payload = """
+                {"places":[{"id":"fixture-place","displayName":{"text":"검증 식당"},
+                "location":{"latitude":37.5,"longitude":127},"rating":4.4,"userRatingCount":72,
+                "googleMapsUri":"https://maps.google.com/?cid=123", "photos":[
+                {"name":"places/another-place/photos/ignored","authorAttributions":[]},
+                {"name":"places/fixture-place/photos/Abcd_12-","googleMapsUri":"https://www.google.com/maps/place/photo",
+                 "authorAttributions":[{"displayName":"검증 작성자","uri":"//maps.google.com/maps/contrib/123","photoUri":"https://evil.invalid/avatar"}]},
+                {"name":"places/fixture-place/photos/next","authorAttributions":[]}]}]}
+                """;
+        var restaurant = client(true, "fixture", Duration.ofSeconds(2)).search(location()).restaurants().get(0);
+        assertThat(restaurant.rating()).isEqualTo(4.4); assertThat(restaurant.userRatingCount()).isEqualTo(72);
+        assertThat(restaurant.photos()).hasSize(1);
+        var photo = restaurant.photos().get(0);
+        assertThat(photo.photoName()).isEqualTo("places/fixture-place/photos/Abcd_12-");
+        assertThat(photo.googleMapsUri()).isEqualTo("https://www.google.com/maps/place/photo");
+        assertThat(photo.authorAttributions().get(0).displayName()).isEqualTo("검증 작성자");
+        assertThat(photo.authorAttributions().get(0).uri()).isEqualTo("https://maps.google.com/maps/contrib/123");
+        assertThat(requests.get()).isEqualTo(1); // Metadata only: no photo or author-avatar prefetch.
+    }
+
+    @Test void invalidOptionalFactsAreOmittedWithoutDroppingTheRestaurant() {
+        for (String invalid : java.util.List.of("\"rating\":5.01,\"userRatingCount\":-1", "\"rating\":\"4.2\",\"userRatingCount\":1.2",
+                "\"rating\":0,\"userRatingCount\":2147483648")) {
+            payload = "{\"places\":[{\"id\":\"fixture-place\",\"displayName\":{\"text\":\"검증 식당\"},\"location\":{\"latitude\":37.5,\"longitude\":127},"
+                    + invalid + ",\"photos\":[{\"name\":\"places/fixture-place/photos/valid\",\"authorAttributions\":[{\"displayName\":\"작성자\",\"uri\":\"javascript:alert(1)\"}]}]}]}";
+            var restaurant = client(true, "fixture", Duration.ofSeconds(2)).search(location()).restaurants().get(0);
+            assertThat(restaurant.rating()).isNull(); assertThat(restaurant.userRatingCount()).isNull();
+            assertThat(restaurant.photos()).isEmpty();
+        }
+    }
+
+    @Test void photoRequiresValidResourcePresentAttributionArrayAndItsOwnSafeMapsLink() {
+        for (String photo : java.util.List.of("{\"name\":\"places/fixture-place/photos/valid\"}",
+                "{\"name\":\"places/fixture-place/photos/../secret\",\"authorAttributions\":[]}",
+                "{\"name\":\"https://evil.invalid/photo\",\"authorAttributions\":[]}",
+                "{\"name\":\"places/fixture-place/photos/valid\",\"authorAttributions\":[],\"googleMapsUri\":\"https://evil.invalid/photo\"}",
+                "{\"name\":\"places/fixture-place/photos/valid\",\"authorAttributions\":[],\"googleMapsUri\":\"https://www.google.com:443/maps/photo\"}")) {
+            payload = "{\"places\":[{\"id\":\"fixture-place\",\"displayName\":{\"text\":\"검증 식당\"},\"location\":{\"latitude\":37.5,\"longitude\":127},\"photos\":[" + photo + "]}]}";
+            assertThat(client(true, "fixture", Duration.ofSeconds(2)).search(location()).restaurants().get(0).photos()).isEmpty();
+        }
+        payload = "{\"places\":[{\"id\":\"fixture-place\",\"displayName\":{\"text\":\"검증 식당\"},\"location\":{\"latitude\":37.5,\"longitude\":127},\"photos\":[{\"name\":\"places/fixture-place/photos/valid\",\"authorAttributions\":[]}]}]}";
+        var restaurant = client(true, "fixture", Duration.ofSeconds(2)).search(location()).restaurants().get(0);
+        assertThat(restaurant.photos()).isEmpty(); // A listing link cannot substitute for a specific photo's source.
+    }
+
+    @Test void disabledOrMissingKeyNeverCallsProvider() {
+        assertThatThrownBy(() -> client(false, "fixture", Duration.ofSeconds(2)).search(location())).isInstanceOf(PlacesUnavailableException.class);
+        assertThatThrownBy(() -> client(true, "", Duration.ofSeconds(2)).search(location())).isInstanceOf(PlacesUnavailableException.class);
+        assertThat(requests.get()).isZero();
+    }
+
+    @Test void providerErrorsAreUnavailableWithoutLeakingBodyOrRetrying() {
+        status = 429; payload = "secret-provider-body-containing-coordinates";
+        assertThatThrownBy(() -> client(true, "fixture", Duration.ofSeconds(2)).search(location()))
+                .isInstanceOf(PlacesUnavailableException.class).hasMessageNotContaining("secret-provider-body");
+        assertThat(requests.get()).isEqualTo(1);
+    }
+
+    @Test void redirectsNeverForwardCredentialsOrReplayRequest() {
+        status = 302;
+        assertThatThrownBy(() -> client(true, "fixture", Duration.ofSeconds(2)).search(location())).isInstanceOf(PlacesUnavailableException.class);
+        assertThat(requests.get()).isEqualTo(1);
+    }
+
+    @Test void slowProviderHasBoundedDeadline() {
+        delay = 1000;
+        long started = System.nanoTime();
+        assertThatThrownBy(() -> client(true, "fixture", Duration.ofMillis(150)).search(location())).isInstanceOf(PlacesUnavailableException.class);
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).isLessThan(900);
+    }
+
+    @Test void rejectsOversizedAndMalformedProviderResponses() {
+        payload = "x".repeat(300000);
+        assertThatThrownBy(() -> client(true, "fixture", Duration.ofSeconds(2)).search(location())).isInstanceOf(PlacesUnavailableException.class);
+        payload = "{\"places\":{}}";
+        assertThatThrownBy(() -> client(true, "fixture", Duration.ofSeconds(2)).search(location())).isInstanceOf(PlacesUnavailableException.class);
+    }
+
+    @Test void validEmptyResultsStayEmptyAndInvalidCoordinatesAreNotInvented() {
+        assertThat(client(true, "fixture", Duration.ofSeconds(2)).search(location()).restaurants()).isEmpty();
+        payload = "{\"places\":[{\"id\":\"x\",\"displayName\":{\"text\":\"x\"},\"location\":{\"latitude\":200,\"longitude\":127}}]}";
+        assertThat(client(true, "fixture", Duration.ofSeconds(2)).search(location()).restaurants()).isEmpty();
+    }
+
+    @Test void unsafeProviderLinksUseEncodedGoogleMapsFallback() {
+        payload = "{\"places\":[{\"id\":\"a/b\",\"displayName\":{\"text\":\"검증 식당\"},\"location\":{\"latitude\":37.5,\"longitude\":127},\"googleMapsUri\":\"https://evil.invalid\"}]}";
+        String uri = client(true, "fixture", Duration.ofSeconds(2)).search(location()).restaurants().get(0).googleMapsUri();
+        assertThat(uri).startsWith("https://www.google.com/maps/search/?api=1&query=").contains("query_place_id=a%2Fb");
+    }
+
+    private URI endpoint() { return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"); }
+    private GooglePlacesClient client(boolean enabled, String key, Duration timeout) {
+        return new GooglePlacesClient(json, enabled, key,
+                HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(), endpoint(), timeout);
+    }
+    private NearbyRestaurantsRequest location() { return new NearbyRestaurantsRequest(new BigDecimal("37.5"), new BigDecimal("127"), null, null); }
+}

@@ -1,0 +1,191 @@
+schemaVersion: 1
+chunking:
+  targetTokens: 600
+  overlapTokens: 100
+  maxChunks: 200
+  embeddingBatchSize: 16
+
+# Operator-reviewed, checksum-pinned public text only. Not a download queue.
+# Coordinates are PDF points measured from the top-left; pages are physical, 1-based.
+# Source country, exclusions, review date and attribution details: SOURCES.md.
+sources:
+  - metadata:
+      sourceId: US_HHS_PHYSICAL_ACTIVITY
+      title: Physical Activity Guidelines for Americans, 2nd edition
+      organization: U.S. Department of Health and Human Services / ODPHP
+      sourceUrl: https://odphp.health.gov/sites/default/files/2019-09/Physical_Activity_Guidelines_2nd_edition.pdf
+      publishedAt: 2018-11-12
+      version: 2018-2nd-edition
+      language: en-US
+      category: PHYSICAL_ACTIVITY
+      population: GENERAL_ADULT
+      license: Public domain government text; acknowledge U.S. HHS/ODPHP and link to source. No agency endorsement. Photographs, logos and third-party assets excluded.
+    status: ACTIVE
+    ingestionAllowed: true
+    licenseUrl: https://odphp.health.gov/copyright-policy
+    reviewNote: Reviewed 2026-09-19. Chapter 4 adult ages 18-64 narrative regions only. Excludes tables, clinical/special-population chapters, image assets, case studies and unrelated sidebars. Selected pages visually reviewed; no OCR or inferred table cells.
+    downloadUrl: https://odphp.health.gov/sites/default/files/2019-09/Physical_Activity_Guidelines_2nd_edition.pdf
+    cacheFile: hhs-physical-activity-2018.pdf
+    sha256: 0147d4dfc5ae76613a8b8d9d1c95244477527989f1d841845866ae5b5340cda5
+    sections:
+      - path: Chapter 4 / Key Guidelines for Adults
+        pageStart: 56
+        pageEnd: 56
+        crop: { x: 50, y: 390, width: 515, height: 305 }
+      - path: Chapter 4 / Aerobic Activity
+        pageStart: 57
+        pageEnd: 57
+        crop: { x: 50, y: 143, width: 290, height: 305 }
+      - path: Chapter 4 / How Many Days a Week and for How Long
+        pageStart: 58
+        pageEnd: 58
+        crop: { x: 50, y: 50, width: 290, height: 200 }
+      - path: Chapter 4 / Walking
+        pageStart: 60
+        pageEnd: 60
+        crop: { x: 65, y: 122, width: 490, height: 68 }
+      - path: Chapter 4 / Talk Test
+        pageStart: 60
+        pageEnd: 60
+        crop: { x: 356, y: 505, width: 197, height: 127 }
+      - path: Chapter 4 / Muscle-Strengthening Activity
+        pageStart: 61
+        pageEnd: 61
+        crop: { x: 50, y: 50, width: 515, height: 430 }
+      - path: Chapter 4 / Flexibility Activities
+        pageStart: 61
+        pageEnd: 61
+        crop: { x: 274, y: 488, width: 287, height: 211 }
+      - path: Chapter 4 / Warm-Up and Cool-Down
+        pageStart: 62
+        pageEnd: 62
+        crop: { x: 50, y: 50, width: 290, height: 223 }
+      - path: Chapter 4 / Inactive or Insufficiently Active Adults
+        pageStart: 62
+        pageEnd: 62
+        crop: { x: 50, y: 454, width: 510, height: 130 }
+      - path: Chapter 4 / Gradual Walking
+        pageStart: 62
+        pageEnd: 62
+        crop: { x: 50, y: 594, width: 290, height: 108 }
+      - path: Chapter 4 / Gradual Muscle Strengthening
+        pageStart: 63
+        pageEnd: 63
+        crop: { x: 50, y: 50, width: 515, height: 66 }
+      - path: Chapter 4 / Active Adults
+        pageStart: 63
+        pageEnd: 63
+        crop: { x: 50, y: 124, width: 515, height: 198 }
+      - path: Chapter 4 / Maintaining a Healthy Body Weight
+        pageStart: 63
+        pageEnd: 63
+        crop: { x: 50, y: 433, width: 515, height: 130 }
+
+  - metadata:
+      sourceId: UK_EATWELL_GUIDE
+      title: The Eatwell Guide booklet, September 2018 v4
+      organization: Public Health England; current publisher OHID, United Kingdom
+      sourceUrl: https://assets.publishing.service.gov.uk/media/5ba8a50540f0b605084c9501/Eatwell_Guide_booklet_2018v4.pdf
+      publishedAt: 2018-09-25
+      version: 2018-09-v4
+      language: en-GB
+      category: NUTRITION
+      population: GENERAL_ADULT
+      license: "Open Government Licence v3.0; © Crown copyright 2018. OHID in association with the Welsh government, Food Standards Scotland and the Food Standards Agency in Northern Ireland. Text only; no endorsement, logos or third-party assets. https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/"
+    status: ACTIVE
+    ingestionAllowed: true
+    licenseUrl: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+    reviewNote: Reviewed 2026-09-19. PDF page 12 explicitly permits information reuse under OGL v3.0 except logos/third-party material. Only the listed general-adult diet narrative regions on pages 2-6 are selected; child-specific, pregnancy, supplements, clinical diets, alcohol, graphics and numerical tables excluded. UK guidance must not be labelled Korean guidance.
+    downloadUrl: https://assets.publishing.service.gov.uk/media/5ba8a50540f0b605084c9501/Eatwell_Guide_booklet_2018v4.pdf
+    cacheFile: uk-eatwell-guide-2018v4.pdf
+    sha256: 1d927fbe10b449ae8cb6bc7bebf25ecaf3263e8f22f7ef94a7f2819531a10b89
+    sections:
+      - path: Healthy diet / How can the Eatwell Guide help
+        pageStart: 2
+        pageEnd: 2
+        crop: { x: 50, y: 215, width: 495, height: 320 }
+      - path: Healthy diet / How does it work
+        pageStart: 3
+        pageEnd: 3
+        crop: { x: 50, y: 50, width: 495, height: 293 }
+        endBefore: Many of the foods we eat
+      - path: Food groups / Fruit and vegetables
+        pageStart: 3
+        pageEnd: 3
+        crop: { x: 75, y: 435, width: 450, height: 184 }
+      - path: Food groups / Starchy carbohydrates
+        pageStart: 4
+        pageEnd: 4
+        crop: { x: 75, y: 108, width: 450, height: 229 }
+      - path: Food groups / Dairy and alternatives
+        pageStart: 4
+        pageEnd: 4
+        crop: { x: 75, y: 579, width: 445, height: 111 }
+      - path: Food groups / Protein and legumes
+        pageStart: 5
+        pageEnd: 5
+        crop: { x: 75, y: 108, width: 445, height: 148 }
+      - path: Food labelling
+        pageStart: 6
+        pageEnd: 6
+        crop: { x: 50, y: 588, width: 495, height: 157 }
+
+  - metadata:
+      sourceId: KR_PHYSICAL_ACTIVITY_GUIDELINE
+      title: 한국인을 위한 신체활동 지침서 개정판
+      organization: 보건복지부 / 한국건강증진개발원
+      sourceUrl: https://health.kdca.go.kr/healthinfo/biz/health/ntcnInfo/helthEdcRecsroom/helthEdcRecsroomView.do?phledu_recsroom_sn=1931
+      publishedAt: null
+      version: 2023-revision
+      language: ko-KR
+      category: PHYSICAL_ACTIVITY
+      population: GENERAL_ADULT
+      license: KOGL Type 4 (attribution, non-commercial, no derivatives) displayed by the official KDCA distribution page; ingestion permission not established.
+    status: LICENSE_REVIEW
+    ingestionAllowed: false
+    licenseUrl: https://health.kdca.go.kr/healthinfo/biz/health/ntcnInfo/helthEdcRecsroom/helthEdcRecsroomView.do?phledu_recsroom_sn=1931
+    reviewNote: Reviewed 2026-09-19. Publication year 2023 verified, exact publication day unverified. Non-commercial/no-derivatives terms cannot be assumed to permit this service's chunking, embedding and answer generation. Require separate permission review before pinning a file and selecting adult sections.
+    downloadUrl: null
+    cacheFile: null
+    sha256: null
+    sections: []
+
+  - metadata:
+      sourceId: KR_KDRI
+      title: 2025 한국인 영양소 섭취기준
+      organization: 보건복지부 / 한국영양학회
+      sourceUrl: https://kns.or.kr/fileroom/fileroom_view.asp?BoardID=Kdr&idx=167
+      publishedAt: 2025-12-31
+      version: 2025-f4-errata-2026-03-16
+      language: ko-KR
+      category: NUTRITION
+      population: GENERAL_ADULT
+      license: Permission for the exact current f4 files and this service's use remains under review. A separately distributed summary shows KOGL Type 2 (non-commercial); it is not proof of permission for all current volumes.
+    status: LICENSE_REVIEW
+    ingestionAllowed: false
+    licenseUrl: https://kns.or.kr/fileroom/fileroom_view.asp?BoardID=Kdr&idx=167
+    reviewNote: Reviewed 2026-09-19. Official notice lists the f4 archive with corrections through 2026-03-16. Do not treat a mirrored PDF as the latest reviewed edition. Nutrient-number tables are excluded from this RAG MVP even after a future permission approval.
+    downloadUrl: null
+    cacheFile: null
+    sha256: null
+    sections: []
+
+  - metadata:
+      sourceId: WHO_PHYSICAL_ACTIVITY
+      title: WHO guidelines on physical activity and sedentary behaviour
+      organization: World Health Organization
+      sourceUrl: https://www.who.int/publications/i/item/9789240015128
+      publishedAt: 2020-11-25
+      version: 2020-ISBN-9789240015128
+      language: en
+      category: PHYSICAL_ACTIVITY
+      population: GENERAL_ADULT
+      license: CC BY-NC-SA 3.0 IGO; attribution, non-commercial use, share-alike, translation/adaptation notices and no endorsement apply. Commercial permission not established.
+    status: LICENSE_REVIEW
+    ingestionAllowed: false
+    licenseUrl: https://www.who.int/about/policies/publishing/copyright
+    reviewNote: Reviewed 2026-09-19. WHO publication and copyright policy verified. Service use must not be assumed non-commercial; share-alike/adaptation and third-party terms require review. No content or vectors ingested. A future approved subset must exclude children, pregnancy and clinical populations.
+    downloadUrl: null
+    cacheFile: null
+    sha256: null
+    sections: []

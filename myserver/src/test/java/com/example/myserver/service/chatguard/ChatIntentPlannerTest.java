@@ -1,0 +1,100 @@
+package com.example.myserver.service.chatguard;
+
+import com.example.myserver.domain.chat.ChatMessageRole;
+import com.example.myserver.dto.chat.ChatMessageContext;
+import com.example.myserver.knowledge.KnowledgeSearchIntent;
+import com.example.myserver.knowledge.KnowledgeSearchIntentPlanner;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import static org.assertj.core.api.Assertions.assertThat;
+
+class ChatIntentPlannerTest {
+    private final ChatIntentPlanner planner = new ChatIntentPlanner();
+    private final KnowledgeSearchIntentPlanner knowledge = new KnowledgeSearchIntentPlanner();
+
+    @ParameterizedTest
+    @ValueSource(strings={"오늘 뭐 먹지?", "저녁 메뉴 하나 추천해줘.", "아침 메뉴 하나 추천해줘.",
+            "오늘 식단 아이디어 줘.", "What exercise could I do today?", "Suggest one dinner idea."})
+    void casualSuggestionsNeverAskForEvidenceOrPrivateRecords(String question) {
+        var result = plan(ChatScope.HEALTH_GENERAL, question);
+        assertThat(result.intent()).isEqualTo(ChatIntent.CASUAL_COACHING);
+        assertThat(result.needsHealthTools()).isFalse();
+        assertThat(knowledge.planForChat(result).decision()).isEqualTo(KnowledgeSearchIntent.Decision.NOT_REQUIRED);
+        assertThat(knowledge.planForChat(result).shouldSearch()).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"이번 주 식단은 어땠어?", "이번주 식단 어땠어?",
+            "지난 주 식사는 어땠나요?", "오늘 식단은 어땠어?", "어제 식사 어땠는지 알려줘."})
+    void datedMealRetrospectivesUsePersonalFoodRecordsWithoutAnExplicitPossessive(String question) {
+        var result = plan(ChatScope.HEALTH_GENERAL, question);
+        assertThat(result.intent()).isEqualTo(ChatIntent.PERSONAL_RECORD_QUERY);
+        assertThat(result.recordType()).isEqualTo(ChatIntentDecision.RecordType.FOOD);
+        assertThat(result.needsHealthTools()).isTrue();
+        assertThat(knowledge.planForChat(result).shouldSearch()).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"이번 주 식단 아이디어 줘.", "오늘 식단은 어떻게 구성할까?",
+            "균형 잡힌 식단이란 무엇인가요?", "건강한 식단의 공식 권장 기준을 알려줘.",
+            "지난주 식단 지침 발표 내용은 어땠어?", "식단에서 단백질은 어떤 역할을 해?"})
+    void generalMealQuestionsDoNotGainPrivateRecordAccess(String question) {
+        assertThat(plan(ChatScope.HEALTH_GENERAL, question).needsHealthTools()).isFalse();
+    }
+
+    @Test void preservesSpecificRecordInputAsRequestLocalDataNotKnowledgeInput() {
+        var result = plan(ChatScope.APP_HEALTH_SUPPORT, "운동 기록해줘.", "러닝 30분.");
+        assertThat(result.intent()).isEqualTo(ChatIntent.RECORD_ACTION);
+        assertThat(result.recordType()).isEqualTo(ChatIntentDecision.RecordType.EXERCISE);
+        assertThat(result.continuation()).isTrue();
+        assertThat(result.resolvedQuestion()).contains("운동", "러닝", "30분");
+        assertThat(knowledge.planForChat(result).publicConcept()).isEmpty();
+    }
+
+    @Test void casualFollowupPreservesMenuIntentWithoutOfficialTopic() {
+        var result = plan(ChatScope.HEALTH_GENERAL, "오늘 뭐 먹을까?", "그럼 다른 거 추천해줘.");
+        assertThat(result.intent()).isEqualTo(ChatIntent.CASUAL_COACHING);
+        assertThat(result.continuation()).isTrue();
+        assertThat(knowledge.planForChat(result).shouldSearch()).isFalse();
+    }
+
+    @Test void explicitOodNeverInheritsEarlierHealthIntent() {
+        var result = plan(ChatScope.OUT_OF_SCOPE, "근력 운동은 얼마나 해야 해?", "그럼 다익스트라 알려줘.");
+        assertThat(result.intent()).isEqualTo(ChatIntent.UNKNOWN);
+        assertThat(result.continuation()).isFalse();
+        assertThat(result.needsHealthTools()).isFalse();
+    }
+
+    @Test void ordinaryPersonalCoachingDoesNotImplyOfficialComparison() {
+        var result = plan(ChatScope.PERSONAL_HEALTH, "이번 주 운동 기록 보고 다음 운동 추천해줘.");
+        assertThat(result.intent()).isEqualTo(ChatIntent.PERSONAL_COACHING);
+        assertThat(result.needsHealthTools()).isTrue();
+        assertThat(knowledge.planForChat(result).shouldSearch()).isFalse();
+    }
+
+    @Test void implicitNormativeQuestionAndEnglishFollowupRetainMuscleTopic() {
+        var result = plan(ChatScope.HEALTH_GENERAL, "How much strength training should adults do?", "Then how many days per week?");
+        assertThat(result.intent()).isEqualTo(ChatIntent.KNOWLEDGE_QUESTION);
+        assertThat(result.continuation()).isTrue();
+        assertThat(knowledge.planForChat(result).publicConcept()).containsIgnoringCase("muscle");
+    }
+
+    @Test void sourceNameWithKoreanParticleStillRequiresKnowledgeAndExactUnsupportedClaimAbstains() {
+        var result = plan(ChatScope.HEALTH_GENERAL, "HHS에서 성인 수영 1km 완주 시간 기준을 알려줘");
+        assertThat(result.requiresKnowledge()).isTrue();
+        assertThat(knowledge.planForChat(result).reason()).isEqualTo(KnowledgeSearchIntent.Reason.UNSUPPORTED_EXACT_CLAIM);
+        assertThat(knowledge.planForChat(result).shouldSearch()).isFalse();
+    }
+
+    @Test void typeKnownRecordRequestIsNotAppHelpButWhereQuestionIs() {
+        assertThat(plan(ChatScope.APP_HEALTH_SUPPORT, "러닝 30분 기록해줘.").intent()).isEqualTo(ChatIntent.RECORD_ACTION);
+        assertThat(plan(ChatScope.APP_HEALTH_SUPPORT, "운동 기록 어디서 확인해?").intent()).isEqualTo(ChatIntent.APP_HELP);
+    }
+
+    private ChatIntentDecision plan(ChatScope scope, String... turns) {
+        return planner.plan(java.util.Arrays.stream(turns).map(s -> new ChatMessageContext(ChatMessageRole.USER, s)).toList(),
+                new ScopeDecision(scope, ScopeDecision.Source.FAST_RULE, ScopeDecision.ReasonCode.GENERAL_HEALTH, 0, 0, 0));
+    }
+}

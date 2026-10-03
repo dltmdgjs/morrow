@@ -1,0 +1,19 @@
+package com.example.myserver.repository;
+import com.example.myserver.domain.exercise.ExerciseRecord;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.JpaRepository;
+import java.time.LocalDate;
+import java.util.*;
+public interface ExerciseRecordRepository extends JpaRepository<ExerciseRecord,Long> {
+ @org.springframework.data.jpa.repository.Query("select e.date as date, count(e) as recordCount, sum(e.duration) as minutes from ExerciseRecord e where e.member.id = :memberId and e.date between :start and :end group by e.date order by e.date")
+ List<DailyTotals> aggregateDays(@org.springframework.data.repository.query.Param("memberId") Long memberId,
+         @org.springframework.data.repository.query.Param("start") LocalDate start,
+         @org.springframework.data.repository.query.Param("end") LocalDate end);
+ interface DailyTotals { LocalDate getDate(); long getRecordCount(); Long getMinutes(); }
+ List<ExerciseRecord> findByMemberIdAndDateOrderByIdAsc(Long memberId, LocalDate date);
+ List<ExerciseRecord> findByMemberIdAndDateBetweenOrderByDateAscIdAsc(Long memberId, LocalDate start, LocalDate end);
+ List<ExerciseRecord> findByMemberIdAndDateBetweenOrderByDateAscIdAsc(
+         Long memberId, LocalDate start, LocalDate end, Pageable pageable);
+ long countByMemberIdAndDateBetween(Long memberId, LocalDate start, LocalDate end);
+ Optional<ExerciseRecord> findByIdAndMemberId(Long id, Long memberId);
+}

@@ -1,0 +1,10 @@
+<resources>
+    <color name="background">#F7F8FC</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="ink">#17263C</color>
+    <color name="muted">#657188</color>
+    <color name="primary">#3458DB</color>
+    <color name="soft_blue">#E6ECFF</color>
+    <color name="peach">#F6DAC6</color>
+    <color name="line">#DCE3F1</color>
+</resources>
