@@ -6,32 +6,41 @@ import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import androidx.core.view.ViewCompat;
 import androidx.lifecycle.ViewModelProvider;
+import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
+import androidx.test.espresso.UiController;
+import androidx.test.espresso.ViewAction;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.daniel.health.morrow.data.MapDisplayState;
 import com.daniel.health.morrow.ui.DesignUi;
+import com.daniel.health.morrow.ui.SwipeCardDeck;
 import com.google.android.gms.maps.MapView;
+import com.google.android.gms.maps.model.Marker;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.util.ArrayDeque;
+import java.util.List;
+import org.hamcrest.Matcher;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import static androidx.test.espresso.Espresso.onView;
-import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.ViewMatchers.*;
 import static org.hamcrest.Matchers.allOf;
+import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.*;
 import static org.junit.Assume.assumeTrue;
 
@@ -54,14 +63,13 @@ public final class MapsRenderSmokeTest {
                         && BuildConfig.DEBUG && BuildConfig.MAPS_CONFIGURED);
     }
 
-    @Test public void fixedMapLoadsAndKeepsItsSurfaceAcrossResultTabs() throws Exception {
+    @Test public void fixedMapSharesCardSelectionAndKeepsItsSurfaceAcrossBackgroundResume() throws Exception {
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState state = state(activity);
                 state.result = NearbyRestaurantsActivity.PlacesResult.parse(fixture());
                 state.stage = NearbyRestaurantsActivity.Stage.RESULTS;
                 state.consented = true; // Rendering fixture only: no consent button or location action.
-                state.tab = 0;
                 state.revision++;
                 state.emit();
                 addBanner(activity);
@@ -72,21 +80,80 @@ public final class MapsRenderSmokeTest {
             onView(withText(BANNER)).check(matches(isDisplayed()));
             onView(withText("Google Maps")).check(matches(isDisplayed()));
 
-            onView(allOf(withText("목록"), isClickable())).perform(scrollTo(), click());
+            assertUnifiedResults(host);
+            onView(withTagValue(is((Object) "restaurant-swipe-deck"))).perform(scrollTo(), new ViewAction() {
+                @Override public Matcher<View> getConstraints() { return isAssignableFrom(SwipeCardDeck.class); }
+                @Override public String getDescription() { return "advance the shared restaurant card with its accessible navigation action"; }
+                @Override public void perform(UiController controller, View view) {
+                    SwipeCardDeck deck = (SwipeCardDeck) view;
+                    assertTrue(deck.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null));
+                    long deadline = SystemClock.uptimeMillis() + 1500;
+                    while (deck.selectedIndex() != 1 && SystemClock.uptimeMillis() < deadline)
+                        controller.loopMainThreadForAtLeast(20);
+                    assertEquals("The accessible card navigation must select the second fixture", 1, deck.selectedIndex());
+                }
+            });
+            onView(withTagValue(is((Object) "restaurant-card-position"))).check(matches(withText("2 / 2")));
+            onView(allOf(withText("검증용 표시 지점 B · 실제 식당 아님"), withEffectiveVisibility(Visibility.VISIBLE)))
+                    .perform(scrollTo()).check(matches(isDisplayed()));
+            assertSelectedPoint(host, 1);
             host.onActivity(activity -> {
-                assertEquals(1, state(activity).tab);
-                assertSame("The list tab must keep the original map surface", original, read(activity, "mapView", MapView.class));
+                assertSame("Changing the shared card must keep the original map surface", original, read(activity, "mapView", MapView.class));
                 assertNoLocationOrRequest(activity);
             });
-            onView(allOf(withText("검증용 표시 지점 A · 실제 식당 아님"), withEffectiveVisibility(Visibility.VISIBLE)))
-                    .perform(scrollTo()).check(matches(isDisplayed()));
-            onView(allOf(withText("지도"), isClickable())).perform(scrollTo(), click());
+            host.moveToState(Lifecycle.State.CREATED);
+            host.moveToState(Lifecycle.State.RESUMED);
             onView(isAssignableFrom(MapView.class)).perform(scrollTo()).check(matches(isDisplayed()));
             MapView restored = awaitLoadedMap(host);
-            assertSame("Returning to the map must reuse the original surface", original, restored);
-            host.onActivity(activity -> assertNoLocationOrRequest(activity));
+            assertSame("Background and resume must reuse the original map surface", original, restored);
+            assertSelectedPoint(host, 1);
+            assertUnifiedResults(host);
+            host.recreate();
+            host.onActivity(MapsRenderSmokeTest::addBanner);
+            onView(isAssignableFrom(MapView.class)).perform(scrollTo()).check(matches(isDisplayed()));
+            MapView recreated = awaitLoadedMap(host);
+            assertNotSame("Activity destruction must replace the old surface, not attach a destroyed MapView", original, recreated);
+            assertSelectedPoint(host, 1);
+            assertUnifiedResults(host);
             captureIfRequested();
         }
+    }
+
+    private static void assertSelectedPoint(ActivityScenario<NearbyRestaurantsActivity> host, int index) {
+        host.onActivity(activity -> {
+            NearbyRestaurantsActivity.NearbyState value = state(activity);
+            assertEquals(index, value.selectedIndex());
+            assertSame(value.result.places.get(index), value.selected);
+            List<Marker> markers = read(activity, "restaurantMarkers", List.class);
+            assertEquals("The fixed coordinates must produce both expected markers", 2, markers.size());
+            for (Marker marker : markers) assertEquals("Only the selected card's marker should be highlighted",
+                    marker.getTag() == value.selected ? 1f : 0f, marker.getZIndex(), .01f);
+            assertNoLocationOrRequest(activity);
+        });
+    }
+
+    private static void assertUnifiedResults(ActivityScenario<NearbyRestaurantsActivity> host) {
+        onView(allOf(withText("지도"), isClickable())).check(doesNotExist());
+        onView(allOf(withText("카드"), isClickable())).check(doesNotExist());
+        host.onActivity(activity -> {
+            View root = activity.getWindow().getDecorView();
+            View mapSection = tagged(root, "restaurant-map-section");
+            View deck = tagged(root, "restaurant-swipe-deck");
+            assertNotNull(mapSection); assertNotNull(deck);
+            assertEquals(View.VISIBLE, mapSection.getVisibility());
+            assertEquals(View.VISIBLE, ((View) deck.getParent()).getVisibility());
+            assertSame("Map and card must share one results page", mapSection.getParent(), deck.getParent().getParent());
+            assertNoLocationOrRequest(activity);
+        });
+    }
+
+    private static View tagged(View root, String tag) {
+        if (tag.equals(root.getTag())) return root;
+        if (root instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) root).getChildCount(); index++) {
+            View found = tagged(((ViewGroup) root).getChildAt(index), tag);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     private static MapView awaitLoadedMap(ActivityScenario<NearbyRestaurantsActivity> host) {
@@ -193,7 +260,7 @@ public final class MapsRenderSmokeTest {
         assertTrue(directory.isDirectory() || directory.mkdirs());
         Bitmap bitmap = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
         assertNotNull(bitmap);
-        try (FileOutputStream output = new FileOutputStream(new File(directory, "18-map-render-smoke.png"))) {
+        try (FileOutputStream output = new FileOutputStream(new File(directory, "24-unified-map-swipe-fixture.png"))) {
             assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output));
         } finally { bitmap.recycle(); }
     }

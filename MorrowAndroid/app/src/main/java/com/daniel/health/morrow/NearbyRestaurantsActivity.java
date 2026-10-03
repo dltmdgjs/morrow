@@ -45,6 +45,7 @@ import com.daniel.health.morrow.remote.HealthGateway;
 import com.daniel.health.morrow.ui.DesignUi;
 import com.daniel.health.morrow.ui.ConfirmSheet;
 import com.daniel.health.morrow.ui.ChoiceSheet;
+import com.daniel.health.morrow.ui.SwipeCardDeck;
 import com.google.android.gms.maps.CameraUpdateFactory;
 import com.google.android.gms.maps.GoogleMap;
 import com.google.android.gms.maps.MapView;
@@ -52,6 +53,7 @@ import com.google.android.gms.maps.model.LatLng;
 import com.google.android.gms.maps.model.LatLngBounds;
 import com.google.android.gms.maps.model.Marker;
 import com.google.android.gms.maps.model.MarkerOptions;
+import com.google.android.gms.maps.model.BitmapDescriptorFactory;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.util.ArrayList;
@@ -85,7 +87,11 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     private GoogleMap map;
     private final MapDisplayState mapDisplay = new MapDisplayState(15_000);
     private boolean mapInitializationFailed, mapPositionFailed;
-    private LinearLayout mapSection, listSection, selectedPlacePanel;
+    private LinearLayout mapSection, cardSection;
+    private SwipeCardDeck cardDeck;
+    private TextView cardPosition;
+    private ActionButton previousRestaurant, nextRestaurant;
+    private final List<Marker> restaurantMarkers = new ArrayList<>();
     private FrameLayout mapContainer;
     private TextView mapStatus;
     private ActionButton mapRetry;
@@ -119,14 +125,17 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
 
     private void render() {
         if (screen == null || isFinishing()) return;
+        disposeCardDeck();
         disposePhotos();
         int oldY = screen.scroll.getScrollY();
         pauseMapTimeout();
         if (mapView != null && mapView.getParent() instanceof ViewGroup)
             ((ViewGroup) mapView.getParent()).removeView(mapView);
-        mapSection = listSection = selectedPlacePanel = null;
+        mapSection = cardSection = null;
+        cardPosition = null; previousRestaurant = nextRestaurant = null;
         mapContainer = null; mapStatus = null; mapRetry = null;
         LinearLayout page = screen.content; page.removeAllViews();
+        boolean hasCards = state.stage == Stage.RESULTS && !state.result.places.isEmpty();
         ActionButton back = button(this, "뒤로", false, this::finish);
         back.setContentDescription("주변 식당 닫기");
         LinearLayout header = row(this); header.addView(back, new LinearLayout.LayoutParams(dp(this, 72), -2)); page.addView(header);
@@ -144,8 +153,15 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         radius.setEnabled(!state.busy() && state.stage != Stage.UNAUTHORIZED);
         LinearLayout radiusRow = row(this);
         radiusRow.addView(radius, new LinearLayout.LayoutParams(-2, -2));
+        if (hasCards) {
+            ActionButton refresh = button(this, "다시 찾기", false, this::requestLocation);
+            refresh.setContentDescription("현재 위치로 다시 찾기");
+            refresh.setPadding(dp(this, 12), dp(this, 10), dp(this, 12), dp(this, 10));
+            LinearLayout.LayoutParams refreshParams = new LinearLayout.LayoutParams(-2, -2);
+            refreshParams.leftMargin = dp(this, 8); radiusRow.addView(refresh, refreshParams);
+        }
         add(page, radiusRow, 10);
-        add(page, text(this, "최대 8곳을 찾습니다. 영양 정보는 확인된 메뉴에만 표시합니다.", 13, MUTED, false), 8);
+        if (!hasCards) add(page, text(this, "최대 8곳을 찾습니다. 영양 정보는 확인된 메뉴에만 표시합니다.", 13, MUTED, false), 8);
 
         if (!state.consented) {
             add(page, text(this, "현재 위치를 사용할까요?", 21, INK, true), 28);
@@ -153,7 +169,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             add(page, button(this, "동의하고 현재 위치 확인", true, () -> { state.consented = true; requestLocation(); }), 22);
             add(page, button(this, "지금은 사용하지 않기", false, this::finish), 6);
         } else {
-            add(page, text(this, stageMessage(), 14, state.stage == Stage.RESULTS ? MUTED : BLUE, false), 22);
+            if (!hasCards) add(page, text(this, stageMessage(), 14, state.stage == Stage.RESULTS ? MUTED : BLUE, false), 22);
             if (state.stage == Stage.DENIED) {
                 add(page, button(this, "위치 권한 다시 요청", true, this::requestLocation), 14);
                 add(page, button(this, "앱 권한 설정 열기", false, () -> openSettings(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())))), 4);
@@ -162,7 +178,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 add(page, button(this, "위치 다시 확인", false, this::requestLocation), 4);
             } else if (state.stage == Stage.UNAUTHORIZED) {
                 add(page, button(this, "다시 로그인", true, () -> { startActivity(new Intent(this, AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK)); finish(); }), 14);
-            } else if (!state.busy()) {
+            } else if (!state.busy() && !hasCards) {
                 add(page, button(this, state.stage == Stage.RESULTS ? "현재 위치로 다시 찾기" : "다시 시도", state.stage != Stage.RESULTS, this::requestLocation), 14);
                 if (state.stage == Stage.TIMEOUT)
                     add(page, button(this, "기기 위치 설정 확인", false, () -> openSettings(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))), 4);
@@ -170,20 +186,21 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
 
         if (state.stage == Stage.RESULTS) {
-            renderPersonalization(page);
-            add(page, text(this, (state.approximate ? "대략적인 위치 기준 · " : "확인한 위치 기준 · ") + "직선 거리예요. 실제 이동 거리나 영업 여부는 다를 수 있어요.", 12, MUTED, false), 12);
-            if (!state.result.attribution.isEmpty() && !"Google Maps".equals(state.result.attribution))
-                add(page, text(this, state.result.attribution, 12, MUTED, false), 10);
             if (state.result.places.isEmpty()) {
                 add(page, text(this, "이 범위에서 찾은 식당이 없어요", 20, INK, true), 24);
                 add(page, text(this, "검색 반경을 넓히거나 Google Maps에서 직접 찾아볼 수 있어요.", 14, MUTED, false), 10);
             } else {
-                add(page, segmented(this, new String[]{"지도", "목록"}, state.tab, index -> { state.tab = index; showResultTab(); }), 20);
-                mapSection = column(this); add(page, mapSection, 0);
-                listSection = column(this);
-                for (Place place : state.result.places) renderPlace(listSection, place);
-                add(page, listSection, 0); showResultTab();
+                // One result surface: the map and swipe cards always share the same selection.
+                mapSection = column(this);
+                mapSection.setTag("restaurant-map-section");
+                add(page, mapSection, 0);
+                renderMap(mapSection);
+                renderRestaurantCards(page);
             }
+            renderPersonalization(page);
+            add(page, text(this, (state.approximate ? "대략적인 위치 기준 · " : "확인한 위치 기준 · ") + "직선 거리예요. 실제 이동 거리나 영업 여부는 다를 수 있어요.", 12, MUTED, false), 12);
+            if (!state.result.attribution.isEmpty() && !"Google Maps".equals(state.result.attribution))
+                add(page, text(this, state.result.attribution, 12, MUTED, false), 10);
         }
         if (!BuildConfig.MAPS_CONFIGURED) {
             add(page, text(this, "Google 지도 설정이 필요합니다", 17, INK, true), 24);
@@ -328,19 +345,80 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         if (stopped && state != null && state.stage == Stage.LOCATING) { state.stage = Stage.STOPPED; state.emit(); }
     }
 
-    private void showResultTab() {
-        if (mapSection == null || listSection == null) return;
-        boolean showMap = state.tab == 0;
-        mapSection.setVisibility(showMap ? View.VISIBLE : View.GONE);
-        listSection.setVisibility(showMap ? View.GONE : View.VISIBLE);
-        if (showMap && mapSection.getChildCount() == 0) renderMap(mapSection);
-        if (showMap) updateMap();
-        synchronizeMapVisibility();
+    private void renderRestaurantCards(LinearLayout page) {
+        cardSection = column(this);
+        cardSection.addView(text(this, "식당 살펴보기", 18, INK, true));
+        LinearLayout navigation = row(this);
+        TextView hint = text(this, state.result.places.size() > 1 ? "좌우로 넘겨보세요" : "찾은 식당 1곳", 12, MUTED, false);
+        navigation.addView(hint, new LinearLayout.LayoutParams(0, -2, 1));
+        cardPosition = text(this, "", 12, BLUE, true);
+        cardPosition.setTag("restaurant-card-position");
+        cardPosition.setGravity(Gravity.CENTER);
+        cardPosition.setPadding(dp(this, 10), dp(this, 6), dp(this, 10), dp(this, 6));
+        cardPosition.setBackground(round(this, SOFT, 10, 0));
+        cardPosition.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        navigation.addView(cardPosition, new LinearLayout.LayoutParams(-2, -2));
+        previousRestaurant = button(this, "‹", false, () -> selectRestaurant(state.selectedIndex() - 1, true));
+        nextRestaurant = button(this, "›", false, () -> selectRestaurant(state.selectedIndex() + 1, true));
+        previousRestaurant.setContentDescription("이전 식당"); nextRestaurant.setContentDescription("다음 식당");
+        for (ActionButton control : new ActionButton[]{previousRestaurant, nextRestaurant}) {
+            control.setTextSize(26); control.setPadding(0, 0, 0, 0);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(this, 48), dp(this, 48));
+            params.leftMargin = dp(this, 6); navigation.addView(control, params);
+        }
+        add(cardSection, navigation, 4);
+        state.selectPlace(state.selectedIndex());
+        cardDeck = new SwipeCardDeck(this);
+        cardDeck.bind(state.result.places.size(), state.selectedIndex(), index -> createPlaceCard(state.result.places.get(index)),
+                this::releaseCardPhotos, index -> {
+                    if (!state.selectPlace(index)) return;
+                    updateCardNavigation();
+                    synchronizeMarkerSelection(true);
+                    // Moving from a long card to a short one must not leave the next restaurant's
+                    // title above the viewport. This changes position, never the result ordering.
+                    final LinearLayout expected = cardSection;
+                    screen.scroll.post(() -> {
+                        if (expected == cardSection && screen.scroll.getScrollY() > expected.getTop())
+                            screen.scroll.scrollTo(0, expected.getTop());
+                    });
+                });
+        add(cardSection, cardDeck, 12);
+        add(page, cardSection, 18);
+        updateCardNavigation();
+    }
+
+    private void updateCardNavigation() {
+        if (cardPosition == null) return;
+        int index = state.selectedIndex(), count = state.result.places.size();
+        cardPosition.setText(getString(R.string.restaurant_card_position, index + 1, count));
+        cardPosition.setContentDescription(getString(R.string.restaurant_card_position_accessibility, index + 1, count));
+        previousRestaurant.setEnabled(index > 0); nextRestaurant.setEnabled(index + 1 < count);
+    }
+
+    private void selectRestaurant(int index, boolean animate) {
+        if (cardDeck == null || index < 0 || index >= state.result.places.size()) return;
+        cardDeck.select(index, animate);
+    }
+
+    private void releaseCardPhotos(View removed) {
+        for (RestaurantPhotoPanel panel : new ArrayList<>(photoPanels)) {
+            View parent = panel;
+            while (true) {
+                if (parent == removed) { panel.dispose(); photoPanels.remove(panel); break; }
+                if (!(parent.getParent() instanceof View)) break;
+                parent = (View) parent.getParent();
+            }
+        }
+    }
+
+    private void disposeCardDeck() {
+        if (cardDeck != null) cardDeck.dispose();
+        cardDeck = null;
     }
 
     private void renderMap(LinearLayout page) {
         if (!BuildConfig.MAPS_CONFIGURED) {
-            add(page, text(this, "목록 탭에서 가까운 식당을 확인해 주세요.", 14, MUTED, false), 18);
+            add(page, text(this, "아래 카드를 넘겨 가까운 식당을 확인해 주세요.", 14, MUTED, false), 18);
         } else {
             ensureMap();
             mapContainer = new FrameLayout(this) {
@@ -350,14 +428,13 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                     }
                 };
             if (mapView != null) mapContainer.addView(mapView, new FrameLayout.LayoutParams(-1, -1));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(this, 300));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(this, 240));
             params.topMargin = dp(this, 14); page.addView(mapContainer, params);
             mapStatus = text(this, "", 13, MUTED, false); add(page, mapStatus, 12);
             mapStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             mapRetry = button(this, "지도 다시 불러오기", false, this::retryEmbeddedMap); add(page, mapRetry, 6);
             refreshMapStatus(); updateMap();
         }
-        selectedPlacePanel = column(this); add(page, selectedPlacePanel, 0); renderSelectedPlace();
         // Third-party attribution remains available even when its restaurant marker is not selected.
         List<String> all = new ArrayList<>();
         for (Place place : state.result.places) for (Attribution item : place.attributions) {
@@ -367,16 +444,10 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     }
 
     private void renderSelectedPlace() {
-        if (selectedPlacePanel == null || state.result.places.isEmpty()) return;
-        for (RestaurantPhotoPanel panel : new ArrayList<>(photoPanels)) {
-            View parent = panel;
-            while (parent.getParent() instanceof View) {
-                parent = (View) parent.getParent();
-                if (parent == selectedPlacePanel) { panel.dispose(); photoPanels.remove(panel); break; }
-            }
-        }
-        selectedPlacePanel.removeAllViews();
-        renderPlace(selectedPlacePanel, state.selected == null ? state.result.places.get(0) : state.selected);
+        if (cardDeck == null || state.result.places.isEmpty()) return;
+        cardDeck.select(state.selectedIndex(), false);
+        updateCardNavigation();
+        synchronizeMarkerSelection(false);
     }
 
     private void retryEmbeddedMap() {
@@ -386,8 +457,10 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         updateMap(); synchronizeMapVisibility();
     }
 
-    private void renderPlace(LinearLayout page, Place place) {
+    private View createPlaceCard(Place place) {
         LinearLayout card = column(this); card.setPadding(dp(this, 16), dp(this, 16), dp(this, 16), dp(this, 12));
+        card.setTag("restaurant-swipe-card");
+        card.setSaveEnabled(false); card.setSaveFromParentEnabled(false);
         card.setBackground(round(this, WHITE, 20, LINE));
         if (!place.photos.isEmpty()) {
             RestaurantPhotoPanel photos = new RestaurantPhotoPanel(this, api, place.name, place.photos, photoDecoder,
@@ -417,7 +490,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         add(card, button(this, "Google Maps에서 보기", false, () -> openMaps(MapLinks.forPlace(place.googleMapsUri, place.name, place.address, place.placeId))), 10);
         for (Attribution item : place.attributions) if (!item.label().isEmpty()) add(card, text(this, item.label(), 12, MUTED, false), 8);
-        add(page, card, 16);
+        return card;
     }
 
     private void renderRating(LinearLayout card, Place place) {
@@ -603,7 +676,8 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 map.getUiSettings().setZoomControlsEnabled(false);
                 map.setOnMarkerClickListener(marker -> {
                     if (marker.getTag() instanceof Place) {
-                        state.selected = (Place) marker.getTag(); renderSelectedPlace(); marker.showInfoWindow();
+                        state.selectPlace(state.result.places.indexOf((Place) marker.getTag()));
+                        renderSelectedPlace(); marker.showInfoWindow();
                     }
                     return true;
                 });
@@ -616,17 +690,18 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     }
 
     private void updateMap() {
-        if (map == null || mapView == null || state.tab != 0 || state.stage != Stage.RESULTS
+        if (map == null || mapView == null || state.stage != Stage.RESULTS
                 || !mapView.isAttachedToWindow() || !mapDisplay.canApplyCamera(state.revision, mapView.getWidth(), mapView.getHeight())) return;
         final int revision = state.revision;
         final GoogleMap target = map; final MapView targetView = mapView;
         try {
+            restaurantMarkers.clear();
             target.clear();
             LatLngBounds.Builder bounds = new LatLngBounds.Builder(); int count = 0;
             for (Place place : state.result.places) if (Place.validCoordinates(place.latitude, place.longitude)) {
                 LatLng point = new LatLng(place.latitude, place.longitude);
                 Marker marker = target.addMarker(new MarkerOptions().position(point).title(place.name).snippet(place.address));
-                if (marker != null) marker.setTag(place);
+                if (marker != null) { marker.setTag(place); restaurantMarkers.add(marker); }
                 bounds.include(point); count++;
             }
             mapDisplay.cameraUpdateStarted(SystemClock.uptimeMillis());
@@ -644,10 +719,31 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             // A zero-size layout or a throwing camera operation must remain retryable.
             mapDisplay.cameraApplied(revision, targetView.getWidth(), targetView.getHeight());
             mapPositionFailed = false;
+            synchronizeMarkerSelection(false);
         } catch (RuntimeException unavailable) {
             mapPositionFailed = true; // Do not log SDK exceptions that might contain location/key data.
         }
         synchronizeMapVisibility();
+    }
+
+    private void synchronizeMarkerSelection(boolean moveCamera) {
+        if (map == null || state.stage != Stage.RESULTS || state.result.places.isEmpty()) return;
+        Place selected = state.result.places.get(state.selectedIndex());
+        try {
+            for (Marker marker : restaurantMarkers) {
+                boolean active = marker.getTag() == selected;
+                marker.setIcon(BitmapDescriptorFactory.defaultMarker(active
+                        ? BitmapDescriptorFactory.HUE_BLUE : BitmapDescriptorFactory.HUE_RED));
+                marker.setZIndex(active ? 1f : 0f);
+                if (active) marker.showInfoWindow(); else marker.hideInfoWindow();
+            }
+            if (moveCamera && mapView != null && mapView.isShown()
+                    && Place.validCoordinates(selected.latitude, selected.longitude))
+                map.animateCamera(CameraUpdateFactory.newLatLngZoom(new LatLng(selected.latitude, selected.longitude),
+                        Math.max(15f, map.getCameraPosition().zoom)));
+        } catch (RuntimeException unavailable) {
+            // A marker/camera failure must never undo the selected restaurant or show private SDK errors.
+        }
     }
 
     private void pauseMapTimeout() {
@@ -657,7 +753,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
 
     private void synchronizeMapVisibility() {
         boolean visible = started && resumed && !isFinishing() && !isDestroyed()
-                && state != null && state.stage == Stage.RESULTS && state.tab == 0
+                && state != null && state.stage == Stage.RESULTS
                 && mapView != null && mapView.isAttachedToWindow() && mapView.isShown();
         long now = SystemClock.uptimeMillis();
         mapDisplay.setVisible(visible, now);
@@ -697,11 +793,11 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         else if (connection == MapDisplayState.Connection.UNVALIDATED)
             message = "인터넷 연결이 아직 확인되지 않았어요. 네트워크 연결이나 Wi-Fi 로그인 화면을 확인해 주세요.";
         else if (mapInitializationFailed)
-            message = "앱 안 지도를 시작하지 못했어요. 목록을 이용하거나 지도를 다시 불러와 주세요.";
+            message = "앱 안 지도를 시작하지 못했어요. 카드를 이용하거나 지도를 다시 불러와 주세요.";
         else if (mapPositionFailed)
-            message = "지도 위치를 표시하지 못했어요. 목록을 이용하거나 지도를 다시 불러와 주세요.";
+            message = "지도 위치를 표시하지 못했어요. 카드를 이용하거나 지도를 다시 불러와 주세요.";
         else if (mapDisplay.hasTimedOut())
-            message = "지도를 불러오는 데 시간이 걸려요. 인터넷 연결을 확인하거나 목록을 이용해 주세요.";
+            message = "지도를 불러오는 데 시간이 걸려요. 인터넷 연결을 확인하거나 카드를 이용해 주세요.";
         else if (!mapDisplay.isLoaded()) message = "지도를 불러오고 있어요…";
         if (!message.contentEquals(mapStatus.getText())) mapStatus.setText(message);
         mapStatus.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
@@ -726,11 +822,15 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     }
 
     @Override protected void onStart() { super.onStart(); started = true; if (mapView != null) mapView.onStart(); }
-    @Override protected void onResume() { super.onResume(); resumed = true; if (mapView != null) mapView.onResume(); updateMap(); synchronizeMapVisibility(); }
+    @Override protected void onResume() { super.onResume(); resumed = true; if (cardDeck != null) cardDeck.setEnabled(true); if (mapView != null) mapView.onResume(); updateMap(); synchronizeMapVisibility(); }
     @Override protected void onPause() { resumed = false; pauseMapTimeout(); if (mapView != null) mapView.onPause(); super.onPause(); }
-    @Override protected void onStop() { started = false; clearPhotos(); pauseMapTimeout(); cancelLocation(true); if (mapView != null) mapView.onStop(); super.onStop(); }
+    @Override protected void onStop() {
+        started = false;
+        if (cardDeck != null) { cardDeck.select(state.selectedIndex(), false); cardDeck.setEnabled(false); }
+        clearPhotos(); pauseMapTimeout(); cancelLocation(true); if (mapView != null) mapView.onStop(); super.onStop();
+    }
     @Override public void onLowMemory() { super.onLowMemory(); clearPhotos(); if (mapView != null) mapView.onLowMemory(); }
-    @Override protected void onDestroy() { cancelLocation(false); disposePhotos(); photoDecoder.shutdownNow(); destroyMap(); super.onDestroy(); }
+    @Override protected void onDestroy() { cancelLocation(false); disposeCardDeck(); disposePhotos(); photoDecoder.shutdownNow(); destroyMap(); super.onDestroy(); }
     private void clearPhotos() { for (RestaurantPhotoPanel panel : photoPanels) panel.clear(); }
     private void disposePhotos() { for (RestaurantPhotoPanel panel : photoPanels) panel.dispose(); photoPanels.clear(); }
     // Intentionally no MapView.onSaveInstanceState or SavedStateHandle: no coordinates/camera/Places persistence.
@@ -740,6 +840,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             if (mapView.getParent() instanceof ViewGroup) ((ViewGroup) mapView.getParent()).removeView(mapView);
             if (resumed) mapView.onPause(); if (started) mapView.onStop(); mapView.onDestroy();
         }
+        restaurantMarkers.clear();
         mapView = null; map = null; mapDisplay.reset(); mapPositionFailed = false;
     }
 
@@ -749,7 +850,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         final MutableLiveData<Integer> changed = new MutableLiveData<>(0);
         Stage stage = Stage.CONSENT;
         boolean consented, approximate, cleared, legacyFallback;
-        int tab, revision;
+        int revision;
         int radiusMeters = NearbySearchRadius.DEFAULT_METERS;
         int requestRadiusMeters = NearbySearchRadius.DEFAULT_METERS;
         double latitude = Double.NaN, longitude = Double.NaN;
@@ -757,6 +858,14 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         PlacesResult result = PlacesResult.empty();
         Place selected;
         Call<?> request;
+        int selectedIndex() {
+            if (result.places.isEmpty()) return -1;
+            return Math.max(0, result.places.indexOf(selected));
+        }
+        boolean selectPlace(int index) {
+            if (cleared || index < 0 || index >= result.places.size()) return false;
+            selected = result.places.get(index); return true;
+        }
         boolean busy() { return stage == Stage.PERMISSION || stage == Stage.LOCATING || stage == Stage.SEARCHING; }
         boolean changeRadius(int meters) {
             NearbySearchRadius.indexOf(meters);
@@ -788,7 +897,9 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         private void received(JsonObject response) {
             if (cleared) return;
-            request = null; result = PlacesResult.parse(response); revision++; stage = Stage.RESULTS; emit();
+            request = null; result = PlacesResult.parse(response);
+            selected = result.places.isEmpty() ? null : result.places.get(0);
+            revision++; stage = Stage.RESULTS; emit();
         }
         private void searchFailed(ApiError failure) {
             if (cleared) return;

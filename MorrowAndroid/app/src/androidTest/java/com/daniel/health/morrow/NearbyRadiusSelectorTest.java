@@ -89,7 +89,6 @@ public final class NearbyRadiusSelectorTest {
                 NearbyRestaurantsActivity.NearbyState state = state(activity);
                 state.consented = true; // Fixture state only: do not grant device permission.
                 state.stage = NearbyRestaurantsActivity.Stage.RESULTS;
-                state.tab = 1;
                 state.changed.observe(activity, ignored -> {
                     if (state.stage == NearbyRestaurantsActivity.Stage.PERMISSION) permissionGateObserved.set(true);
                 });
@@ -159,7 +158,6 @@ public final class NearbyRadiusSelectorTest {
                 state.result = NearbyRestaurantsActivity.PlacesResult.parse(fixture);
                 state.consented = true;
                 state.stage = NearbyRestaurantsActivity.Stage.RESULTS;
-                state.tab = 1;
                 state.requestRadiusMeters = NearbySearchRadius.DEFAULT_METERS;
                 assertTrue(state.changeRadius(500)); // A draft alone must not relabel existing data.
                 state.emit();

@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -125,12 +126,14 @@ public final class PersonalDiningLayoutTest {
             assertReadable(withText("열량 570 kcal"));
             assertReadable(withText("탄수화물 70 g · 단백질 35 g · 지방 16.7 g"));
             assertReadable(withText("정보 확인 " + today));
+            navigateCard("다음 식당", "2 / 2");
             assertReadable(withText(PARTIAL_MENU));
             assertReadable(withText("일부 영양 정보만 확인"));
             assertReadable(withText("열량 미확인"));
             assertReadable(withText("탄수화물 미확인 · 단백질 18 g · 지방 미확인"));
             assertNoShownMatch(withText("열량 0 kcal"));
 
+            navigateCard("이전 식당", "1 / 2");
             onView(allOf(withText("메뉴 출처 보기"), hasSibling(withText(COMPLETE_MENU))))
                     .perform(scrollTo(), click());
             onView(withText("외부 메뉴 정보 열기")).inRoot(isDialog()).check(matches(isDisplayed()));
@@ -191,7 +194,7 @@ public final class PersonalDiningLayoutTest {
             state.result = NearbyRestaurantsActivity.PlacesResult.parse(data);
             state.consented = true;
             state.stage = NearbyRestaurantsActivity.Stage.RESULTS;
-            state.tab = 1; // List only: never construct or contact the Maps SDK.
+            // The disposable build has Maps disabled, including on the unified results screen.
             state.revision++;
             state.emit();
             addFixtureBanner(activity);
@@ -296,11 +299,60 @@ public final class PersonalDiningLayoutTest {
         });
     }
 
+    private static void navigateCard(String description, String expectedPosition) {
+        onView(withContentDescription(description)).perform(revealPhysicalTarget(), click());
+        onView(withTagValue(is((Object) "restaurant-card-position"))).perform(new ViewAction() {
+            @Override public Matcher<View> getConstraints() { return isAssignableFrom(TextView.class); }
+            @Override public String getDescription() { return "wait for the restaurant card transition to finish"; }
+            @Override public void perform(UiController controller, View view) {
+                long deadline = SystemClock.uptimeMillis() + 1500;
+                while (!expectedPosition.contentEquals(((TextView) view).getText()) && SystemClock.uptimeMillis() < deadline)
+                    controller.loopMainThreadForAtLeast(20);
+                assertEquals(expectedPosition, ((TextView) view).getText().toString());
+            }
+        }).check(matches(withText(expectedPosition)));
+    }
+
+    private static ViewAction revealPhysicalTarget() {
+        return new ViewAction() {
+            @Override public Matcher<View> getConstraints() { return isAssignableFrom(View.class); }
+            @Override public String getDescription() { return "return to the unobscured restaurant navigation button using measured physical scroll gestures"; }
+            @Override public void perform(UiController controller, View view) {
+                ScrollView scroll = firstScroll(view.getRootView());
+                String geometry = "not measured";
+                for (int attempt = 0; attempt < 12; attempt++) {
+                    Rect viewport = captureViewport(view);
+                    Rect target = screenBounds(view);
+                    Rect window = new Rect(); view.getWindowVisibleDisplayFrame(window);
+                    geometry = "target=" + target + ", viewport=" + viewport + ", window=" + window
+                            + ", scrollY=" + scroll.getScrollY() + ", shown=" + view.isShown();
+                    assertTrue("The navigation button must fit completely inside the physical viewport / " + geometry,
+                            target.width() <= viewport.width() && target.height() <= viewport.height());
+                    if (view.isShown() && viewport.contains(target)) {
+                        controller.loopMainThreadForAtLeast(300);
+                        if (target.equals(screenBounds(view)) && captureViewport(view).contains(screenBounds(view))) return;
+                        continue;
+                    }
+                    float delta = target.centerY() - viewport.centerY();
+                    float distance = Math.max(48, Math.min(Math.abs(delta), viewport.height() * .35f));
+                    float direction = delta >= 0 ? 1 : -1;
+                    float x = viewport.exactCenterX();
+                    float start = viewport.exactCenterY() + direction * distance / 2;
+                    float end = viewport.exactCenterY() - direction * distance / 2;
+                    new GeneralSwipeAction(Swipe.SLOW, ignored -> new float[]{x, start},
+                            ignored -> new float[]{x, end}, Press.FINGER).perform(controller, scroll);
+                    controller.loopMainThreadForAtLeast(100);
+                }
+                throw new AssertionError("Restaurant navigation never became fully visible above the footer and below the fixture banner / " + geometry);
+            }
+        };
+    }
+
     private static void swipeBackTo(Matcher<View> matcher) {
         // ScrollToAction requests a rectangle while sheet dismissal restores focus to the
-        // source button. Use the same bounded scroll gestures as a person returning to
-        // the summary, and still require the target to become visible before tapping it.
-        swipeTo(matcher, swipeDown());
+        // source button. The summary now follows the card, so determine the actual target
+        // direction rather than assuming it is always above the current viewport.
+        onView(matcher).perform(revealPhysicalTarget()).check(matches(isDisplayingAtLeast(90)));
     }
 
     private static void swipeTo(Matcher<View> matcher, ViewAction gesture) {
