@@ -1,0 +1,258 @@
+package com.example.myserver.service.places;
+
+import com.example.myserver.service.places.OfficialMenuCatalogProperties.Entry;
+import com.example.myserver.service.places.ReviewedMenuCatalogDocument.Branch;
+import com.example.myserver.service.places.ReviewedMenuCatalogDocument.Menu;
+import com.example.myserver.service.places.ReviewedMenuCatalogDocument.Source;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/** Offline validation and projection only. No Spring context, database, credentials or provider requests. */
+public final class ReviewedMenuCatalogReader {
+    private static final int MAX_BYTES = 4 * 1024 * 1024;
+    private ReviewedMenuCatalogReader() {}
+
+    public static Result read(Path path, Clock clock) {
+        try {
+            if (!Files.isRegularFile(path) || Files.size(path) > MAX_BYTES) fail("catalog must be a local JSON file <= 4 MiB");
+            byte[] bytes = Files.readAllBytes(path);
+            if (bytes.length > MAX_BYTES) fail("catalog file exceeds size limit");
+            var document = mapper().readValue(bytes, ReviewedMenuCatalogDocument.class);
+            return validate(document, clock, sha256(bytes));
+        } catch (IOException error) {
+            // Do not echo document contents: accidentally supplied secrets must never reach command output.
+            throw new IllegalArgumentException("메뉴 자료 파일을 읽거나 JSON 형식을 해석할 수 없습니다.");
+        }
+    }
+
+    static ObjectMapper mapper() {
+        return new ObjectMapper().registerModule(new JavaTimeModule())
+                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
+                .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+                .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+                .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES);
+    }
+
+    static Result validate(ReviewedMenuCatalogDocument document, Clock clock, String hash) {
+        LocalDate today = LocalDate.now(clock);
+        if (document == null || document.schemaVersion() != 1
+                || document.catalogVersion() == null || !document.catalogVersion().matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,79}"))
+            fail("unsupported schemaVersion or invalid catalogVersion");
+        requireList(document.allowedSourceHosts(), 100, "allowedSourceHosts");
+        Set<String> hosts = new HashSet<>();
+        for (String host : document.allowedSourceHosts()) {
+            if (!publicHostname(host) || !hosts.add(host)) fail("invalid or duplicate allowed source host");
+        }
+        requireList(document.sources(), 1000, "sources");
+        requireList(document.brands(), 100, "brands");
+        requireList(document.menus(), 5000, "menus");
+        requireList(document.branches(), 1000, "branches");
+        Map<String, Source> sources = new HashMap<>();
+        for (Source source : document.sources()) {
+            if (source == null || !identifier(source.id(), 80) || sources.putIfAbsent(source.id(), source) != null)
+                fail("invalid or duplicate source id");
+            safeUrl(source.url(), hosts);
+            if (!label(source.publisher(), 150)
+                    || source.publicationVersion() != null && !label(source.publicationVersion(), 200)) fail("source publisher/version");
+            state(source.publicAccessibility(), Set.of("PUBLIC", "UNKNOWN", "RESTRICTED"), "publicAccessibility");
+            state(source.useApproval(), Set.of("PENDING", "APPROVED", "BLOCKED"), "useApproval");
+            dates(source.checkedAt(), source.expiresAt(), today);
+        }
+        Map<String, ReviewedMenuCatalogDocument.Brand> brands = new LinkedHashMap<>();
+        for (var brand : document.brands()) {
+            if (brand == null || !identifier(brand.id(), 80) || !label(brand.name(), 150)
+                    || brands.putIfAbsent(brand.id(), brand) != null) fail("invalid or duplicate brand id");
+        }
+        Map<String, Menu> menus = new HashMap<>();
+        for (Menu menu : document.menus()) {
+            if (menu == null || !identifier(menu.id(), 80) || menus.putIfAbsent(menu.id(), menu) != null
+                    || !brands.containsKey(menu.brandId()) || !label(menu.name(), 150)) fail("invalid menu id, name or brand reference");
+            state(menu.verificationStatus(), Set.of("PENDING", "VERIFIED"), "menu verificationStatus");
+            state(menu.portionStatus(), Set.of("KNOWN", "UNKNOWN"), "portionStatus");
+            state(menu.nutritionBasis(), Set.of("PER_PORTION", "PER_MENU", "UNSPECIFIED"), "nutritionBasis");
+            if ("KNOWN".equals(menu.portionStatus()) && !label(menu.portion(), 120)
+                    || "UNKNOWN".equals(menu.portionStatus()) && menu.portion() != null && !menu.portion().isBlank())
+                fail("menu portion/status mismatch");
+            if ("KNOWN".equals(menu.portionStatus()) && !"PER_PORTION".equals(menu.nutritionBasis()))
+                fail("known portions require explicit PER_PORTION nutrition basis");
+            if (!"kcal".equals(menu.calorieUnit()) || !"g".equals(menu.macronutrientUnit())) fail("nutrition units must be kcal and g");
+            nutrition(menu.calories(), 10000);
+            nutrition(menu.carbohydrate(), 2000); nutrition(menu.protein(), 2000); nutrition(menu.fat(), 2000);
+            if (!sources.containsKey(menu.sourceId())) fail("unknown menu source reference");
+            if (anyNutrition(menu) && !sources.containsKey(menu.nutritionSourceId())
+                    || menu.nutritionSourceId() != null && !sources.containsKey(menu.nutritionSourceId())) fail("unknown nutrition source reference");
+            requireList(menu.supportingSourceIds(), 10, "supportingSourceIds");
+            Set<String> supporting = new HashSet<>();
+            for (String sourceId : menu.supportingSourceIds()) {
+                if (!sources.containsKey(sourceId) || !supporting.add(sourceId)) fail("unknown or duplicate supporting source reference");
+            }
+            dates(menu.checkedAt(), menu.expiresAt(), today);
+        }
+        Set<String> branchIds = new HashSet<>(), placeIds = new HashSet<>(), reservedIdentities = new HashSet<>();
+        List<Entry> projected = new ArrayList<>();
+        Map<String, Integer> heldBranchReasons = new LinkedHashMap<>();
+        int verifiedBranches = 0, activeBranches = 0;
+        for (Branch branch : document.branches()) {
+            if (branch == null || !identifier(branch.id(), 80) || !branchIds.add(branch.id())
+                    || !brands.containsKey(branch.brandId()) || !label(branch.name(), 150)
+                    || !sources.containsKey(branch.sourceId())) fail("invalid branch id, name, brand or source reference");
+            state(branch.verificationStatus(), Set.of("PENDING", "VERIFIED"), "branch verificationStatus");
+            if (branch.placeId() != null && (!identifier(branch.placeId(), 200) || !placeIds.add(branch.placeId()))) fail("invalid or duplicate exact branch placeId");
+            if ("VERIFIED".equals(branch.verificationStatus()) && branch.placeId() == null) fail("verified branches require exact placeId");
+            requireList(branch.menuIds(), 20, "branch menuIds");
+            Set<String> branchMenus = new HashSet<>();
+            for (String id : branch.menuIds()) {
+                Menu menu = menus.get(id);
+                if (menu == null || !branchMenus.add(id) || !menu.brandId().equals(branch.brandId())) fail("duplicate, missing or cross-brand branch menu reference");
+                if (branch.placeId() != null) reservedIdentities.add(branch.placeId() + "/" + id);
+            }
+            dates(branch.checkedAt(), branch.expiresAt(), today);
+            if ("VERIFIED".equals(branch.verificationStatus())) verifiedBranches++;
+            String branchReason = branchReason(branch, sources.get(branch.sourceId()), today);
+            if (branchReason != null) {
+                heldBranchReasons.merge(branchReason, 1, Integer::sum);
+                continue;
+            }
+            int before = projected.size();
+            for (String id : branch.menuIds()) {
+                Menu menu = menus.get(id);
+                if (menuReason(menu, sources, today) != null) continue;
+                Source saleSource = sources.get(menu.sourceId());
+                Source nutritionSource = menu.nutritionSourceId() == null ? null : sources.get(menu.nutritionSourceId());
+                var evidence = menuSources(menu, sources);
+                evidence.add(sources.get(branch.sourceId()));
+                LocalDate checked = max(branch.checkedAt(), menu.checkedAt());
+                LocalDate expiry = min(branch.expiresAt(), menu.expiresAt());
+                for (Source source : evidence) {
+                    checked = max(checked, source.checkedAt()); expiry = min(expiry, source.expiresAt());
+                }
+                if (expiry.isBefore(checked)) continue; // Independently current facts must also share a valid evidence interval.
+                projected.add(new Entry(branch.placeId(), menu.id(), menu.name(), blankToNull(menu.portion()), saleSource.url(),
+                        checked, expiry, menu.calories(), menu.carbohydrate(), menu.protein(), menu.fat(), menu.portionStatus(),
+                        nutritionSource == null ? null : nutritionSource.url()));
+            }
+            if (projected.size() > before) activeBranches++;
+            else heldBranchReasons.merge("NO_ELIGIBLE_MENU", 1, Integer::sum);
+        }
+        if (projected.size() > 500) fail("active catalog exceeds 500 place/menu entries");
+        Map<String, Integer> heldMenuReasons = new LinkedHashMap<>();
+        List<BrandReport> brandReports = new ArrayList<>();
+        int eligibleMenus = 0, expiredMenus = 0;
+        for (var brand : brands.values()) {
+            int total = 0, eligible = 0, expired = 0, held = 0, branchesForBrand = 0, exact = 0;
+            for (Menu menu : document.menus()) if (brand.id().equals(menu.brandId())) {
+                total++;
+                String reason = menuReason(menu, sources, today);
+                if (reason == null) { eligible++; eligibleMenus++; }
+                else {
+                    heldMenuReasons.merge(reason, 1, Integer::sum);
+                    if ("EXPIRED".equals(reason)) { expired++; expiredMenus++; } else held++;
+                }
+            }
+            for (Branch branch : document.branches()) if (brand.id().equals(branch.brandId())) {
+                branchesForBrand++;
+                if ("VERIFIED".equals(branch.verificationStatus())) exact++;
+            }
+            brandReports.add(new BrandReport(brand.id(), brand.name(), total, eligible, held, expired, branchesForBrand, exact));
+        }
+        ValidationReport report = new ValidationReport(true, document.schemaVersion(), document.catalogVersion(), today, hash,
+                document.sources().size(), document.brands().size(), document.menus().size(), eligibleMenus,
+                document.menus().size() - eligibleMenus - expiredMenus, expiredMenus, document.branches().size(), verifiedBranches,
+                activeBranches, projected.size(), orderedSnapshot(heldMenuReasons), orderedSnapshot(heldBranchReasons), List.copyOf(brandReports));
+        return new Result(document, List.copyOf(projected), Set.copyOf(reservedIdentities), report);
+    }
+
+    private static String menuReason(Menu menu, Map<String, Source> sources, LocalDate today) {
+        var evidence = menuSources(menu, sources);
+        if (!current(menu.checkedAt(), menu.expiresAt(), today)
+                || evidence.stream().anyMatch(source -> !current(source.checkedAt(), source.expiresAt(), today))) return "EXPIRED";
+        if (!"VERIFIED".equals(menu.verificationStatus())) return "MENU_UNVERIFIED";
+        if (evidence.stream().anyMatch(source -> !approved(source))) return "SOURCE_NOT_APPROVED";
+        return null;
+    }
+    private static ArrayList<Source> menuSources(Menu menu, Map<String, Source> sources) {
+        var evidence = new ArrayList<Source>(); evidence.add(sources.get(menu.sourceId()));
+        if (menu.nutritionSourceId() != null) evidence.add(sources.get(menu.nutritionSourceId()));
+        for (String sourceId : menu.supportingSourceIds()) evidence.add(sources.get(sourceId));
+        return evidence;
+    }
+    private static String branchReason(Branch branch, Source source, LocalDate today) {
+        if (!current(branch.checkedAt(), branch.expiresAt(), today) || !current(source.checkedAt(), source.expiresAt(), today)) return "EXPIRED";
+        if (!"VERIFIED".equals(branch.verificationStatus()) || branch.placeId() == null) return "BRANCH_UNVERIFIED";
+        if (!approved(source)) return "SOURCE_NOT_APPROVED";
+        return null;
+    }
+    private static boolean approved(Source source) { return "APPROVED".equals(source.useApproval()) && "PUBLIC".equals(source.publicAccessibility()); }
+    private static boolean current(LocalDate checked, LocalDate expiry, LocalDate today) { return !today.isBefore(checked) && !today.isAfter(expiry); }
+    private static LocalDate min(LocalDate... dates) { return java.util.Arrays.stream(dates).min(LocalDate::compareTo).orElseThrow(); }
+    private static LocalDate max(LocalDate... dates) { return java.util.Arrays.stream(dates).max(LocalDate::compareTo).orElseThrow(); }
+    private static boolean anyNutrition(Menu menu) { return menu.calories() != null || menu.carbohydrate() != null || menu.protein() != null || menu.fat() != null; }
+    static void nutrition(BigDecimal value, int max) {
+        if (value != null && (value.signum() < 0 || value.compareTo(BigDecimal.valueOf(max)) > 0 || value.scale() > 3)) fail("nutrition value must be non-negative, bounded and <= 3 decimal places");
+    }
+    private static void dates(LocalDate checked, LocalDate expires, LocalDate today) {
+        if (checked == null || expires == null || checked.isAfter(today) || expires.isBefore(checked) || expires.isAfter(checked.plusDays(30)))
+            fail("checked/expiry dates must be past-or-current and within a 30-day review window");
+    }
+    static void safeUrl(String value, Set<String> hosts) {
+        try {
+            URI uri = URI.create(value);
+            if (value.length() > 2048 || !"https".equals(uri.getScheme()) || uri.getHost() == null
+                    || !hosts.contains(uri.getHost().toLowerCase(Locale.ROOT)) || uri.getUserInfo() != null
+                    || uri.getFragment() != null || uri.getPort() != -1 && uri.getPort() != 443) fail("unsafe or unapproved source URL");
+        } catch (RuntimeException error) { fail("unsafe or unapproved source URL"); }
+    }
+    static boolean publicHostname(String value) {
+        return value != null && value.equals(value.toLowerCase(Locale.ROOT))
+                && value.matches("[a-z0-9-]+(?:\\.[a-z0-9-]+)+") && !value.matches("[0-9.]+")
+                && !value.endsWith(".localhost") && !value.endsWith(".local") && !value.endsWith(".internal");
+    }
+    private static void requireList(List<?> list, int max, String name) { if (list == null || list.size() > max) fail(name + " missing or exceeds limit"); }
+    private static boolean identifier(String value, int max) { return value != null && value.length() <= max && value.matches("[A-Za-z0-9_.-]+"); }
+    private static boolean label(String value, int max) { return value != null && !value.isBlank() && value.length() <= max && value.chars().noneMatch(Character::isISOControl); }
+    private static void state(String value, Set<String> states, String name) { if (value == null || !states.contains(value)) fail("unsupported " + name); }
+    private static String blankToNull(String value) { return value == null || value.isBlank() ? null : value; }
+    private static Map<String, Integer> orderedSnapshot(Map<String, Integer> values) {
+        return Collections.unmodifiableMap(new LinkedHashMap<>(values));
+    }
+    private static String sha256(byte[] bytes) {
+        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)); }
+        catch (NoSuchAlgorithmException error) { throw new IllegalStateException("SHA-256 unavailable", error); }
+    }
+    private static void fail(String detail) { throw new IllegalArgumentException("메뉴 자료 검증 실패: " + detail); }
+
+    public record Result(ReviewedMenuCatalogDocument document, List<Entry> activeEntries, Set<String> reservedIdentities, ValidationReport report) {}
+    public record BrandReport(String brandId, String name, int collectedMenus, int eligibleMenus, int heldMenus,
+                              int expiredMenus, int collectedBranches, int verifiedIdentityBranches) {}
+    public record ValidationReport(boolean valid, int schemaVersion, String catalogVersion, LocalDate asOfDate, String sha256,
+                                   int sourceCount, int brandCount, int collectedMenuCount, int eligibleMenuCount, int heldMenuCount,
+                                   int expiredMenuCount, int collectedBranchCount, int verifiedIdentityBranchCount, int activeBranchCount,
+                                   int activePlaceMenuEntryCount, Map<String, Integer> heldMenuReasons, Map<String, Integer> heldBranchReasons,
+                                   List<BrandReport> brands) {}
+}

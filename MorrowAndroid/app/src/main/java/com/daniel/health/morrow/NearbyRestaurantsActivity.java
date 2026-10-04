@@ -673,7 +673,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         LinearLayout item = column(this); item.setPadding(dp(this, 12), dp(this, 12), dp(this, 12), dp(this, 12));
         item.setBackground(round(this, BG, 14, 0));
         item.addView(text(this, menu.name, 15, INK, true));
-        if (!menu.portion.isEmpty()) add(item, text(this, menu.portion, 12, MUTED, false), 5);
+        add(item, text(this, "UNKNOWN".equals(menu.portionStatus) ? "분량 미공개" : menu.portion, 12, MUTED, false), 5);
         String status = "SOURCE_REPORTED".equals(menu.nutritionStatus) && menu.completeNutrition()
                 ? "출처에 기재된 영양 정보" : "UNAVAILABLE".equals(menu.nutritionStatus)
                 ? "영양 정보 미확인" : "일부 영양 정보만 확인";
@@ -686,6 +686,8 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         if (!checked.isEmpty()) add(item, text(this, "정보 확인 " + checked, 11, MUTED, false), 8);
         if (!menu.sourceUrl.isEmpty()) add(item, button(this, "메뉴 출처 보기", false, () -> confirmMenuSource(menu.sourceUrl)), 8);
         else add(item, text(this, "확인 가능한 출처 링크가 없어요. 주문 전 매장에 확인하세요.", 12, MUTED, false), 8);
+        if (!menu.nutritionSourceUrl.isEmpty() && !menu.nutritionSourceUrl.equals(menu.sourceUrl))
+            add(item, button(this, "영양 정보 출처 보기", false, () -> confirmMenuSource(menu.nutritionSourceUrl)), 8);
         add(parent, item, 10);
     }
 
@@ -1100,7 +1102,8 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         private static String tier(String supplied, List<Menu> menus) {
             if (menus.isEmpty()) return "DISCOVERY_ONLY";
-            if ("VERIFIED_MENU_MATCH".equals(supplied)) for (Menu menu : menus) if (Double.isFinite(menu.calories)) return "VERIFIED_MENU_MATCH";
+            if ("VERIFIED_MENU_MATCH".equals(supplied)) for (Menu menu : menus)
+                if ("KNOWN".equals(menu.portionStatus) && Double.isFinite(menu.calories)) return "VERIFIED_MENU_MATCH";
             return "VERIFIED_MENU_AVAILABLE";
         }
         static boolean validCoordinates(double latitude, double longitude) { return Double.isFinite(latitude) && Double.isFinite(longitude) && latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180; }
@@ -1196,13 +1199,18 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     }
 
     static final class Menu {
-        final String menuId, name, portion, nutritionStatus, sourceUrl, checkedAt, expiresAt;
+        final String menuId, name, portion, portionStatus, nutritionStatus, sourceUrl, nutritionSourceUrl, checkedAt, expiresAt;
         final double calories, carbohydrate, protein, fat;
         final List<String> reasons;
         Menu(JsonObject data) {
             menuId = value(data, "menuId"); name = value(data, "name"); portion = value(data, "portion");
+            // Older servers omit this additive field and must still provide a real portion.
+            portionStatus = data.has("portionStatus") ? textual(data, "portionStatus") : "KNOWN";
             nutritionStatus = value(data, "nutritionStatus");
             String safe = MenuSourceLinks.safeUrl(value(data, "sourceUrl")); sourceUrl = safe == null ? "" : safe;
+            // Explicitly supplied nutrition sources must pass validation; only absent fields use the legacy source.
+            nutritionSourceUrl = data.has("nutritionSourceUrl")
+                    ? MenuSourceLinks.safeUrl(textual(data, "nutritionSourceUrl")) : sourceUrl;
             checkedAt = value(data, "checkedAt"); expiresAt = value(data, "expiresAt"); reasons = strings(data, "reasons");
             boolean hasNutrition = "SOURCE_REPORTED".equals(nutritionStatus) || "PARTIAL".equals(nutritionStatus);
             calories = hasNutrition ? nonnegative(data, "calories") : Double.NaN;
@@ -1212,9 +1220,18 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         boolean completeNutrition() { return Double.isFinite(calories) && Double.isFinite(carbohydrate) && Double.isFinite(protein) && Double.isFinite(fat); }
         static Menu parse(JsonObject data) {
-            if (value(data, "name").isEmpty() || value(data, "portion").isEmpty()) return null;
+            if (data == null || value(data, "name").isEmpty()) return null;
+            String portionStatus = data.has("portionStatus") ? textual(data, "portionStatus") : "KNOWN";
+            JsonElement portion = data.get("portion");
+            if (portion != null && !portion.isJsonNull()
+                    && (!portion.isJsonPrimitive() || !portion.getAsJsonPrimitive().isString())) return null;
+            if ("KNOWN".equals(portionStatus)) {
+                if (textual(data, "portion").isEmpty()) return null;
+            } else if ("UNKNOWN".equals(portionStatus)) {
+                if (!textual(data, "portion").isEmpty()) return null;
+            } else return null;
             Menu menu = new Menu(data);
-            if (menu.sourceUrl.isEmpty()) return null;
+            if (menu.sourceUrl.isEmpty() || menu.nutritionSourceUrl == null) return null;
             try {
                 LocalDate checked = LocalDate.parse(menu.checkedAt), expires = LocalDate.parse(menu.expiresAt), today = LocalDate.now();
                 if (checked.isAfter(today) || expires.isBefore(today) || expires.isBefore(checked)) return null;
