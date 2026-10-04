@@ -34,6 +34,7 @@ import retrofit2.converter.gson.GsonConverterFactory;
  */
 public final class HealthGateway {
     public static final int MENU_COMPARISON_CONSENT_VERSION = 1;
+    public static final int MENU_BOARD_CONSENT_VERSION = 1;
     public interface Callback<T> {
         void onSuccess(T value);
         void onError(ApiError error);
@@ -62,6 +63,12 @@ public final class HealthGateway {
     static final class MenuComparisonScope {
         private final BooleanSupplier validity;
         MenuComparisonScope(BooleanSupplier validity) { this.validity = validity; }
+        boolean valid() { return validity.getAsBoolean(); }
+    }
+    /** A single explicitly confirmed submission, never a remembered official-menu permission. */
+    static final class MenuBoardComparisonScope {
+        private final BooleanSupplier validity;
+        MenuBoardComparisonScope(BooleanSupplier validity) { this.validity = validity; }
         boolean valid() { return validity.getAsBoolean(); }
     }
 
@@ -95,6 +102,9 @@ public final class HealthGateway {
                     MenuComparisonScope consent = chain.request().tag(MenuComparisonScope.class);
                     if (consent != null && !consent.valid())
                         throw new IOException("Menu comparison consent changed before network exchange");
+                    MenuBoardComparisonScope submission = chain.request().tag(MenuBoardComparisonScope.class);
+                    if (submission != null && !submission.valid())
+                        throw new IOException("Menu board submission changed before network exchange");
                     return chain.proceed(chain.request());
                 }).build();
         api = retrofit(authenticatedClient).create(HealthApi.class);
@@ -492,6 +502,48 @@ public final class HealthGateway {
                 }
             };
             return enqueue(api.compareMenus(scope.memberId, body, scope, consent), scope, guarded, false, null);
+        }
+    }
+
+    /**
+     * Call only after the user reviews these names and agrees to this specific transmission.
+     * Never consults, grants or persists the separate official-menu comparison permission.
+     * Only the confirmed names are sent; the image and restaurant/location metadata stay out.
+     */
+    public Call<?> compareMenuBoard(List<String> menuNames, boolean confirmedForThisSubmission,
+                                   Callback<JsonObject> callback) {
+        synchronized (authenticationLock) {
+            SessionSnapshot scope = store.current();
+            if (scope == null || scope.refreshExpiresAt <= System.currentTimeMillis())
+                return reject(callback, ApiError.unauthorized());
+            if (!confirmedForThisSubmission) return reject(callback, new ApiError(403,
+                    "MENU_BOARD_CONFIRMATION_REQUIRED", "메뉴명을 확인하고 이번 전송에 먼저 동의해 주세요."));
+            final List<String> names;
+            try { names = MenuBoardSubmission.validatedNames(menuNames); }
+            catch (RuntimeException invalid) {
+                return reject(callback, new ApiError(400, "INVALID_INPUT", "비교할 메뉴명을 다시 확인해 주세요."));
+            }
+            JsonArray confirmedNames = new JsonArray();
+            for (String name : names) confirmedNames.add(name);
+            JsonObject body = new JsonObject();
+            body.add("menuNames", confirmedNames);
+            body.addProperty("confirmed", true);
+            body.addProperty("consentVersion", MENU_BOARD_CONSENT_VERSION);
+            MenuBoardComparisonScope submission = new MenuBoardComparisonScope(() -> {
+                synchronized (authenticationLock) {
+                    SessionSnapshot current = store.current();
+                    return scope.sameSession(current) && current.refreshExpiresAt > System.currentTimeMillis();
+                }
+            });
+            Callback<JsonObject> guarded = new Callback<JsonObject>() {
+                @Override public void onSuccess(JsonObject value) {
+                    synchronized (authenticationLock) { if (submission.valid()) callback.onSuccess(value); }
+                }
+                @Override public void onError(ApiError error) {
+                    synchronized (authenticationLock) { if (submission.valid()) callback.onError(error); }
+                }
+            };
+            return enqueue(api.compareMenuBoard(scope.memberId, body, scope, submission), scope, guarded, false, null);
         }
     }
 

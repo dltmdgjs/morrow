@@ -38,6 +38,7 @@ class SpringAiMenuComparisonGeneratorTest {
         assertThat(request.getValue().messages()).hasSize(2);
         assertThat(request.getValue().messages().get(0).content()).contains("No tools", "NOT zero intake", "Do not use fixed");
         assertThat(request.getValue().messages().get(0).content()).contains("NAME_ONLY", "MUST use MENU_NAME", "do not assert");
+        assertThat(request.getValue().messages().get(0).content()).contains("user-confirmed names", "NOT proof", "catalog approval");
         assertThat(json.readTree(SpringAiMenuComparisonGenerator.SCHEMA).path("additionalProperties").asBoolean()).isFalse();
         assertThat(json.readTree(SpringAiMenuComparisonGenerator.SCHEMA).at("/properties/selections/items/properties/focus/enum").toString())
                 .contains("MENU_NAME");

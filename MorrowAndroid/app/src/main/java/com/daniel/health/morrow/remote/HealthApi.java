@@ -91,6 +91,9 @@ interface HealthApi {
     @POST("api/members/{member}/dining/menu-comparisons") Call<JsonObject> compareMenus(
             @Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope,
             @Tag HealthGateway.MenuComparisonScope consentScope);
+    @POST("api/members/{member}/dining/menu-board-comparisons") Call<JsonObject> compareMenuBoard(
+            @Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope,
+            @Tag HealthGateway.MenuBoardComparisonScope submissionScope);
     @POST("api/members/{member}/ai-feedback") Call<JsonObject> feedback(
             @Path("member") long member, @Tag SessionSnapshot scope);
 }
