@@ -472,12 +472,6 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 && state.aiStage != AiStage.NO_ELIGIBLE_MENUS && started && resumed);
         menuComparisonButton.setMinimumHeight(dp(this, 44));
         add(section, menuComparisonButton, 9);
-        ActionButton ownMenu = button(this, "메뉴판으로 비교", false, () -> {
-            if (started && resumed && !state.aiBusy()) startActivity(new Intent(this, MenuBoardActivity.class));
-        });
-        ownMenu.setTag("restaurant-menu-board");
-        ownMenu.setEnabled(started && resumed && !state.aiBusy());
-        add(section, ownMenu, 4);
         if (state.aiStage == AiStage.COMPARING) {
             TextView cancel = text(this, "비교 중단", 12, MUTED, false);
             cancel.setGravity(Gravity.CENTER); cancel.setMinimumHeight(dp(this, 44)); cancel.setFocusable(true);

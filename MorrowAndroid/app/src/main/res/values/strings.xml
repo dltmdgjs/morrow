@@ -3,6 +3,4 @@
     <string name="restaurant_card_position">%1$d / %2$d</string>
     <string name="restaurant_card_position_accessibility">전체 %2$d곳 중 %1$d번째 식당</string>
     <string name="nearby_radius_summary">반경 %1$s · %2$s</string>
-    <string name="menu_board_count">%1$d개 · 최대 20개 · 메뉴명당 80자</string>
-    <string name="menu_board_count_empty">최대 20개 · 메뉴명당 80자</string>
 </resources>

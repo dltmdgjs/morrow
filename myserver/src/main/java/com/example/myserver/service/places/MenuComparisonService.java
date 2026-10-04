@@ -9,11 +9,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.util.*;
-import org.springframework.beans.factory.annotation.Autowired;
+import java.util.concurrent.Semaphore;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import static com.example.myserver.service.places.MenuComparisonOutputValidator.*;
 
 /** Separate, read-only comparison purpose. Never depends on Places or sends its content to a model. */
 @Service
@@ -23,17 +22,11 @@ public class MenuComparisonService {
     private final MenuComparisonGenerator generator;
     private final ObjectMapper json;
     private final boolean enabled;
-    private final MenuComparisonBudget budget;
+    private final Semaphore inFlight = new Semaphore(2);
 
     public MenuComparisonService(OfficialMenuCatalog catalog, PersonalDiningContextService contexts,
-            MenuComparisonGenerator generator, ObjectMapper json, boolean enabled) {
-        this(catalog, contexts, generator, json, enabled, new MenuComparisonBudget());
-    }
-    @Autowired
-    public MenuComparisonService(OfficialMenuCatalog catalog, PersonalDiningContextService contexts,
-            MenuComparisonGenerator generator, ObjectMapper json, @Value("${app.ai.dining.enabled:false}") boolean enabled,
-            MenuComparisonBudget budget) {
-        this.catalog = catalog; this.contexts = contexts; this.generator = generator; this.json = json; this.enabled = enabled; this.budget = budget;
+            MenuComparisonGenerator generator, ObjectMapper json, @Value("${app.ai.dining.enabled:false}") boolean enabled) {
+        this.catalog = catalog; this.contexts = contexts; this.generator = generator; this.json = json; this.enabled = enabled;
     }
 
     public MenuComparisonResponse compare(Long memberId, MenuComparisonRequest request) {
@@ -51,7 +44,7 @@ public class MenuComparisonService {
         Personalization context = contexts.create(memberId); // Transaction ends before provider I/O.
         if (!"READY".equals(context.status())) return MenuComparisonResponse.empty("REVIEW_REQUIRED", refs.size());
         MenuComparisonInput input = input(eligible, resolved, context);
-        if (!budget.tryAcquire()) return MenuComparisonResponse.empty("UNAVAILABLE", refs.size());
+        if (!inFlight.tryAcquire()) return MenuComparisonResponse.empty("UNAVAILABLE", refs.size());
         try {
             if (json.writeValueAsBytes(input).length > 131072) return MenuComparisonResponse.empty("UNAVAILABLE", refs.size());
             String output = generator.generate(input); // At most one bounded provider attempt; no repair loop.
@@ -63,7 +56,7 @@ public class MenuComparisonService {
         } catch (Exception unavailable) {
             // No provider errors, prompts, records or model text in logs, DB, chat history or responses.
             return MenuComparisonResponse.empty("UNAVAILABLE", refs.size());
-        } finally { budget.release(); }
+        } finally { inFlight.release(); }
     }
 
     private static boolean eligible(Entry menu) {
@@ -125,7 +118,16 @@ public class MenuComparisonService {
 
     List<MenuComparisonResponse.Ranking> validate(String output, MenuComparisonInput input, List<String> refs,
             Map<String, Entry> resolved) throws java.io.IOException {
-        JsonNode selections = selections(json, output, refs.size());
+        if (output == null || output.isBlank() || output.length() > 12000) invalid();
+        JsonNode root;
+        try (var parser = json.getFactory().createParser(output)) {
+            parser.enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+            root = json.readTree(parser);
+            if (parser.nextToken() != null) invalid();
+        }
+        exactFields(root, Set.of("selections"));
+        JsonNode selections = root.get("selections");
+        if (!selections.isArray() || selections.isEmpty() || selections.size() > Math.min(3, refs.size())) invalid();
         Map<String, MenuComparisonInput.Evidence> facts = new HashMap<>();
         for (var fact : input.evidence()) facts.put(fact.id(), fact);
         Set<String> selected = new HashSet<>(); List<MenuComparisonResponse.Ranking> rankings = new ArrayList<>();
@@ -172,5 +174,11 @@ public class MenuComparisonService {
         }
         return List.copyOf(rankings);
     }
+    private static void exactFields(JsonNode node, Set<String> expected) {
+        if (node == null || !node.isObject() || node.size() != expected.size()) invalid();
+        node.fieldNames().forEachRemaining(name -> { if (!expected.contains(name)) invalid(); });
+    }
+    private static String string(JsonNode node) { if (node == null || !node.isTextual()) invalid(); return node.asText(); }
     private static String label(BigDecimal number) { return number.stripTrailingZeros().toPlainString(); }
+    private static void invalid() { throw new IllegalArgumentException("Unverified menu comparison"); }
 }
