@@ -1,0 +1,24 @@
+// Explicit local preview task; never attached to bootRun, build or application startup.
+gradle.projectsEvaluated {
+    def project = gradle.rootProject
+    project.tasks.register('diningLocalServer', JavaExec) {
+        group = 'verification'
+        description = 'Starts opt-in reviewed-menu preview on loopback 18090 with disposable H2 and no AI'
+        dependsOn project.tasks.named('classes')
+        classpath = project.sourceSets.main.runtimeClasspath + project.configurations.testRuntimeClasspath
+        mainClass = 'com.example.myserver.MyserverApplication'
+        javaLauncher = project.javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(17) }
+        doFirst {
+            def path = project.findProperty('menuCatalogPath')?.toString()
+            if (!path || !project.file(path).isFile()) throw new GradleException('An explicit local menuCatalogPath is required')
+            args '--spring.config.location=file:' + project.file('dining/local-server.properties').absolutePath,
+                    '--spring.profiles.active=local-dining',
+                    '--app.dining.official-menu-catalog.catalog-path=' + project.file(path).absolutePath
+            def signingBytes = new byte[32]
+            new java.security.SecureRandom().nextBytes(signingBytes)
+            environment 'MORROW_DINING_JWT_SECRET', Base64.encoder.encodeToString(signingBytes)
+            environment 'MORROW_DINING_DATABASE_PASSWORD', UUID.randomUUID().toString()
+            // A Places key is supplied by the caller's environment only, never a tracked file or CLI argument.
+        }
+    }
+}

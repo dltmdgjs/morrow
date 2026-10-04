@@ -13,6 +13,7 @@ public class OfficialMenuCatalogProperties {
     private List<String> allowedSourceHosts = List.of();
     private List<Entry> entries = List.of();
     private String catalogPath = "";
+    private boolean developmentPreviewEnabled;
     public List<String> getAllowedSourceHosts() { return allowedSourceHosts; }
     public void setAllowedSourceHosts(List<String> value) { allowedSourceHosts = value; }
     public List<Entry> getEntries() { return entries; }
@@ -20,14 +21,25 @@ public class OfficialMenuCatalogProperties {
     /** Local reviewed JSON only. Empty preserves the existing deployment configuration. */
     public String getCatalogPath() { return catalogPath; }
     public void setCatalogPath(String value) { catalogPath = value; }
+    /** Opt-in only; the runtime additionally requires the local-dining profile and an exact loopback bind address. */
+    public boolean isDevelopmentPreviewEnabled() { return developmentPreviewEnabled; }
+    public void setDevelopmentPreviewEnabled(boolean value) { developmentPreviewEnabled = value; }
     public record Entry(String placeId, String menuId, String name, String portion, String sourceUrl,
                         LocalDate checkedAt, LocalDate expiresAt, BigDecimal calories,
                         BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat,
-                        String portionStatus, String nutritionSourceUrl) {
+                        String portionStatus, String nutritionSourceUrl, boolean developmentPreview) {
         public Entry {
             if (portionStatus == null) portionStatus = "KNOWN";
             if (nutritionSourceUrl == null && (calories != null || carbohydrate != null || protein != null || fat != null))
                 nutritionSourceUrl = sourceUrl;
+        }
+        /** Existing reviewed-entry callers remain strict and never acquire a preview marker implicitly. */
+        public Entry(String placeId, String menuId, String name, String portion, String sourceUrl,
+                LocalDate checkedAt, LocalDate expiresAt, BigDecimal calories,
+                BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat,
+                String portionStatus, String nutritionSourceUrl) {
+            this(placeId, menuId, name, portion, sourceUrl, checkedAt, expiresAt, calories,
+                    carbohydrate, protein, fat, portionStatus, nutritionSourceUrl, false);
         }
         /** Original configuration and Java caller compatibility. */
         public Entry(String placeId, String menuId, String name, String portion, String sourceUrl,
@@ -35,7 +47,7 @@ public class OfficialMenuCatalogProperties {
                 BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat) {
             this(placeId, menuId, name, portion, sourceUrl, checkedAt, expiresAt,
                     calories == null ? null : BigDecimal.valueOf(calories),
-                    carbohydrate, protein, fat, "KNOWN", null);
+                    carbohydrate, protein, fat, "KNOWN", null, false);
         }
     }
 }

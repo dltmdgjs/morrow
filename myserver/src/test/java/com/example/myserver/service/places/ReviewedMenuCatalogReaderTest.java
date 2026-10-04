@@ -10,6 +10,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import static org.assertj.core.api.Assertions.*;
@@ -51,6 +52,151 @@ class ReviewedMenuCatalogReaderTest {
         assertThat(result.report().heldMenuCount()).isEqualTo(1);
         assertThat(result.report().heldMenuReasons()).containsEntry("SOURCE_NOT_APPROVED", 1);
         assertThat(result.reservedIdentities()).containsExactly("exact-place/menu");
+    }
+
+    @Test void explicitDevelopmentPreviewProjectsPendingFactsWithoutApprovalOrFileMutationAndCliStaysStrict() throws Exception {
+        var original = document(source("PENDING", TODAY), defaultMenu(), branch("VERIFIED", "exact-place", TODAY));
+        Path file = write(original);
+        byte[] bytesBefore = Files.readAllBytes(file);
+        var strict = ReviewedMenuCatalogReader.read(file, CLOCK);
+        var preview = ReviewedMenuCatalogReader.readForDevelopmentPreview(file, CLOCK);
+        assertThat(strict.activeEntries()).isEmpty();
+        assertThat(preview.activeEntries()).singleElement().satisfies(entry -> assertThat(entry.developmentPreview()).isTrue());
+        assertThat(preview.document()).isEqualTo(original);
+        assertThat(preview.document().sources().get(0).useApproval()).isEqualTo("PENDING");
+        assertThat(preview.report().sha256()).isEqualTo(strict.report().sha256());
+        assertThat(Files.readAllBytes(file)).isEqualTo(bytesBefore);
+        assertThat(ReviewedMenuCatalogReader.readForDevelopmentPreview(file, CLOCK)).isEqualTo(preview);
+        assertThat(ReviewedMenuCatalogReader.read(file, CLOCK)).isEqualTo(strict);
+        var output = new ByteArrayOutputStream();
+        assertThat(MenuCatalogValidationCommand.execute(new String[]{file.toString(), "--as-of", TODAY.toString()}, new PrintStream(output))).isZero();
+        assertThat(ReviewedMenuCatalogReader.mapper().readTree(output.toByteArray()).path("activePlaceMenuEntryCount").asInt()).isZero();
+        assertThat(Files.readAllBytes(file)).isEqualTo(bytesBefore);
+    }
+
+    @Test void previewMarkerRequiresPendingEvidenceAndCoversSaleNutritionSupportAndBranchSources() throws Exception {
+        assertThat(readPreview(document(source("APPROVED", TODAY), defaultMenu(), branch("VERIFIED", "exact-place", TODAY))).activeEntries())
+                .singleElement().satisfies(entry -> assertThat(entry.developmentPreview()).isFalse());
+        var menu = new Menu("menu", "brand", "Synthetic menu", "1 portion", "KNOWN", "PER_PORTION", "kcal", "g",
+                new BigDecimal("500.5"), null, new BigDecimal("35"), null, "sale", "nutrition", "VERIFIED", TODAY, TODAY.plusDays(30), List.of("support"));
+        var branch = new Branch("branch", "brand", "Synthetic branch", "exact-place", "branch-source", List.of("menu"), "VERIFIED", TODAY, TODAY.plusDays(30));
+        for (String pendingId : List.of("sale", "nutrition", "support", "branch-source")) {
+            var sources = IntStream.range(0, 4).mapToObj(index -> List.of("sale", "nutrition", "support", "branch-source").get(index))
+                    .map(id -> new Source(id, "https://menus.example.com/" + id, "Synthetic publisher", "v1", "PUBLIC",
+                            id.equals(pendingId) ? "PENDING" : "APPROVED", TODAY, TODAY.plusDays(20))).toList();
+            var doc = new ReviewedMenuCatalogDocument(1, "preview-evidence.1", List.of("menus.example.com"), sources,
+                    List.of(new Brand("brand", "Synthetic brand")), List.of(menu), List.of(branch));
+            assertThat(read(doc).activeEntries()).as("strict pending %s", pendingId).isEmpty();
+            assertThat(readPreview(doc).activeEntries()).as("preview pending %s", pendingId).singleElement().satisfies(entry -> {
+                assertThat(entry.developmentPreview()).isTrue();
+                assertThat(entry.expiresAt()).isEqualTo(TODAY.plusDays(20));
+            });
+        }
+    }
+
+    @Test void previewStillRejectsBlockedRestrictedAndUnknownSources() throws Exception {
+        for (String accessibility : List.of("PUBLIC", "RESTRICTED", "UNKNOWN")) {
+            for (String approval : List.of("APPROVED", "PENDING", "BLOCKED")) {
+                var source = new Source("source", "https://menus.example.com/facts", "Synthetic publisher", "v1",
+                        accessibility, approval, TODAY, TODAY.plusDays(30));
+                var entries = readPreview(document(source, defaultMenu(), branch("VERIFIED", "exact-place", TODAY))).activeEntries();
+                if ("PUBLIC".equals(accessibility) && !"BLOCKED".equals(approval)) assertThat(entries).hasSize(1);
+                else assertThat(entries).as("%s / %s", accessibility, approval).isEmpty();
+            }
+        }
+    }
+
+    @Test void previewRequiresVerifiedMenusBranchesAndPreservesUnknownNutrition() throws Exception {
+        var original = defaultMenu();
+        var unverified = new Menu(original.id(), original.brandId(), original.name(), original.portion(), original.portionStatus(), original.nutritionBasis(),
+                original.calorieUnit(), original.macronutrientUnit(), original.calories(), original.carbohydrate(), original.protein(), original.fat(),
+                original.sourceId(), original.nutritionSourceId(), "PENDING", original.checkedAt(), original.expiresAt());
+        assertThat(readPreview(document(source("PENDING", TODAY), unverified, branch("VERIFIED", "exact-place", TODAY))).activeEntries()).isEmpty();
+        assertThat(readPreview(document(source("PENDING", TODAY), defaultMenu(), branch("PENDING", "exact-place", TODAY))).activeEntries()).isEmpty();
+        assertThat(readPreview(document(source("PENDING", TODAY), defaultMenu(), branch("PENDING", null, TODAY))).activeEntries()).isEmpty();
+        assertThatThrownBy(() -> readPreview(document(source("PENDING", TODAY), defaultMenu(), branch("VERIFIED", null, TODAY))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("exact placeId");
+        assertThat(readPreview(document(source("PENDING", TODAY), menu("UNKNOWN", null, "PER_MENU", null, "35"), branch("VERIFIED", "exact-place", TODAY))).activeEntries())
+                .singleElement().satisfies(entry -> {
+                    assertThat(entry.portion()).isNull(); assertThat(entry.portionStatus()).isEqualTo("UNKNOWN");
+                    assertThat(entry.calories()).isNull(); assertThat(entry.carbohydrate()).isNull(); assertThat(entry.fat()).isNull();
+                    assertThat(entry.protein()).isEqualByComparingTo("35"); assertThat(entry.developmentPreview()).isTrue();
+                });
+    }
+
+    @Test void previewRetainsExpiryGateForEverySourceTypeMenuAndBranch() throws Exception {
+        var menu = new Menu("menu", "brand", "Synthetic menu", "1 portion", "KNOWN", "PER_PORTION", "kcal", "g",
+                new BigDecimal("500"), null, null, null, "sale", "nutrition", "VERIFIED", TODAY, TODAY.plusDays(30), List.of("support"));
+        var branch = new Branch("branch", "brand", "Synthetic branch", "exact-place", "branch-source", List.of("menu"), "VERIFIED", TODAY, TODAY.plusDays(30));
+        for (String expiredId : List.of("sale", "nutrition", "support", "branch-source")) {
+            var sources = List.of("sale", "nutrition", "support", "branch-source").stream().map(id -> new Source(id,
+                    "https://menus.example.com/" + id, "Synthetic publisher", "v1", "PUBLIC", "PENDING",
+                    id.equals(expiredId) ? TODAY.minusDays(2) : TODAY, id.equals(expiredId) ? TODAY.minusDays(1) : TODAY.plusDays(30))).toList();
+            var doc = new ReviewedMenuCatalogDocument(1, "expiry-evidence.1", List.of("menus.example.com"), sources,
+                    List.of(new Brand("brand", "Synthetic brand")), List.of(menu), List.of(branch));
+            assertThat(readPreview(doc).activeEntries()).as("expired %s", expiredId).isEmpty();
+        }
+        var expiredMenu = new Menu("menu", "brand", "Synthetic menu", "1 portion", "KNOWN", "PER_PORTION", "kcal", "g",
+                new BigDecimal("500"), null, null, null, "source", "source", "VERIFIED", TODAY.minusDays(2), TODAY.minusDays(1));
+        assertThat(readPreview(document(source("PENDING", TODAY), expiredMenu, branch("VERIFIED", "exact-place", TODAY))).activeEntries()).isEmpty();
+        var expiredBranch = new Branch("branch", "brand", "Synthetic branch", "exact-place", "source", List.of("menu"), "VERIFIED", TODAY.minusDays(2), TODAY.minusDays(1));
+        assertThat(readPreview(document(source("PENDING", TODAY), defaultMenu(), expiredBranch)).activeEntries()).isEmpty();
+    }
+
+    @Test void branchAndProjectionBoundsAreSharedByStrictAndPreviewReaders() throws Exception {
+        var fullBranch = inventory(200, 1, "APPROVED");
+        assertThat(read(fullBranch).activeEntries()).hasSize(200);
+        assertThat(readPreview(fullBranch).activeEntries()).hasSize(200);
+        for (String approval : List.of("APPROVED", "PENDING")) {
+            var oversizedBranch = inventory(201, 1, approval);
+            assertThatThrownBy(() -> read(oversizedBranch)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("branch menuIds");
+            assertThatThrownBy(() -> readPreview(oversizedBranch)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("branch menuIds");
+        }
+        assertThat(read(inventory(200, 3, "APPROVED")).activeEntries()).hasSize(600);
+        assertThat(read(inventory(200, 50, "APPROVED")).activeEntries()).hasSize(10_000);
+        assertThat(readPreview(inventory(200, 50, "PENDING")).activeEntries()).hasSize(10_000);
+        assertThatThrownBy(() -> read(inventory(200, 51, "APPROVED"))).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("10000");
+        assertThatThrownBy(() -> readPreview(inventory(200, 51, "PENDING"))).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("10000");
+    }
+
+    @Test void branchScopeEvidenceMustExistBeUniqueWithinBoundAndUsesAllApprovalAndExpiryGates() throws Exception {
+        var baseBranch = branch("VERIFIED", "exact-place", TODAY);
+        var scopedBranch = new Branch(baseBranch.id(), baseBranch.brandId(), baseBranch.name(), baseBranch.placeId(), baseBranch.sourceId(),
+                baseBranch.menuIds(), baseBranch.verificationStatus(), baseBranch.checkedAt(), baseBranch.expiresAt(), List.of("scope"));
+        assertInvalid(document(source("APPROVED", TODAY), defaultMenu(), scopedBranch));
+        var scope = new Source("scope", "https://menus.example.com/store-menu-scope", "Synthetic publisher", "scope.1", "PUBLIC", "APPROVED",
+                TODAY.minusDays(2), TODAY.plusDays(10));
+        var good = new ReviewedMenuCatalogDocument(1, "branch-scope.1", List.of("menus.example.com"), List.of(source("APPROVED", TODAY), scope),
+                List.of(new Brand("brand", "Synthetic brand")), List.of(defaultMenu()), List.of(scopedBranch));
+        assertThat(read(good).activeEntries()).singleElement().satisfies(entry -> {
+            assertThat(entry.checkedAt()).isEqualTo(TODAY);
+            assertThat(entry.expiresAt()).isEqualTo(TODAY.plusDays(10));
+            assertThat(entry.developmentPreview()).isFalse();
+        });
+        for (String accessibility : List.of("PUBLIC", "RESTRICTED", "UNKNOWN")) {
+            for (String approval : List.of("APPROVED", "PENDING", "BLOCKED")) {
+                var candidate = new Source(scope.id(), scope.url(), scope.publisher(), scope.publicationVersion(), accessibility, approval, scope.checkedAt(), scope.expiresAt());
+                var doc = new ReviewedMenuCatalogDocument(1, good.catalogVersion(), good.allowedSourceHosts(), List.of(source("APPROVED", TODAY), candidate),
+                        good.brands(), good.menus(), good.branches());
+                if ("PUBLIC".equals(accessibility) && !"BLOCKED".equals(approval)) {
+                    assertThat(readPreview(doc).activeEntries()).singleElement().satisfies(entry -> assertThat(entry.developmentPreview()).isEqualTo("PENDING".equals(approval)));
+                } else assertThat(readPreview(doc).activeEntries()).as("scope %s / %s", accessibility, approval).isEmpty();
+                if (!("PUBLIC".equals(accessibility) && "APPROVED".equals(approval))) assertThat(read(doc).activeEntries()).isEmpty();
+            }
+        }
+        var expired = new Source(scope.id(), scope.url(), scope.publisher(), scope.publicationVersion(), "PUBLIC", "PENDING", TODAY.minusDays(3), TODAY.minusDays(1));
+        var expiredDoc = new ReviewedMenuCatalogDocument(1, good.catalogVersion(), good.allowedSourceHosts(), List.of(source("APPROVED", TODAY), expired),
+                good.brands(), good.menus(), good.branches());
+        assertThat(readPreview(expiredDoc).activeEntries()).isEmpty();
+        assertThat(readPreview(expiredDoc).report().heldBranchReasons()).containsEntry("EXPIRED", 1);
+        var duplicated = new Branch(baseBranch.id(), baseBranch.brandId(), baseBranch.name(), baseBranch.placeId(), baseBranch.sourceId(),
+                baseBranch.menuIds(), baseBranch.verificationStatus(), baseBranch.checkedAt(), baseBranch.expiresAt(), List.of("scope", "scope"));
+        assertInvalid(new ReviewedMenuCatalogDocument(1, good.catalogVersion(), good.allowedSourceHosts(), good.sources(), good.brands(), good.menus(), List.of(duplicated)));
+        var elevenIds = IntStream.range(0, 11).mapToObj(index -> "scope-" + index).toList();
+        var excessive = new Branch(baseBranch.id(), baseBranch.brandId(), baseBranch.name(), baseBranch.placeId(), baseBranch.sourceId(),
+                baseBranch.menuIds(), baseBranch.verificationStatus(), baseBranch.checkedAt(), baseBranch.expiresAt(), elevenIds);
+        assertInvalid(new ReviewedMenuCatalogDocument(1, good.catalogVersion(), good.allowedSourceHosts(), good.sources(), good.brands(), good.menus(), List.of(excessive)));
+        assertThat(baseBranch.supportingSourceIds()).isEmpty();
     }
 
     @Test void pendingBranchWithoutGoogleIdentityIsValidDraftNotAnActiveRestaurant() throws Exception {
@@ -204,6 +350,7 @@ class ReviewedMenuCatalogReaderTest {
     }
 
     private ReviewedMenuCatalogReader.Result read(ReviewedMenuCatalogDocument doc) throws Exception { return ReviewedMenuCatalogReader.read(write(doc), CLOCK); }
+    private ReviewedMenuCatalogReader.Result readPreview(ReviewedMenuCatalogDocument doc) throws Exception { return ReviewedMenuCatalogReader.readForDevelopmentPreview(write(doc), CLOCK); }
     private Path write(ReviewedMenuCatalogDocument doc) throws Exception {
         Path file = Files.createTempFile(temporary, "catalog-", ".json");
         ReviewedMenuCatalogReader.mapper().writerWithDefaultPrettyPrinter().writeValue(file.toFile(), doc); return file;
@@ -220,5 +367,15 @@ class ReviewedMenuCatalogReaderTest {
     }
     private static Branch branch(String status, String placeId, LocalDate checked) { return new Branch("branch", "brand", "Synthetic branch", placeId, "source", List.of("menu"), status, checked, checked.plusDays(30)); }
     private static BigDecimal decimal(String value) { return value == null ? null : new BigDecimal(value); }
+    private static ReviewedMenuCatalogDocument inventory(int menuCount, int branchCount, String approval) {
+        var menus = IntStream.range(0, menuCount).mapToObj(index -> new Menu("menu-" + index, "brand", "Synthetic menu " + index,
+                "1 portion", "KNOWN", "PER_PORTION", "kcal", "g", new BigDecimal("500"), null, null, null,
+                "source", "source", "VERIFIED", TODAY, TODAY.plusDays(30))).toList();
+        var menuIds = menus.stream().map(Menu::id).toList();
+        var branches = IntStream.range(0, branchCount).mapToObj(index -> new Branch("branch-" + index, "brand", "Synthetic branch " + index,
+                "exact-place-" + index, "source", menuIds, "VERIFIED", TODAY, TODAY.plusDays(30))).toList();
+        return new ReviewedMenuCatalogDocument(1, "bounded.1", List.of("menus.example.com"), List.of(source(approval, TODAY)),
+                List.of(new Brand("brand", "Synthetic brand")), menus, branches);
+    }
     private static Clock clock(LocalDate date) { ZoneId zone = ZoneId.of("Asia/Seoul"); return Clock.fixed(date.atStartOfDay(zone).toInstant(), zone); }
 }

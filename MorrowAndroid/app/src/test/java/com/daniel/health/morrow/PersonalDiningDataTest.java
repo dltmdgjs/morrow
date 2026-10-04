@@ -148,15 +148,18 @@ public final class PersonalDiningDataTest {
         assertNull(NearbyRestaurantsActivity.Menu.parse(knownBlank));
     }
 
-    @Test public void absentNutritionSourceUsesLegacySourceButExplicitUnsafeSourcesAreRejected() {
+    @Test public void absentNutritionSourceUsesLegacyWhileNullIsUnpublishedAndUnsafeSourcesAreRejected() {
         NearbyRestaurantsActivity.Menu legacy = NearbyRestaurantsActivity.Menu.parse(menu());
         assertNotNull(legacy); assertEquals(legacy.sourceUrl, legacy.nutritionSourceUrl);
+        JsonObject unpublished = menu(); unpublished.add("nutritionSourceUrl", JsonNull.INSTANCE);
+        NearbyRestaurantsActivity.Menu nullable = NearbyRestaurantsActivity.Menu.parse(unpublished);
+        assertNotNull(nullable); assertEquals("", nullable.nutritionSourceUrl);
         for (String unsafe : new String[]{"javascript:alert(1)", "intent://menu#Intent;end", "http://nutrition.example/menu",
                 "https://user:secret@nutrition.example/menu", "https://nutrition.example:22/menu", ""}) {
             JsonObject data = menu(); data.addProperty("nutritionSourceUrl", unsafe);
             assertNull(NearbyRestaurantsActivity.Menu.parse(data));
         }
-        for (String malformed : new String[]{"null", "123", "true", "[]", "{}"}) {
+        for (String malformed : new String[]{"123", "true", "[]", "{}"}) {
             JsonObject data = menu(); data.add("nutritionSourceUrl", JsonParser.parseString(malformed));
             assertNull(NearbyRestaurantsActivity.Menu.parse(data));
         }

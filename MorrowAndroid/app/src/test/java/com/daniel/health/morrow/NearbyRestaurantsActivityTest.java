@@ -2,12 +2,152 @@ package com.daniel.health.morrow;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import java.time.LocalDate;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
 /** Pure parsing/privacy boundary tests: synthetic places only, no device location or Google calls. */
 public final class NearbyRestaurantsActivityTest {
     private JsonObject json(String text) { return JsonParser.parseString(text).getAsJsonObject(); }
+
+    private JsonObject menu(String facts) {
+        LocalDate today = LocalDate.now();
+        return json("{\"menuId\":\"synthetic-menu\",\"name\":\"검증용 식사\","
+                + "\"sourceUrl\":\"https://menu.example.invalid/synthetic\","
+                + "\"checkedAt\":\"" + today + "\",\"expiresAt\":\"" + today.plusDays(30) + "\","
+                + "\"reasons\":[], " + facts + "}");
+    }
+
+    @Test public void unpublishedPreviewMenuKeepsNullNutritionAndExplicitNullSource() {
+        NearbyRestaurantsActivity.Menu parsed = NearbyRestaurantsActivity.Menu.parse(menu(
+                "\"portionStatus\":\"UNKNOWN\",\"portion\":null,\"nutritionStatus\":\"UNAVAILABLE\","
+                        + "\"calories\":null,\"carbohydrate\":null,\"protein\":null,\"fat\":null,"
+                        + "\"nutritionSourceUrl\":null,\"developmentPreview\":true"));
+        assertNotNull(parsed);
+        assertEquals("UNKNOWN", parsed.portionStatus);
+        assertEquals("", parsed.portion);
+        assertEquals("", parsed.nutritionSourceUrl);
+        assertTrue(parsed.developmentPreview);
+        assertEquals("개발용 · 사용 검토 중", parsed.previewLabel());
+        assertEquals("영양 정보 미확인 · 사용 검토 중", parsed.nutritionLabel());
+        for (double number : new double[]{parsed.calories, parsed.carbohydrate, parsed.protein, parsed.fat}) {
+            assertTrue(Double.isNaN(number));
+            assertEquals("미확인", NearbyRestaurantsActivity.known(number, " g"));
+        }
+        assertFalse(parsed.completeNutrition());
+    }
+
+    @Test public void partialPreviewRetainsPublishedDecimalsAndSeparateNutritionSource() {
+        NearbyRestaurantsActivity.Menu parsed = NearbyRestaurantsActivity.Menu.parse(menu(
+                "\"portionStatus\":\"KNOWN\",\"portion\":\"단품 213g\",\"nutritionStatus\":\"PARTIAL\","
+                        + "\"calories\":609.5,\"carbohydrate\":null,\"protein\":30.7,\"fat\":null,"
+                        + "\"nutritionSourceUrl\":\"https://nutrition.example.invalid/synthetic\","
+                        + "\"developmentPreview\":true"));
+        assertNotNull(parsed);
+        assertEquals(609.5, parsed.calories, 0.0);
+        assertEquals(30.7, parsed.protein, 0.0);
+        assertTrue(Double.isNaN(parsed.carbohydrate));
+        assertTrue(Double.isNaN(parsed.fat));
+        assertFalse(parsed.completeNutrition());
+        assertEquals("https://nutrition.example.invalid/synthetic", parsed.nutritionSourceUrl);
+        assertEquals("개발용 영양 정보 · 사용 검토 중", parsed.nutritionLabel());
+        assertNotEquals("출처에 기재된 영양 정보", parsed.nutritionLabel());
+    }
+
+    @Test public void completePreviewStillNeverUsesTheProductionNutritionLabel() {
+        NearbyRestaurantsActivity.Menu parsed = NearbyRestaurantsActivity.Menu.parse(menu(
+                "\"portionStatus\":\"KNOWN\",\"portion\":\"단품 200g\",\"nutritionStatus\":\"SOURCE_REPORTED\","
+                        + "\"calories\":450,\"carbohydrate\":40,\"protein\":25,\"fat\":20,"
+                        + "\"developmentPreview\":true"));
+        assertNotNull(parsed);
+        assertTrue(parsed.completeNutrition());
+        assertEquals("개발용 · 사용 검토 중", parsed.previewLabel());
+        assertEquals("개발용 영양 정보 · 사용 검토 중", parsed.nutritionLabel());
+    }
+
+    @Test public void olderResponsesWithoutPreviewOrNutritionSourceRetainProductionBehavior() {
+        // portionStatus is absent too: older production responses still need a real portion.
+        NearbyRestaurantsActivity.Menu parsed = NearbyRestaurantsActivity.Menu.parse(menu(
+                "\"portion\":\"단품 200g\",\"nutritionStatus\":\"SOURCE_REPORTED\","
+                        + "\"calories\":450,\"carbohydrate\":40,\"protein\":25,\"fat\":20"));
+        assertNotNull(parsed);
+        assertEquals("KNOWN", parsed.portionStatus);
+        assertFalse(parsed.developmentPreview);
+        assertEquals("", parsed.previewLabel());
+        assertEquals(parsed.sourceUrl, parsed.nutritionSourceUrl);
+        assertEquals("출처에 기재된 영양 정보", parsed.nutritionLabel());
+
+        JsonObject explicitFalse = menu("\"portion\":\"단품 200g\",\"nutritionStatus\":\"PARTIAL\","
+                + "\"calories\":450,\"protein\":25,\"developmentPreview\":false");
+        NearbyRestaurantsActivity.Menu partial = NearbyRestaurantsActivity.Menu.parse(explicitFalse);
+        assertNotNull(partial);
+        assertFalse(partial.developmentPreview);
+        assertEquals("일부 영양 정보만 확인", partial.nutritionLabel());
+    }
+
+    @Test public void invalidSuppliedNutritionSourcesAndPreviewMarkersFailClosed() {
+        JsonObject input = menu("\"portionStatus\":\"UNKNOWN\",\"portion\":null,"
+                + "\"nutritionStatus\":\"UNAVAILABLE\",\"nutritionSourceUrl\":null");
+        assertNotNull(NearbyRestaurantsActivity.Menu.parse(input));
+        for (String invalid : new String[]{"javascript:alert(1)", "http://menu.example.invalid/menu",
+                "https://user:secret@menu.example.invalid/menu", ""}) {
+            input.addProperty("nutritionSourceUrl", invalid);
+            assertNull(NearbyRestaurantsActivity.Menu.parse(input));
+        }
+        input.add("nutritionSourceUrl", json("{}"));
+        assertNull(NearbyRestaurantsActivity.Menu.parse(input));
+        input.add("nutritionSourceUrl", json("{\"value\":null}").get("value"));
+        input.addProperty("developmentPreview", "true");
+        assertNull(NearbyRestaurantsActivity.Menu.parse(input));
+        input.addProperty("developmentPreview", 1);
+        assertNull(NearbyRestaurantsActivity.Menu.parse(input));
+        input.add("developmentPreview", json("{\"value\":null}").get("value"));
+        assertNull(NearbyRestaurantsActivity.Menu.parse(input));
+    }
+
+    @Test public void unavailableNutritionDoesNotTreatUnexpectedZeroTotalsAsKnownIntake() {
+        NearbyRestaurantsActivity.Menu parsed = NearbyRestaurantsActivity.Menu.parse(menu(
+                "\"portionStatus\":\"UNKNOWN\",\"portion\":null,\"nutritionStatus\":\"UNAVAILABLE\","
+                        + "\"calories\":0,\"carbohydrate\":0,\"protein\":0,\"fat\":0"));
+        assertNotNull(parsed);
+        assertTrue(Double.isNaN(parsed.calories));
+        assertTrue(Double.isNaN(parsed.protein));
+        assertEquals("미확인", NearbyRestaurantsActivity.known(parsed.calories, " kcal"));
+    }
+
+    @Test public void knownAndUnknownPortionsCannotSilentlySwapAndExpiredMenusAreRejected() {
+        JsonObject input = menu("\"portionStatus\":\"UNKNOWN\",\"portion\":null,"
+                + "\"nutritionStatus\":\"UNAVAILABLE\",\"nutritionSourceUrl\":null");
+        input.addProperty("portion", "단품 200g");
+        assertNull(NearbyRestaurantsActivity.Menu.parse(input));
+        input.add("portion", json("{\"value\":null}").get("value"));
+        input.addProperty("portionStatus", "KNOWN");
+        assertNull(NearbyRestaurantsActivity.Menu.parse(input));
+        input.addProperty("portionStatus", "UNKNOWN");
+        input.addProperty("checkedAt", LocalDate.now().minusDays(30).toString());
+        input.addProperty("expiresAt", LocalDate.now().minusDays(1).toString());
+        assertNull(NearbyRestaurantsActivity.Menu.parse(input));
+    }
+
+    @Test public void fullRecommendationJsonKeepsPreviewMarkerAndTheExistingThreeMenuCap() {
+        JsonObject first = menu("\"portionStatus\":\"UNKNOWN\",\"portion\":null,"
+                + "\"nutritionStatus\":\"PARTIAL\",\"calories\":381,\"protein\":14.3,"
+                + "\"carbohydrate\":null,\"fat\":null,\"nutritionSourceUrl\":null,\"developmentPreview\":true");
+        JsonObject second = menu("\"portion\":\"단품 200g\",\"nutritionStatus\":\"UNAVAILABLE\"");
+        NearbyRestaurantsActivity.PlacesResult result = NearbyRestaurantsActivity.PlacesResult.parse(json(
+                "{\"ranking\":\"PERSONALIZED_MENU_REFERENCE\",\"restaurants\":[{\"placeId\":\"synthetic-place\","
+                        + "\"name\":\"검증용 식당\",\"menuAvailability\":\"AVAILABLE\","
+                        + "\"recommendationTier\":\"VERIFIED_MENU_AVAILABLE\",\"recommendedMenus\":["
+                        + first + "," + second + "," + second + "," + second + "]}]}"));
+        assertEquals(1, result.places.size());
+        NearbyRestaurantsActivity.Place place = result.places.get(0);
+        assertEquals(3, place.menus.size());
+        assertTrue(place.menus.get(0).developmentPreview);
+        assertEquals("UNKNOWN", place.menus.get(0).portionStatus);
+        assertEquals(381, place.menus.get(0).calories, 0.0);
+        assertFalse(place.menus.get(1).developmentPreview);
+        assertEquals("VERIFIED_MENU_AVAILABLE", place.recommendationTier);
+    }
 
     @Test public void sortsPlacesByStraightLineDistanceAndKeepsAttribution() {
         NearbyRestaurantsActivity.PlacesResult result = NearbyRestaurantsActivity.PlacesResult.parse(json(

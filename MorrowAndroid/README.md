@@ -78,6 +78,21 @@ JDK 17 / Java 11 소스 / Android Views·XML / 최소 API 26 / 컴파일·대상
 
 ## 주변 식당 · 확인된 메뉴
 
+메뉴 사용 검토 중인 로컬 개발용 응답은 `developmentPreview=true`로 구분하고 각 메뉴에 ‘개발용 · 사용 검토 중’을 표시합니다. 필드가 없는 기존 응답과 승인된 메뉴의 표시는 유지합니다. 분량·영양·영양 출처 미공개 상태는 그대로 보존하며 미확인 숫자를 0으로 만들지 않습니다. 개발용 표시를 release 빌드에서 숨기지 않습니다.
+
+실제 자료를 검증하려면 [백엔드 로컬 메뉴 연결 안내](../myserver/dining/README.md#로컬-개발용-메뉴-연결)의 별도 18090 H2 서버와 `.e2e` 앱을 사용합니다. 기존 debug 앱·로그인·8080 서버·MySQL과 분리합니다. 정확한 식당 ID와 좌표를 명시한 `ReviewedMenuConnectedTest`는 실제 Retrofit 추천 응답을 카드에 표시하고 재생성 후 유지되는지 검사합니다. 필요한 실행 인자가 없으면 건너뛰며 실제 GPS 취득·지도·사진 성공을 뜻하지 않습니다. 검사에 사용하는 좌표는 명시적 시험 입력이고 앱의 사용자 위치 검색은 바꾸지 않습니다.
+
+```sh
+./gradlew :app:testE2eUnitTest -PmorrowTestBuildType=e2e
+./gradlew :app:connectedE2eAndroidTest -PmorrowTestBuildType=e2e \
+  -Pandroid.testInstrumentationRunnerArguments.class=com.daniel.health.morrow.ReviewedMenuConnectedTest \
+  -Pandroid.testInstrumentationRunnerArguments.verifiedPlaceId=VERIFIED_PLACE_ID \
+  -Pandroid.testInstrumentationRunnerArguments.latitude=TEST_LATITUDE \
+  -Pandroid.testInstrumentationRunnerArguments.longitude=TEST_LONGITUDE
+```
+
+인자는 검수한 실제 지점 자료로 바꿔야 하며 위 문자열은 예시 자리표시자입니다. 이 검사는 별도 임시 계정을 생성해 추천을 한 번 요청하므로 Google Nearby Search 비용이 발생할 수 있습니다. 기존 `.e2e` 저장 세션이 있으면 임의로 지우지 않고 실패합니다. 일반 레이아웃 검사는 합성 자료만 사용하며 이 외부 연결 검사를 자동으로 포함하지 않습니다.
+
 2026-10-03 최종0.6.4 검증: 전체 Android 단위156개·격리 에뮬레이터37개 통과(실패·오류·skip0, 동의8·사진/출처5·ART 사진 계약3·카드7·반경11·메뉴3). debug/e2e/검사 APK 빌드와 lint도 성공했고 lint 오류0·기존 경고13건입니다. 격리 검사는 실제 계정·GPS·HTTP·Google을 사용하지 않으며 실제 앱에는0.6.4-quick-discovery/코드12를 데이터를 지우지 않고 설치했습니다. 실제 검색에서 첫 카드와 다음 카드 사진이 클릭 없이 표시되고, 화살표로 닫은 뒤 재진입하면 동의를 생략하고 검색하는 것을 확인했습니다. 기존 에뮬레이터 지도 네트워크 경고는 별도 문제로 남아 있으며 지도 타일 성공을 뜻하지 않습니다. [최신 검증 보고서](verification/PERSONAL_DINING_RESULTS.md#064-추가-사진-자동-표시아이콘동의-기억)
 
 격리 UI/사진 검사는 별도 서버 없이 다음 명령으로 재현할 수 있습니다. 실제 debug 앱이나 실제 계정으로 실행하지 마세요.
