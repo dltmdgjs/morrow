@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -40,12 +41,14 @@ import com.daniel.health.morrow.data.MapDisplayState;
 import com.daniel.health.morrow.data.MenuSourceLinks;
 import com.daniel.health.morrow.data.CurrentLocationAttempt;
 import com.daniel.health.morrow.data.NearbySearchRadius;
+import com.daniel.health.morrow.data.NearbyLocationConsent;
 import com.daniel.health.morrow.remote.ApiError;
 import com.daniel.health.morrow.remote.HealthGateway;
 import com.daniel.health.morrow.ui.DesignUi;
 import com.daniel.health.morrow.ui.ConfirmSheet;
 import com.daniel.health.morrow.ui.RadiusSlider;
 import com.daniel.health.morrow.ui.SwipeCardDeck;
+import com.daniel.health.morrow.ui.IconButton;
 import com.google.android.gms.maps.CameraUpdateFactory;
 import com.google.android.gms.maps.GoogleMap;
 import com.google.android.gms.maps.MapView;
@@ -73,6 +76,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private NearbyState state;
     private HealthGateway api;
+    private NearbyLocationConsent locationConsent;
     private Screen screen;
     private TextView attributionFooter;
     private ActivityResultLauncher<String[]> permissionRequest;
@@ -92,6 +96,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     private TextView cardPosition;
     private TextView radiusSummary;
     private RadiusSlider radiusSlider;
+    private IconButton refreshRestaurants;
     private ActionButton previousRestaurant, nextRestaurant;
     private final List<Marker> restaurantMarkers = new ArrayList<>();
     private FrameLayout mapContainer;
@@ -104,18 +109,28 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         api = HealthGateway.get(this);
         state = new ViewModelProvider(this).get(NearbyState.class);
+        locationConsent = new NearbyLocationConsent(this);
+        if (!state.consentInitialized) {
+            state.consentInitialized = true;
+            state.consented = locationConsent.isGranted();
+            if (state.consented) { state.stage = Stage.READY; state.initialSearchPending = true; }
+        }
         permissionRequest = registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), grants -> {
             if (state.stage != Stage.PERMISSION) return;
-            if (hasLocationPermission()) screen.root.post(() -> {
-                if (started && !isFinishing()) locateOnce();
-                else { state.stage = Stage.STOPPED; state.emit(); }
-            });
+            if (hasLocationPermission()) {
+                // Permission results can arrive before the Activity is resumed. Acquire only
+                // in the foreground, once, without requiring another tap after granting.
+                state.stage = Stage.READY; state.initialSearchPending = true; state.emit();
+                screen.root.post(this::startPendingSearch);
+            }
             else { state.stage = Stage.DENIED; state.emit(); }
         });
         screen = DesignUi.screen(this);
         // Do not allow a framework hierarchy snapshot to retain maps, coordinates or Places data.
         screen.root.setSaveEnabled(false); screen.root.setSaveFromParentEnabled(false);
         screen.scroll.setSaveEnabled(false); screen.content.setSaveEnabled(false);
+        screen.scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> loadVisiblePhotos());
+        screen.content.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> loadVisiblePhotos());
         screen.content.setPadding(dp(this, 24), dp(this, 16), dp(this, 24), dp(this, 88));
         attributionFooter = text(this, "Google Maps", 14, 0xFF1F1F1F, false);
         attributionFooter.setSingleLine(true); attributionFooter.setGravity(Gravity.CENTER);
@@ -140,10 +155,13 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         mapContainer = null; mapStatus = null; mapRetry = null;
         LinearLayout page = screen.content; page.removeAllViews();
         boolean hasCards = state.stage == Stage.RESULTS && !state.result.places.isEmpty();
-        ActionButton back = button(this, "뒤로", false, this::finish);
-        back.setContentDescription("주변 식당 닫기");
-        LinearLayout header = row(this); header.addView(back, new LinearLayout.LayoutParams(dp(this, 72), -2)); page.addView(header);
-        add(page, text(this, "주변 식당", 28, INK, true), 18);
+        IconButton back = new IconButton(this, "arrow-left", "주변 식당 닫기", this::finish);
+        back.setTag("restaurant-back");
+        LinearLayout header = row(this);
+        header.addView(back, new LinearLayout.LayoutParams(dp(this, 48), dp(this, 48)));
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
+        titleParams.leftMargin = dp(this, 8);
+        header.addView(text(this, "주변 식당", 28, INK, true), titleParams); page.addView(header);
         int shownRadius = state.stage == Stage.RESULTS ? state.requestRadiusMeters : state.radiusMeters;
         String order = state.stage == Stage.RESULTS && "PERSONALIZED_MENU_REFERENCE".equals(state.result.ranking)
                 ? "확인된 메뉴 참고 순" : state.stage == Stage.RESULTS && "DISCOVERY_BALANCED".equals(state.result.ranking)
@@ -162,13 +180,10 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         LinearLayout.LayoutParams radiusValueParams = new LinearLayout.LayoutParams(-2, -2);
         radiusValueParams.leftMargin = dp(this, 8); radiusRow.addView(radiusValue, radiusValueParams);
         radiusRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-        if (hasCards) {
-            ActionButton refresh = button(this, "다시 찾기", false, this::requestLocation);
-            refresh.setContentDescription("현재 위치로 다시 찾기");
-            refresh.setPadding(dp(this, 12), dp(this, 10), dp(this, 12), dp(this, 10));
-            LinearLayout.LayoutParams refreshParams = new LinearLayout.LayoutParams(-2, -2);
-            refreshParams.leftMargin = dp(this, 8); radiusRow.addView(refresh, refreshParams);
-        }
+        refreshRestaurants = new IconButton(this, "refresh", "현재 위치로 다시 찾기", this::requestLocation);
+        refreshRestaurants.setTag("restaurant-refresh");
+        refreshRestaurants.setEnabled(state.consented && !state.busy() && state.stage != Stage.UNAUTHORIZED);
+        radiusRow.addView(refreshRestaurants, new LinearLayout.LayoutParams(dp(this, 48), dp(this, 48)));
         add(page, radiusRow, 14);
         radiusSlider = new RadiusSlider(this, state.radiusMeters, this::selectRadius);
         radiusSlider.setOnPreviewChanged(meters -> radiusValue.setText(NearbySearchRadius.label(meters)));
@@ -179,7 +194,12 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         if (!state.consented) {
             add(page, text(this, "현재 위치를 사용할까요?", 21, INK, true), 28);
             add(page, text(this, "식당 검색을 위해 현재 위치를 한 번 확인해 서버와 Google에 전달합니다. 목표와 건강 기록은 서버 안에서 안내에 참고하며 Google에 전달하지 않습니다. 앱과 서버는 위치·검색 결과를 별도 파일이나 DB에 저장하지 않고 백그라운드에서 위치를 추적하지 않습니다. 대략적인 위치로도 이용할 수 있습니다.", 14, MUTED, false), 12);
-            add(page, button(this, "동의하고 현재 위치 확인", true, () -> { state.consented = true; requestLocation(); }), 22);
+            add(page, text(this, "이 기기에서 동의 여부만 기억합니다. 위치 사용 설정에서 언제든 해제할 수 있어요.", 12, MUTED, false), 10);
+            if (!state.error.isEmpty()) add(page, text(this, state.error, 13, BLUE, false), 10);
+            add(page, button(this, "동의하고 현재 위치 확인", true, () -> {
+                if (!locationConsent.grant()) { state.error = "동의를 저장하지 못했어요. 다시 시도해 주세요."; render(); return; }
+                state.consented = true; requestLocation();
+            }), 22);
             add(page, button(this, "지금은 사용하지 않기", false, this::finish), 6);
         } else {
             if (!hasCards) add(page, text(this, stageMessage(), 14, state.stage == Stage.RESULTS ? MUTED : BLUE, false), 22);
@@ -191,11 +211,8 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 add(page, button(this, "위치 다시 확인", false, this::requestLocation), 4);
             } else if (state.stage == Stage.UNAUTHORIZED) {
                 add(page, button(this, "다시 로그인", true, () -> { startActivity(new Intent(this, AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK)); finish(); }), 14);
-            } else if (!state.busy() && !hasCards) {
-                add(page, button(this, state.stage == Stage.RESULTS ? "현재 위치로 다시 찾기" : "다시 시도", state.stage != Stage.RESULTS, this::requestLocation), 14);
-                if (state.stage == Stage.TIMEOUT)
-                    add(page, button(this, "기기 위치 설정 확인", false, () -> openSettings(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))), 4);
-            }
+            } else if (state.stage == Stage.TIMEOUT)
+                add(page, button(this, "기기 위치 설정 확인", false, () -> openSettings(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))), 14);
         }
 
         if (state.stage == Stage.RESULTS) {
@@ -221,8 +238,17 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         if (!state.externalError.isEmpty()) add(page, text(this, state.externalError, 13, BLUE, false), 16);
         add(page, button(this, "Google Maps에서 주변 식당 검색", false, () -> openMaps(MapLinks.nearbySearch())), 18);
+        if (state.consented) {
+            TextView settings = text(this, "위치 사용 설정", 12, MUTED, false);
+            settings.setGravity(Gravity.CENTER); settings.setMinimumHeight(dp(this, 48));
+            settings.setTag("restaurant-location-settings"); settings.setFocusable(true);
+            settings.setOnClickListener(view -> ConfirmSheet.show(this, "위치 사용 동의",
+                    "현재 위치로 식당을 검색하도록 동의한 상태입니다. 해제하면 검색 결과와 사진을 닫고, 다음 검색에서 다시 동의를 확인합니다.",
+                    "동의 해제", "유지하기", false, this::revokeLocationConsent));
+            add(page, settings, 2);
+        }
         attributionFooter.setVisibility(state.stage == Stage.RESULTS ? View.VISIBLE : View.GONE);
-        screen.scroll.post(() -> { screen.scroll.scrollTo(0, oldY); synchronizeMapVisibility(); });
+        screen.scroll.post(() -> { screen.scroll.scrollTo(0, oldY); synchronizeMapVisibility(); loadVisiblePhotos(); });
     }
 
     private String stageMessage() {
@@ -260,7 +286,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     }
 
     private void requestLocation() {
-        if (!state.consented || state.busy()) return;
+        if (!started || !resumed || isFinishing() || !state.consented || state.busy()) return;
         state.externalError = ""; state.error = "";
         if (hasLocationPermission()) locateOnce();
         else {
@@ -269,9 +295,27 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
     }
 
+    private void revokeLocationConsent() {
+        if (!locationConsent.revoke()) { state.externalError = "동의를 해제하지 못했어요. 다시 시도해 주세요."; render(); return; }
+        state.consented = false; state.initialSearchPending = false;
+        cancelLocation(false);
+        state.cancelSearch();
+        clearPhotos(); destroyMap();
+        state.latitude = state.longitude = Double.NaN;
+        state.result = PlacesResult.empty(); state.selected = null; state.error = state.externalError = "";
+        state.stage = Stage.CONSENT; state.emit();
+    }
+
+    private void loadVisiblePhotos() {
+        if (!started || !resumed || isFinishing() || isDestroyed() || state.stage != Stage.RESULTS) return;
+        Rect visible = new Rect();
+        for (RestaurantPhotoPanel panel : new ArrayList<>(photoPanels))
+            if (panel.getGlobalVisibleRect(visible) && visible.height() > 0 && visible.width() > 0) panel.ensureLoaded();
+    }
+
     @SuppressLint("MissingPermission") // Permission is checked immediately before each foreground request.
     private void locateOnce() {
-        if (!state.consented || !started || isFinishing() || state.stage == Stage.LOCATING || state.stage == Stage.SEARCHING) return;
+        if (!state.consented || !started || !resumed || isFinishing() || state.stage == Stage.LOCATING || state.stage == Stage.SEARCHING) return;
         if (!hasLocationPermission()) { state.stage = Stage.DENIED; state.emit(); return; }
         cancelLocation(false);
         locationManager = (LocationManager) getSystemService(LOCATION_SERVICE);
@@ -392,6 +436,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                     screen.scroll.post(() -> {
                         if (expected == cardSection && screen.scroll.getScrollY() > expected.getTop())
                             screen.scroll.scrollTo(0, expected.getTop());
+                        loadVisiblePhotos();
                     });
                 });
         add(cardSection, cardDeck, 12);
@@ -460,6 +505,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         cardDeck.select(state.selectedIndex(), false);
         updateCardNavigation();
         synchronizeMarkerSelection(false);
+        screen.scroll.post(this::loadVisiblePhotos);
     }
 
     private void retryEmbeddedMap() {
@@ -476,7 +522,9 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         card.setBackground(round(this, WHITE, 20, LINE));
         if (!place.photos.isEmpty()) {
             RestaurantPhotoPanel photos = new RestaurantPhotoPanel(this, api, place.name, place.photos, photoDecoder,
-                    () -> started && !isFinishing() && !isDestroyed(), this::confirmPhotoExternal);
+                    () -> started && resumed && state.stage == Stage.RESULTS && state.selected == place
+                            && !isFinishing() && !isDestroyed(), this::confirmPhotoExternal);
+            photos.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> loadVisiblePhotos());
             photoPanels.add(photos); card.addView(photos); add(card, text(this, place.name, 20, INK, true), 14);
         } else card.addView(text(this, place.name, 20, INK, true));
         LinearLayout badges = row(this);
@@ -509,14 +557,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         String rating = Double.isFinite(place.rating) ? String.format(Locale.KOREA, "★ %.1f", place.rating) : "평점 정보 없음";
         String reviews = place.userRatingCount >= 0 ? "Google 리뷰 " + String.format(Locale.KOREA, "%,d", place.userRatingCount) + "개" : "리뷰 수 미확인";
         TextView facts = text(this, rating + " · " + reviews, 13, Double.isFinite(place.rating) ? INK : MUTED, true);
-        if (Double.isFinite(place.rating) || place.userRatingCount >= 0) {
-            LinearLayout row = row(this);
-            facts.setGravity(Gravity.CENTER_VERTICAL); row.addView(facts, new LinearLayout.LayoutParams(0, -2, 1));
-            ActionButton policy = button(this, "리뷰 정책", false, () -> confirmExternal("Google 리뷰 정책",
-                    "https://support.google.com/contributionpolicy/answer/7400114?hl=ko", "Google의 리뷰 게시 기준을 브라우저에서 확인합니다."));
-            policy.setTextSize(11); policy.setPadding(dp(this, 8), dp(this, 6), dp(this, 8), dp(this, 6));
-            row.addView(policy, new LinearLayout.LayoutParams(dp(this, 80), -2)); add(card, row, 6);
-        } else add(card, facts, 10);
+        add(card, facts, 10);
     }
 
     private void renderReasons(LinearLayout card, Place place) {
@@ -834,8 +875,25 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     }
 
     @Override protected void onStart() { super.onStart(); started = true; if (mapView != null) mapView.onStart(); }
-    @Override protected void onResume() { super.onResume(); resumed = true; if (radiusSlider != null) radiusSlider.setEnabled(!state.busy() && state.stage != Stage.UNAUTHORIZED); if (cardDeck != null) cardDeck.setEnabled(true); if (mapView != null) mapView.onResume(); updateMap(); synchronizeMapVisibility(); }
-    @Override protected void onPause() { resumed = false; if (radiusSlider != null) radiusSlider.setEnabled(false); pauseMapTimeout(); if (mapView != null) mapView.onPause(); super.onPause(); }
+    @Override protected void onResume() {
+        super.onResume(); resumed = true;
+        if (radiusSlider != null) radiusSlider.setEnabled(!state.busy() && state.stage != Stage.UNAUTHORIZED);
+        if (refreshRestaurants != null) refreshRestaurants.setEnabled(state.consented && !state.busy() && state.stage != Stage.UNAUTHORIZED);
+        if (cardDeck != null) cardDeck.setEnabled(true); if (mapView != null) mapView.onResume();
+        updateMap(); synchronizeMapVisibility();
+        screen.root.post(() -> {
+            if (!started || !resumed || isFinishing() || isDestroyed()) return;
+            startPendingSearch();
+            loadVisiblePhotos();
+        });
+    }
+    private void startPendingSearch() {
+        if (!started || !resumed || isFinishing() || isDestroyed()) return;
+        if (state.initialSearchPending && state.consented && state.stage == Stage.READY) {
+            state.initialSearchPending = false; requestLocation();
+        }
+    }
+    @Override protected void onPause() { resumed = false; if (radiusSlider != null) radiusSlider.setEnabled(false); if (refreshRestaurants != null) refreshRestaurants.setEnabled(false); clearPhotos(); pauseMapTimeout(); if (mapView != null) mapView.onPause(); super.onPause(); }
     @Override protected void onStop() {
         started = false;
         if (radiusSlider != null) radiusSlider.setEnabled(false);
@@ -857,13 +915,14 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         mapView = null; map = null; mapDisplay.reset(); mapPositionFailed = false;
     }
 
-    enum Stage { CONSENT, PERMISSION, LOCATING, SEARCHING, DENIED, LOCATION_OFF, TIMEOUT, STOPPED, RESULTS, ERROR, UNAUTHORIZED }
+    enum Stage { CONSENT, READY, PERMISSION, LOCATING, SEARCHING, DENIED, LOCATION_OFF, TIMEOUT, STOPPED, RESULTS, ERROR, UNAUTHORIZED }
 
     public static final class NearbyState extends ViewModel {
         final MutableLiveData<Integer> changed = new MutableLiveData<>(0);
         Stage stage = Stage.CONSENT;
         boolean consented, approximate, cleared, legacyFallback;
-        int revision;
+        boolean consentInitialized, initialSearchPending;
+        int revision, searchGeneration;
         int radiusMeters = NearbySearchRadius.DEFAULT_METERS;
         int requestRadiusMeters = NearbySearchRadius.DEFAULT_METERS;
         double latitude = Double.NaN, longitude = Double.NaN;
@@ -891,22 +950,30 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             this.latitude = latitude; this.longitude = longitude;
             final int searchRadius = radiusMeters;
             requestRadiusMeters = searchRadius;
+            final int generation = ++searchGeneration;
             stage = Stage.SEARCHING; result = PlacesResult.empty(); selected = null; legacyFallback = false; emit();
             request = api.nearbyRestaurantRecommendations(latitude, longitude, searchRadius, 8, new HealthGateway.Callback<JsonObject>() {
                 @Override public void onSuccess(JsonObject response) {
-                    received(response);
+                    if (currentSearch(generation)) received(response);
                 }
                 @Override public void onError(ApiError failure) {
-                    if (cleared) return;
+                    if (!currentSearch(generation)) return;
                     if (failure.status == 404) {
                         legacyFallback = true;
                         request = api.nearbyRestaurants(latitude, longitude, searchRadius, 8, new HealthGateway.Callback<JsonObject>() {
-                            @Override public void onSuccess(JsonObject response) { received(response); }
-                            @Override public void onError(ApiError error) { searchFailed(error); }
+                            @Override public void onSuccess(JsonObject response) { if (currentSearch(generation)) received(response); }
+                            @Override public void onError(ApiError error) { if (currentSearch(generation)) searchFailed(error); }
                         });
                     } else searchFailed(failure);
                 }
             });
+        }
+        private boolean currentSearch(int generation) {
+            return !cleared && consented && searchGeneration == generation && stage == Stage.SEARCHING;
+        }
+        void cancelSearch() {
+            searchGeneration++;
+            if (request != null) request.cancel(); request = null;
         }
         private void received(JsonObject response) {
             if (cleared) return;
@@ -924,7 +991,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             emit();
         }
         @Override protected void onCleared() {
-            cleared = true; if (request != null) request.cancel(); request = null;
+            cleared = true; cancelSearch();
             latitude = longitude = Double.NaN; result = PlacesResult.empty(); selected = null;
         }
     }

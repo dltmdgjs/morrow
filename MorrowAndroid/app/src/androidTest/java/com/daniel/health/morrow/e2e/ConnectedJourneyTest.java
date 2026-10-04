@@ -26,6 +26,7 @@ import com.daniel.health.morrow.LiveActivity;
 import com.daniel.health.morrow.LiveState;
 import com.daniel.health.morrow.ProfileActivity;
 import com.daniel.health.morrow.RecordActivity;
+import com.daniel.health.morrow.data.NearbyLocationConsent;
 import com.daniel.health.morrow.remote.ApiError;
 import com.daniel.health.morrow.remote.HealthGateway;
 import com.google.gson.JsonArray;
@@ -70,6 +71,7 @@ public final class ConnectedJourneyTest {
     private ActivityScenario<AuthActivity> launcher;
     private Context targetContext;
     private boolean captureEnabled;
+    private boolean consentIsolated;
     private LiveState liveState;
     private int calorieGoal;
     private final LocalDate today = LocalDate.now();
@@ -79,8 +81,13 @@ public final class ConnectedJourneyTest {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         targetContext = context;
         captureEnabled = "true".equalsIgnoreCase(InstrumentationRegistry.getArguments().getString("capture", "false"));
-        assertTrue("Only the disposable e2e package may run this journey", context.getPackageName().startsWith("com.daniel.health.morrow.e2e"));
+        assertEquals("Only the disposable e2e package may run this journey", "com.daniel.health.morrow.e2e", context.getPackageName());
         assertEquals("Only the isolated local test server may be used", "http://10.0.2.2:18090/", BuildConfig.API_BASE_URL);
+        assertFalse(BuildConfig.MAPS_CONFIGURED);
+        assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION));
+        assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION));
+        consentIsolated = true;
+        clearNearbyConsent();
         api = HealthGateway.get(context);
         assertEquals(BuildConfig.API_BASE_URL, api.getBaseUrl());
         if (api.hasSession()) ConnectedJourneyTest.<Void>request(callback -> api.logout(callback));
@@ -90,13 +97,22 @@ public final class ConnectedJourneyTest {
     }
 
     @After public void closeDisposableSession() throws Exception {
-        if (api != null && api.getBaseUrl().equals("http://10.0.2.2:18090/") && api.hasSession()) {
-            ConnectedJourneyTest.<Void>request(callback -> api.logout(callback));
+        try {
+            if (api != null && api.getBaseUrl().equals("http://10.0.2.2:18090/") && api.hasSession()) {
+                ConnectedJourneyTest.<Void>request(callback -> api.logout(callback));
+            }
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                for (Activity activity : new ArrayList<>(ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED))) activity.finish();
+            });
+            if (launcher != null) launcher.close();
+        } finally {
+            clearNearbyConsent();
         }
-        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-            for (Activity activity : new ArrayList<>(ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED))) activity.finish();
-        });
-        if (launcher != null) launcher.close();
+    }
+
+    private void clearNearbyConsent() {
+        if (consentIsolated) assertTrue("Disposable nearby consent must be cleared",
+                targetContext.getSharedPreferences(NearbyLocationConsent.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit());
     }
 
     @Test public void realAccountProfileRecordsAndSessionSurviveTheCompleteJourney() throws Exception {

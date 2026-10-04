@@ -23,6 +23,7 @@ import androidx.test.espresso.action.Swipe;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.daniel.health.morrow.ui.DesignUi;
+import com.daniel.health.morrow.data.NearbyLocationConsent;
 import com.google.android.gms.maps.MapView;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
@@ -33,6 +34,7 @@ import java.time.LocalDate;
 import java.util.ArrayDeque;
 import org.hamcrest.Matcher;
 import org.junit.Before;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import static androidx.test.espresso.Espresso.onView;
@@ -56,14 +58,25 @@ public final class PersonalDiningLayoutTest {
     private static final String PARTIAL_MENU = "검증용 메뉴 B · 일부 영양 정보만 있는 예시";
     private static final String UNKNOWN_MENU = "검증용 메뉴 C · 영양 정보 없음";
     private final LocalDate today = LocalDate.now();
+    private Context consentContext;
 
     @Before public void requireIsolatedPackageAndNoLocationPermission() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
-        assertTrue("Rendering fixtures may only use the disposable e2e application",
-                context.getPackageName().startsWith("com.daniel.health.morrow.e2e"));
+        assertEquals("Rendering fixtures may only use the disposable e2e application",
+                "com.daniel.health.morrow.e2e", context.getPackageName());
         assertEquals("http://10.0.2.2:18090/", BuildConfig.API_BASE_URL);
+        assertFalse(BuildConfig.MAPS_CONFIGURED);
         assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION));
         assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION));
+        consentContext = context;
+        clearNearbyConsent();
+    }
+
+    @After public void clearTestOwnedConsent() { clearNearbyConsent(); }
+
+    private void clearNearbyConsent() {
+        if (consentContext != null) assertTrue("Disposable nearby consent must be cleared",
+                consentContext.getSharedPreferences(NearbyLocationConsent.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit());
     }
 
     @Test public void missingFoodAndMenusAreNotPresentedAsZeroIntakeOrInventedNutrition() throws Exception {

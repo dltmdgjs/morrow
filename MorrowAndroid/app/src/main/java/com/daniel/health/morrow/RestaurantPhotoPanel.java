@@ -3,6 +3,7 @@ package com.daniel.health.morrow;
 import android.annotation.SuppressLint;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Paint;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -16,7 +17,6 @@ import com.daniel.health.morrow.remote.HealthGateway;
 import com.daniel.health.morrow.ui.ChoiceSheet;
 import com.daniel.health.morrow.ui.DesignUi;
 import java.util.List;
-import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.function.BooleanSupplier;
@@ -24,7 +24,7 @@ import java.util.function.BiConsumer;
 import retrofit2.Call;
 import static com.daniel.health.morrow.ui.DesignUi.*;
 
-/** Explicitly requested, bounded, memory-only photo surface. No prefetch or saved state. */
+/** Visible-card-only, bounded, memory-only photo surface. No preview prefetch or saved state. */
 @SuppressLint("ViewConstructor") // Programmatic-only: requires an authenticated source and lifecycle owner, never XML-inflated.
 final class RestaurantPhotoPanel extends LinearLayout {
     private static final int MAX_BYTES = 1_048_576;
@@ -41,19 +41,20 @@ final class RestaurantPhotoPanel extends LinearLayout {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ImageView image;
     private final LinearLayout placeholder, credits;
-    private final TextView status;
-    private final DesignUi.ActionButton fetch, choose;
+    private final TextView status, retry;
+    private final DesignUi.ActionButton choose;
     private final String restaurant;
     private Call<?> request;
     private Future<?> decodeTask;
     private Bitmap bitmap;
     private BooleanSupplier sessionValid;
     private int selected, generation;
-    private boolean disposed, loading;
+    private boolean disposed, loading, automaticAttempted;
     private final Runnable verifySession = new Runnable() {
         @Override public void run() {
             if (disposed || bitmap == null) return;
-            if (!ownerActive.getAsBoolean() || sessionValid == null || !sessionValid.getAsBoolean()) clear();
+            if (!visibleOwner()) clear();
+            else if (sessionValid == null || !sessionValid.getAsBoolean()) abandon(generation);
             else main.postDelayed(this, 750);
         }
     };
@@ -82,10 +83,14 @@ final class RestaurantPhotoPanel extends LinearLayout {
         placeholder = column(activity); placeholder.setGravity(Gravity.CENTER);
         placeholder.setPadding(dp(activity, 20), dp(activity, 16), dp(activity, 20), dp(activity, 16));
         placeholder.addView(text(activity, "식당 사진", 18, INK, true));
-        add(placeholder, text(activity, "사진을 보고 분위기를 확인해 보세요.", 12, MUTED, false), 7);
-        fetch = button(activity, "사진 보기", false, this::loadSelected);
-        fetch.setContentDescription(restaurant + " 사진 보기");
-        add(placeholder, fetch, 12); frame.addView(placeholder, new FrameLayout.LayoutParams(-1, -1));
+        add(placeholder, text(activity, "카드가 보이면 사진을 불러와요.", 12, MUTED, false), 7);
+        retry = text(activity, "사진 다시 보기", 12, BLUE, true);
+        retry.setGravity(Gravity.CENTER); retry.setMinHeight(dp(activity, 48));
+        retry.setPadding(dp(activity, 12), 0, dp(activity, 12), 0);
+        retry.setPaintFlags(retry.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
+        retry.setContentDescription(restaurant + " 사진 다시 불러오기");
+        retry.setFocusable(true); retry.setOnClickListener(unused -> loadSelected()); retry.setVisibility(GONE);
+        add(placeholder, retry, 6); frame.addView(placeholder, new FrameLayout.LayoutParams(-1, -1));
         addView(frame, new LinearLayout.LayoutParams(-1, dp(activity, 160)));
         status = text(activity, "", 12, MUTED, false); status.setVisibility(GONE);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); add(this, status, 6);
@@ -94,7 +99,7 @@ final class RestaurantPhotoPanel extends LinearLayout {
             String[] labels = new String[photos.size()];
             for (int i = 0; i < labels.length; i++) labels[i] = "사진 " + (i + 1) + " · " + photos.get(i).authorLabel();
             ChoiceSheet.show(activity, "식당 사진", "보고 싶은 사진을 선택하세요.", labels, selected, index -> {
-                if (disposed || !ownerActive.getAsBoolean()) return;
+                if (disposed || !visibleOwner()) return;
                 clear(); selected = index; renderCredits(); loadSelected();
             });
         });
@@ -105,36 +110,49 @@ final class RestaurantPhotoPanel extends LinearLayout {
     private void renderCredits() {
         credits.removeAllViews();
         NearbyRestaurantsActivity.Photo photo = photos.get(selected);
-        credits.addView(text(getContext(), "사진 제공 · " + photo.authorLabel(), 11, MUTED, false));
-        LinearLayout links = row(getContext());
-        List<NearbyRestaurantsActivity.PhotoAuthor> linked = new ArrayList<>();
-        for (NearbyRestaurantsActivity.PhotoAuthor author : photo.authors) if (!author.uri.isEmpty()) linked.add(author);
-        if (!linked.isEmpty()) {
-            DesignUi.ActionButton authorLink = button(getContext(), "제공자 정보", false, () -> {
-                if (linked.size() == 1) openExternal.accept("사진 제공자 정보", linked.get(0).uri);
-                else {
-                    String[] labels = new String[linked.size()]; for (int i = 0; i < linked.size(); i++) labels[i] = linked.get(i).displayName;
-                    ChoiceSheet.show(getContext(), "사진 제공자", "정보를 확인할 제공자를 선택하세요.", labels, -1,
-                            index -> openExternal.accept("사진 제공자 정보", linked.get(index).uri));
-                }
-            });
-            authorLink.setTextSize(11); links.addView(authorLink, new LinearLayout.LayoutParams(0, -2, 1));
+        if (photo.authors.isEmpty()) credits.addView(text(getContext(), "사진 제공 · Google Maps", 12, MUTED, false));
+        for (NearbyRestaurantsActivity.PhotoAuthor author : photo.authors) {
+            TextView credit = text(getContext(), "사진 제공 · " + author.displayName, 12,
+                    author.uri.isEmpty() ? MUTED : BLUE, false);
+            if (!author.uri.isEmpty()) {
+                // Small typography keeps attribution unobtrusive; the whole 48dp row remains tappable.
+                credit.setMinHeight(dp(getContext(), 48)); credit.setGravity(Gravity.CENTER_VERTICAL);
+                credit.setPaintFlags(credit.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
+                credit.setFocusable(true);
+                credit.setContentDescription(restaurant + " 사진 제공자 " + author.displayName + "의 프로필 열기");
+                credit.setOnClickListener(unused -> {
+                    if (!disposed && visibleOwner()) openExternal.accept("사진 제공자 정보", author.uri);
+                });
+            }
+            credits.addView(credit, new LinearLayout.LayoutParams(-1, -2));
         }
-        if (!photo.googleMapsUri.isEmpty()) {
-            DesignUi.ActionButton link = button(getContext(), "사진 원본 보기", false,
-                    () -> openExternal.accept("Google Maps 사진 열기", photo.googleMapsUri));
-            link.setTextSize(11); links.addView(link, new LinearLayout.LayoutParams(0, -2, 1));
-        }
-        add(credits, links, 2);
+        boolean hasSource = !photo.googleMapsUri.isEmpty();
+        image.setClickable(hasSource); image.setFocusable(hasSource);
+        image.setContentDescription(restaurant + " · Google Maps 식당 사진"
+                + (hasSource ? " · Google Maps에서 이 사진 열기" : ""));
+        image.setOnClickListener(hasSource ? unused -> {
+            if (!disposed && visibleOwner()) openExternal.accept("Google Maps 사진 열기", photo.googleMapsUri);
+        } : null);
+    }
+
+    /** Idempotent until the owner clears this display; previews and unattached cards never load. */
+    public void ensureLoaded() {
+        if (disposed || loading || bitmap != null || automaticAttempted || !visibleOwner()) return;
+        loadSelected();
+    }
+
+    private boolean visibleOwner() {
+        return isAttachedToWindow() && isShown() && ownerActive.getAsBoolean();
     }
 
     private void loadSelected() {
-        if (disposed || loading || !ownerActive.getAsBoolean()) return;
-        clear(); loading = true;
+        if (disposed || loading || !visibleOwner()) return;
+        clearState(false); automaticAttempted = true; loading = true;
         final int epoch = generation;
         sessionValid = source.sessionValidity();
-        fetch.setEnabled(false); choose.setEnabled(false);
+        retry.setVisibility(GONE); choose.setEnabled(false);
         status.setText("사진을 불러오고 있어요…"); status.setVisibility(VISIBLE);
+        if (sessionValid == null || !sessionValid.getAsBoolean()) { abandon(epoch); return; }
         request = source.request(photos.get(selected).photoName, new HealthGateway.Callback<byte[]>() {
             @Override public void onSuccess(byte[] data) {
                 if (generation == epoch) request = null;
@@ -143,7 +161,7 @@ final class RestaurantPhotoPanel extends LinearLayout {
                     Bitmap decoded = decode(data);
                     main.post(() -> {
                         if (!current(epoch)) { if (decoded != null) decoded.recycle(); abandon(epoch); return; }
-                        decodeTask = null; loading = false; choose.setEnabled(true); fetch.setEnabled(true);
+                        decodeTask = null; loading = false; choose.setEnabled(true);
                         if (decoded == null) { failed(epoch); return; }
                         bitmap = decoded; image.setImageBitmap(decoded); image.setVisibility(VISIBLE);
                         placeholder.setVisibility(GONE); status.setVisibility(GONE);
@@ -160,34 +178,48 @@ final class RestaurantPhotoPanel extends LinearLayout {
 
     private void abandon(int epoch) {
         if (generation != epoch || disposed) return;
-        clear();
-        if (ownerActive.getAsBoolean()) {
+        boolean ownerVisible = visibleOwner();
+        // Leaving the display permits a fresh attempt on return; an invalid session while
+        // still visible requires manual retry and must not create a request loop.
+        clearState(!ownerVisible);
+        if (ownerVisible) {
             status.setText("로그인 후 사진을 다시 확인해 주세요."); status.setVisibility(VISIBLE);
+            retry.setVisibility(VISIBLE);
         }
     }
 
     private boolean current(int epoch) {
-        return !disposed && generation == epoch && ownerActive.getAsBoolean()
+        return !disposed && generation == epoch && visibleOwner()
                 && sessionValid != null && sessionValid.getAsBoolean();
     }
 
     private void failed(int epoch) {
         if (generation != epoch || disposed) return;
-        loading = false; fetch.setEnabled(true); choose.setEnabled(true); fetch.setText("사진 다시 보기");
+        loading = false; retry.setVisibility(VISIBLE); choose.setEnabled(true);
         status.setText("사진을 불러오지 못했어요. 다시 확인해 주세요."); status.setVisibility(VISIBLE);
     }
 
     void clear() {
+        clearState(true);
+    }
+
+    private void clearState(boolean resetAutomaticAttempt) {
         generation++;
         if (request != null) request.cancel(); request = null;
         if (decodeTask != null) decodeTask.cancel(true); decodeTask = null;
         main.removeCallbacks(verifySession); sessionValid = null; loading = false;
         image.setImageDrawable(null); image.setVisibility(GONE); placeholder.setVisibility(VISIBLE);
         if (bitmap != null) bitmap.recycle(); bitmap = null;
-        status.setText(""); status.setVisibility(GONE); fetch.setEnabled(true); fetch.setText("사진 보기"); choose.setEnabled(true);
+        status.setText(""); status.setVisibility(GONE); retry.setVisibility(GONE); choose.setEnabled(true);
+        if (resetAutomaticAttempt) automaticAttempted = false;
     }
 
     void dispose() { clear(); disposed = true; }
+
+    @Override protected void onDetachedFromWindow() {
+        clear();
+        super.onDetachedFromWindow();
+    }
 
     /** Must run on decoder workers. Both encoded input and decoded allocation are bounded. */
     static Bitmap decode(byte[] data) {

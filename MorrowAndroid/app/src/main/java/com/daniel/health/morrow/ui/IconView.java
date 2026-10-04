@@ -118,6 +118,17 @@ public final class IconView extends View {
                 path.lineTo(15, 19);
                 canvas.drawPath(path, paint);
                 break;
+            case "arrow-left":
+                line(canvas, 20, 12, 4, 12);
+                path.moveTo(10, 6); path.lineTo(4, 12); path.lineTo(10, 18);
+                canvas.drawPath(path, paint);
+                break;
+            case "refresh":
+                bounds.set(4, 4, 20, 20);
+                canvas.drawArc(bounds, 35, 290, false, paint);
+                path.moveTo(20, 4); path.lineTo(20, 10); path.lineTo(14, 10);
+                canvas.drawPath(path, paint);
+                break;
             case "user":
                 canvas.drawCircle(12, 7, 3.5f, paint);
                 path.moveTo(4.5f, 21);
