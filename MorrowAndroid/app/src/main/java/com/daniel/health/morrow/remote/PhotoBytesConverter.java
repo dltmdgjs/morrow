@@ -14,7 +14,9 @@ final class PhotoBytesConverter extends Converter.Factory {
     static final int MAX_BYTES = 1_048_576;
 
     @Override public Converter<ResponseBody, ?> responseBodyConverter(Type type, Annotation[] annotations, Retrofit retrofit) {
-        return type == byte[].class ? PhotoBytesConverter::read : null;
+        // ART can expose Call<byte[]> as GenericArrayType, while the desktop JVM returns Class.
+        // Resolve the raw array class so a valid image never falls through to Gson's JSON parser.
+        return getRawType(type) == byte[].class ? PhotoBytesConverter::read : null;
     }
 
     static byte[] read(ResponseBody body) throws IOException {
