@@ -1,7 +1,9 @@
 package com.daniel.health.morrow;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonNull;
 import java.time.LocalDate;
 import org.junit.Test;
 import static org.junit.Assert.*;
@@ -62,10 +64,104 @@ public final class PersonalDiningDataTest {
         assertEquals(25, partial.protein, 0);
     }
 
+    @Test public void officialDecimalCaloriesArePreservedWithoutRoundingTheContract() {
+        JsonObject data = menu(); data.addProperty("calories", 322.9);
+        NearbyRestaurantsActivity.Menu parsed = NearbyRestaurantsActivity.Menu.parse(data);
+        assertNotNull(parsed); assertEquals(322.9, parsed.calories, 0);
+        assertTrue(parsed.completeNutrition());
+    }
+
+    @Test public void aClaimedMenuMatchRequiresKnownPortionEvenWhenOfficialCaloriesArePresent() {
+        JsonObject place = json("{\"name\":\"검증용 식당\",\"menuAvailability\":\"AVAILABLE\",\"recommendationTier\":\"VERIFIED_MENU_MATCH\"}");
+        JsonArray menus = new JsonArray();
+        JsonObject unknownPortion = menu();
+        unknownPortion.addProperty("portionStatus", "UNKNOWN");
+        unknownPortion.remove("portion");
+        menus.add(unknownPortion);
+        place.add("recommendedMenus", menus);
+        NearbyRestaurantsActivity.Place parsed = NearbyRestaurantsActivity.Place.parse(place);
+        assertEquals("VERIFIED_MENU_AVAILABLE", parsed.recommendationTier);
+        assertEquals(1, parsed.menus.size());
+        assertEquals(400, parsed.menus.get(0).calories, 0);
+        assertEquals("UNKNOWN", parsed.menus.get(0).portionStatus);
+        JsonObject knownPortion = menu(); knownPortion.addProperty("portionStatus", "KNOWN");
+        menus.add(knownPortion);
+        assertEquals("VERIFIED_MENU_MATCH", NearbyRestaurantsActivity.Place.parse(place).recommendationTier);
+        knownPortion.remove("portionStatus");
+        assertEquals("VERIFIED_MENU_MATCH", NearbyRestaurantsActivity.Place.parse(place).recommendationTier);
+    }
+
     @Test public void unknownNutritionDoesNotExposeAccidentalNumericValues() {
         JsonObject data = menu(); data.addProperty("nutritionStatus", "UNAVAILABLE");
         NearbyRestaurantsActivity.Menu parsed = NearbyRestaurantsActivity.Menu.parse(data);
         assertNotNull(parsed); assertTrue(Double.isNaN(parsed.calories)); assertTrue(Double.isNaN(parsed.protein));
+    }
+
+    @Test public void explicitUnknownPortionPreservesVerifiedProteinWithoutInventingCalories() {
+        JsonObject data = menu();
+        data.addProperty("portionStatus", "UNKNOWN");
+        data.remove("portion");
+        data.addProperty("nutritionStatus", "PARTIAL");
+        data.add("calories", JsonNull.INSTANCE);
+        data.add("carbohydrate", JsonNull.INSTANCE);
+        data.add("fat", JsonNull.INSTANCE);
+        data.addProperty("protein", 35);
+        data.addProperty("nutritionSourceUrl", "https://nutrition.example/official-menu");
+        NearbyRestaurantsActivity.Menu parsed = NearbyRestaurantsActivity.Menu.parse(data);
+        assertNotNull(parsed);
+        assertEquals("UNKNOWN", parsed.portionStatus);
+        assertEquals("", parsed.portion);
+        assertFalse(parsed.completeNutrition());
+        assertEquals(35, parsed.protein, 0);
+        assertTrue(Double.isNaN(parsed.calories));
+        assertTrue(Double.isNaN(parsed.carbohydrate));
+        assertTrue(Double.isNaN(parsed.fat));
+        assertEquals("https://nutrition.example/official-menu", parsed.nutritionSourceUrl);
+        data.add("portion", JsonNull.INSTANCE);
+        assertNotNull(NearbyRestaurantsActivity.Menu.parse(data));
+        data.addProperty("portion", "  ");
+        assertNotNull(NearbyRestaurantsActivity.Menu.parse(data));
+    }
+
+    @Test public void portionStatesCannotTurnMissingOrMalformedPortionsIntoVerifiedFacts() {
+        JsonObject legacy = menu();
+        assertEquals("KNOWN", NearbyRestaurantsActivity.Menu.parse(legacy).portionStatus);
+        for (String state : new String[]{"ESTIMATED", "unknown", ""}) {
+            JsonObject data = menu(); data.addProperty("portionStatus", state);
+            assertNull(NearbyRestaurantsActivity.Menu.parse(data));
+        }
+        for (String malformed : new String[]{"null", "123", "true", "[]", "{}"}) {
+            JsonObject data = menu(); data.add("portionStatus", JsonParser.parseString(malformed));
+            assertNull(NearbyRestaurantsActivity.Menu.parse(data));
+        }
+        JsonObject unknownButNamed = menu(); unknownButNamed.addProperty("portionStatus", "UNKNOWN");
+        assertNull(NearbyRestaurantsActivity.Menu.parse(unknownButNamed));
+        for (String malformed : new String[]{"123", "true", "[]", "{}"}) {
+            JsonObject data = menu(); data.add("portion", JsonParser.parseString(malformed));
+            assertNull(NearbyRestaurantsActivity.Menu.parse(data));
+            data.addProperty("portionStatus", "UNKNOWN");
+            assertNull(NearbyRestaurantsActivity.Menu.parse(data));
+        }
+        JsonObject knownMissing = menu(); knownMissing.addProperty("portionStatus", "KNOWN"); knownMissing.remove("portion");
+        assertNull(NearbyRestaurantsActivity.Menu.parse(knownMissing));
+        JsonObject knownBlank = menu(); knownBlank.addProperty("portionStatus", "KNOWN"); knownBlank.addProperty("portion", " ");
+        assertNull(NearbyRestaurantsActivity.Menu.parse(knownBlank));
+    }
+
+    @Test public void absentNutritionSourceUsesLegacySourceButExplicitUnsafeSourcesAreRejected() {
+        NearbyRestaurantsActivity.Menu legacy = NearbyRestaurantsActivity.Menu.parse(menu());
+        assertNotNull(legacy); assertEquals(legacy.sourceUrl, legacy.nutritionSourceUrl);
+        for (String unsafe : new String[]{"javascript:alert(1)", "intent://menu#Intent;end", "http://nutrition.example/menu",
+                "https://user:secret@nutrition.example/menu", "https://nutrition.example:22/menu", ""}) {
+            JsonObject data = menu(); data.addProperty("nutritionSourceUrl", unsafe);
+            assertNull(NearbyRestaurantsActivity.Menu.parse(data));
+        }
+        for (String malformed : new String[]{"null", "123", "true", "[]", "{}"}) {
+            JsonObject data = menu(); data.add("nutritionSourceUrl", JsonParser.parseString(malformed));
+            assertNull(NearbyRestaurantsActivity.Menu.parse(data));
+        }
+        JsonObject same = menu(); same.addProperty("nutritionSourceUrl", same.get("sourceUrl").getAsString());
+        assertEquals(legacy.sourceUrl, NearbyRestaurantsActivity.Menu.parse(same).nutritionSourceUrl);
     }
 
     @Test public void expiredFutureUncheckedOrUnsafeMenusAreNotShownAsVerified() {

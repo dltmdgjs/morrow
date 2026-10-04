@@ -48,3 +48,9 @@
 # User-supplied datasets: redistribution terms have not been established.
 /myserver/src/main/resources/data/food-master-v1.csv
 /myserver/src/main/resources/data/exercise-master-v1.csv
+
+# Reviewed-menu working material: public access does not establish reuse rights.
+# Keep official facts/evidence and unapproved sources local; commit synthetic examples only.
+/myserver/dining/local/
+/myserver/dining/cache/
+/myserver/dining/reports/

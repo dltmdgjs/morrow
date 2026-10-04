@@ -3,6 +3,7 @@ package com.example.myserver.dto.places;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 /** Source-reported menu facts and local planning comparisons, never a health score. */
 public record NearbyRecommendationsResponse(
@@ -44,8 +45,16 @@ public record NearbyRecommendationsResponse(
         }
     }
     public record MenuRecommendation(
-            String menuId, String name, String portion, Integer calories,
+            String menuId, String name, String portion, BigDecimal calories,
             BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat,
             String nutritionStatus, String sourceUrl, LocalDate checkedAt, LocalDate expiresAt,
-            List<String> reasons) {}
+            List<String> reasons, String portionStatus, @JsonInclude(JsonInclude.Include.NON_NULL) String nutritionSourceUrl) {
+        public MenuRecommendation(String menuId, String name, String portion, Integer calories,
+                BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat, String nutritionStatus,
+                String sourceUrl, LocalDate checkedAt, LocalDate expiresAt, List<String> reasons) {
+            this(menuId, name, portion, calories == null ? null : BigDecimal.valueOf(calories), carbohydrate, protein, fat, nutritionStatus, sourceUrl,
+                    checkedAt, expiresAt, reasons, "KNOWN",
+                    calories != null || carbohydrate != null || protein != null || fat != null ? sourceUrl : null);
+        }
+    }
 }

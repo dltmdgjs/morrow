@@ -88,13 +88,15 @@ public class DiningRecommendationRanker {
 
     private static RankedMenu compare(Entry menu, Personalization context) {
         List<String> reasons = new ArrayList<>();
-        reasons.add("공식 출처의 '" + menu.portion() + "' 기준 정보예요. 미공개 영양값은 추정하지 않아요.");
+        boolean knownPortion = "KNOWN".equals(menu.portionStatus());
+        reasons.add(knownPortion ? "공식 출처의 '" + menu.portion() + "' 기준 정보예요. 미공개 영양값은 추정하지 않아요."
+                : "공식 메뉴는 확인됐지만 제공량은 공개되지 않았어요. 영양값을 실제 한 끼의 제공량 기준으로 비교하지 않아요.");
         boolean complete = menu.calories() != null && menu.carbohydrate() != null && menu.protein() != null && menu.fat() != null;
         boolean anyNutrition = menu.calories() != null || menu.carbohydrate() != null || menu.protein() != null || menu.fat() != null;
         Double score = null;
-        if (usableGoal(context) && menu.calories() != null) {
+        if (usableGoal(context) && menu.calories() != null && knownPortion) {
             double reference = context.dailyCalorieGoal() / 3.0;
-            score = Math.abs(menu.calories() - reference) / reference;
+            score = Math.abs(menu.calories().doubleValue() - reference) / reference;
             reasons.add("저장된 일일 목표 " + context.dailyCalorieGoal() + " kcal의 1/3과 메뉴 열량의 차이를 비교했어요. 한 끼 권장량이나 섭취 제한이 아니에요.");
             double[] observed = observedMacros(context);
             if (observed != null && complete && PersonalDiningContextService.positiveMacroEnergy(menu.carbohydrate(), menu.protein(), menu.fat())) {
@@ -111,10 +113,10 @@ public class DiningRecommendationRanker {
                 score += 1;
                 reasons.add("영양 정보가 일부 없거나 비교 가능한 영양 에너지가 없어 기록과의 탄단지 구성 비교는 하지 않았어요.");
             }
-        } else reasons.add("저장 목표 또는 공식 열량 정보가 없어 개인화 순위 비교 없이 공식 메뉴 정보만 보여드려요.");
+        } else reasons.add("저장 목표, 공식 열량 또는 제공량 기준이 확인되지 않아 개인화 순위 비교 없이 공식 메뉴 정보만 보여드려요.");
         return new RankedMenu(new MenuRecommendation(menu.menuId(), menu.name(), menu.portion(), menu.calories(),
                 menu.carbohydrate(), menu.protein(), menu.fat(), complete ? "SOURCE_REPORTED" : anyNutrition ? "PARTIAL" : "UNAVAILABLE",
-                menu.sourceUrl(), menu.checkedAt(), menu.expiresAt(), List.copyOf(reasons)), score);
+                menu.sourceUrl(), menu.checkedAt(), menu.expiresAt(), List.copyOf(reasons), menu.portionStatus(), menu.nutritionSourceUrl()), score);
     }
 
     private static double[] observedMacros(Personalization context) {
@@ -140,7 +142,7 @@ public class DiningRecommendationRanker {
         if ("VERIFIED_MENU_MATCH".equals(tier)) {
             reasons.add("공식 열량이 확인된 '" + menus.get(0).response().name() + "'를 하루 목표 " + context.dailyCalorieGoal() + " kcal 기준으로 비교했어요.");
         } else if ("VERIFIED_MENU_AVAILABLE".equals(tier)) {
-            reasons.add(usableGoal(context) ? "공식 메뉴는 확인됐지만 열량 정보가 없어 메뉴명과 제공량만 참고해 주세요."
+            reasons.add(usableGoal(context) ? "공식 메뉴는 확인됐지만 열량 또는 제공량 기준이 없어 공개된 메뉴 정보만 참고해 주세요."
                     : "공식 메뉴는 확인됐어요. 저장 목표 확인이 필요해 개인화 순위 대신 메뉴명과 제공량을 보여드려요.");
         }
         if (context.today().foodRecorded()) {

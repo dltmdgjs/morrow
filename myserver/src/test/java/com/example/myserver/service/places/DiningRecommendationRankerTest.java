@@ -105,7 +105,7 @@ class DiningRecommendationRankerTest {
         var result = ranker.rank(places(), context(1800, "NONE", false));
         assertThat(result.restaurants()).extracting(RestaurantRecommendation::placeId).containsExactly("near", "far");
         assertThat(result.restaurants().get(1).recommendationTier()).isEqualTo("VERIFIED_MENU_AVAILABLE");
-        assertThat(result.restaurants().get(1).recommendationReasons()).anyMatch(reason -> reason.contains("열량 정보가 없어"));
+        assertThat(result.restaurants().get(1).recommendationReasons()).anyMatch(reason -> reason.contains("열량 또는 제공량 기준이 없어"));
         assertThat(result.policy().comparedMenuRestaurantCount()).isZero();
     }
 
@@ -226,6 +226,24 @@ class DiningRecommendationRankerTest {
         assertThat(result.restaurants().get(0).photos()).containsExactly(photo);
         assertThat(result.restaurants().get(0).recommendedMenus()).isEmpty();
         assertThat(result.restaurants().get(0).recommendationTier()).isEqualTo("DISCOVERY_ONLY");
+    }
+
+    @Test void unknownPortionDoesNotBecomePersonalizedEvenWithOfficialCalorieAndProteinFacts() {
+        when(catalog.find("far")).thenReturn(List.of(new Entry("far", "unknown-portion", "Synthetic dish", null,
+                "https://menus.example.com/menu", TODAY, TODAY.plusDays(7), decimal("600.5"), null, decimal("35"), null,
+                "UNKNOWN", "https://menus.example.com/nutrition")));
+        var result = ranker.rank(places(), context(1800, "TODAY_RECORDS", false));
+        assertThat(result.ranking()).isEqualTo("DISTANCE");
+        assertThat(result.restaurants()).extracting(RestaurantRecommendation::placeId).containsExactly("near", "far");
+        assertThat(result.restaurants().get(1).recommendedMenus()).singleElement().satisfies(menu -> {
+            assertThat(menu.portion()).isNull(); assertThat(menu.portionStatus()).isEqualTo("UNKNOWN");
+            assertThat(menu.calories()).isEqualByComparingTo("600.5");
+            assertThat(menu.nutritionSourceUrl()).isEqualTo("https://menus.example.com/nutrition");
+            assertThat(menu.nutritionStatus()).isEqualTo("PARTIAL");
+            assertThat(menu.reasons()).anyMatch(reason -> reason.contains("제공량은 공개되지"));
+            assertThat(menu.reasons()).noneMatch(reason -> reason.contains("1/3과 메뉴 열량"));
+        });
+        assertThat(result.policy().comparedMenuRestaurantCount()).isZero();
     }
 
     private void twoCompositions() {

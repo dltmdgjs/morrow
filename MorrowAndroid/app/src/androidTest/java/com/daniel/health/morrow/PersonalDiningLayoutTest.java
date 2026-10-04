@@ -200,6 +200,52 @@ public final class PersonalDiningLayoutTest {
         }
     }
 
+    @Test public void undisclosedPortionAndProteinOnlyMenuHaveSeparateConfirmedNutritionSource() {
+        JsonObject data = fixture(false);
+        JsonObject restaurant = restaurant("fixture-undisclosed", "검증용 식당 · 분량 미공개", 100);
+        restaurant.addProperty("menuAvailability", "AVAILABLE");
+        JsonObject partial = menu("menu-undisclosed", "검증용 공식 메뉴 · 단백질만 공개", "PARTIAL", today);
+        partial.remove("portion");
+        partial.addProperty("portionStatus", "UNKNOWN");
+        partial.addProperty("protein", 35);
+        partial.addProperty("nutritionSourceUrl", "https://nutrition.example.invalid/official/fixture");
+        restaurant.getAsJsonArray("recommendedMenus").add(partial);
+        data.getAsJsonArray("restaurants").add(restaurant);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            assertReadable(withText("검증용 공식 메뉴 · 단백질만 공개"));
+            assertReadable(withText("분량 미공개"));
+            assertReadable(withText("일부 영양 정보만 확인"));
+            assertReadable(withText("열량 미확인"));
+            assertReadable(withText("탄수화물 미확인 · 단백질 35 g · 지방 미확인"));
+            assertReadable(withText("메뉴 출처 보기"));
+            assertReadable(withText("영양 정보 출처 보기"));
+            assertNoShownMatch(withText("열량 0 kcal"));
+            onView(withText("영양 정보 출처 보기")).perform(scrollTo(), click());
+            onView(withText("외부 메뉴 정보 열기")).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText(containsString("nutrition.example.invalid"))).inRoot(isDialog()).check(matches(isDisplayed()));
+            // Close the confirmation without any provider or external browser request.
+            onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click());
+            assertStillLocal(host);
+        }
+    }
+
+    @Test public void legacyOrIdenticalSourcesDoNotAddAnotherSourceButton() {
+        JsonObject data = fixture(false);
+        JsonObject restaurant = restaurant("fixture-same-source", "검증용 식당 · 동일 출처", 100);
+        restaurant.addProperty("menuAvailability", "AVAILABLE");
+        JsonObject partial = menu("menu-same-source", "검증용 메뉴 · 동일 출처", "PARTIAL", today);
+        partial.addProperty("nutritionSourceUrl", partial.get("sourceUrl").getAsString());
+        partial.addProperty("protein", 35);
+        restaurant.getAsJsonArray("recommendedMenus").add(partial);
+        data.getAsJsonArray("restaurants").add(restaurant);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            assertReadable(withText("검증용 메뉴 · 동일 출처"));
+            assertReadable(withText("메뉴 출처 보기"));
+            assertNoShownMatch(withText("영양 정보 출처 보기"));
+            assertStillLocal(host);
+        }
+    }
+
     private ActivityScenario<NearbyRestaurantsActivity> show(JsonObject data) {
         ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class);
         host.onActivity(activity -> {

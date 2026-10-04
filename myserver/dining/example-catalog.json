@@ -1,0 +1,100 @@
+{
+  "schemaVersion": 1,
+  "catalogVersion": "synthetic-example-2026-10-04.1",
+  "allowedSourceHosts": ["menus.example.com"],
+  "sources": [
+    {
+      "id": "fixture-menu-source",
+      "publisher": "Synthetic test fixture only",
+      "url": "https://menus.example.com/fixtures/menus",
+      "publicationVersion": "fixture-v1",
+      "publicAccessibility": "PUBLIC",
+      "useApproval": "APPROVED",
+      "checkedAt": "2026-10-04",
+      "expiresAt": "2026-11-03"
+    },
+    {
+      "id": "fixture-nutrition-source",
+      "publisher": "Synthetic test fixture only",
+      "url": "https://menus.example.com/fixtures/nutrition",
+      "publicationVersion": "fixture-v1",
+      "publicAccessibility": "PUBLIC",
+      "useApproval": "APPROVED",
+      "checkedAt": "2026-10-04",
+      "expiresAt": "2026-11-03"
+    }
+  ],
+  "brands": [{"id": "fixture-brand", "name": "Synthetic fixture brand only"}],
+  "menus": [
+    {
+      "id": "fixture-full",
+      "brandId": "fixture-brand",
+      "name": "Synthetic fixture meal A",
+      "portion": "1 synthetic fixture portion",
+      "portionStatus": "KNOWN",
+      "nutritionBasis": "PER_PORTION",
+      "calorieUnit": "kcal",
+      "macronutrientUnit": "g",
+      "calories": 600.5,
+      "carbohydrate": 70,
+      "protein": 30,
+      "fat": 20,
+      "sourceId": "fixture-menu-source",
+      "nutritionSourceId": "fixture-nutrition-source",
+      "verificationStatus": "VERIFIED",
+      "checkedAt": "2026-10-04",
+      "expiresAt": "2026-11-03"
+    },
+    {
+      "id": "fixture-partial",
+      "brandId": "fixture-brand",
+      "name": "Synthetic fixture meal B",
+      "portion": null,
+      "portionStatus": "UNKNOWN",
+      "nutritionBasis": "PER_MENU",
+      "calorieUnit": "kcal",
+      "macronutrientUnit": "g",
+      "calories": null,
+      "carbohydrate": null,
+      "protein": 35,
+      "fat": null,
+      "sourceId": "fixture-menu-source",
+      "nutritionSourceId": "fixture-nutrition-source",
+      "verificationStatus": "VERIFIED",
+      "checkedAt": "2026-10-04",
+      "expiresAt": "2026-11-03"
+    },
+    {
+      "id": "fixture-unknown",
+      "brandId": "fixture-brand",
+      "name": "Synthetic fixture meal C",
+      "portion": null,
+      "portionStatus": "UNKNOWN",
+      "nutritionBasis": "UNSPECIFIED",
+      "calorieUnit": "kcal",
+      "macronutrientUnit": "g",
+      "calories": null,
+      "carbohydrate": null,
+      "protein": null,
+      "fat": null,
+      "sourceId": "fixture-menu-source",
+      "nutritionSourceId": null,
+      "verificationStatus": "VERIFIED",
+      "checkedAt": "2026-10-04",
+      "expiresAt": "2026-11-03"
+    }
+  ],
+  "branches": [
+    {
+      "id": "fixture-branch",
+      "brandId": "fixture-brand",
+      "name": "Synthetic fixture restaurant only",
+      "placeId": "synthetic-fixture-place",
+      "sourceId": "fixture-menu-source",
+      "menuIds": ["fixture-full", "fixture-partial", "fixture-unknown"],
+      "verificationStatus": "VERIFIED",
+      "checkedAt": "2026-10-04",
+      "expiresAt": "2026-11-03"
+    }
+  ]
+}

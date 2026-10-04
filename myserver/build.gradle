@@ -44,6 +44,14 @@ dependencies {
 
 tasks.named('test') { useJUnitPlatform() }
 
+// Offline reviewed-menu validation. No application context, database or paid provider calls.
+tasks.register('menuCatalogValidate', JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.example.myserver.service.places.MenuCatalogValidationCommand'
+    if (project.hasProperty('menuCatalogPath')) args project.property('menuCatalogPath').toString()
+    if (project.hasProperty('menuCatalogAsOf')) args '--as-of', project.property('menuCatalogAsOf').toString()
+}
+
 // Explicit maintenance CLI; never attached to bootRun, test or application startup.
 tasks.register('knowledge', JavaExec) {
     classpath = sourceSets.main.runtimeClasspath
