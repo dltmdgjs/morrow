@@ -673,11 +673,16 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         LinearLayout item = column(this); item.setPadding(dp(this, 12), dp(this, 12), dp(this, 12), dp(this, 12));
         item.setBackground(round(this, BG, 14, 0));
         item.addView(text(this, menu.name, 15, INK, true));
+        if (menu.developmentPreview) {
+            TextView review = text(this, menu.previewLabel(), 11, MUTED, false);
+            review.setTag("menu-development-preview");
+            review.setPadding(dp(this, 8), dp(this, 4), dp(this, 8), dp(this, 4));
+            review.setBackground(round(this, WHITE, 6, LINE));
+            LinearLayout.LayoutParams badge = new LinearLayout.LayoutParams(-2, -2);
+            badge.topMargin = dp(this, 7); item.addView(review, badge);
+        }
         add(item, text(this, "UNKNOWN".equals(menu.portionStatus) ? "분량 미공개" : menu.portion, 12, MUTED, false), 5);
-        String status = "SOURCE_REPORTED".equals(menu.nutritionStatus) && menu.completeNutrition()
-                ? "출처에 기재된 영양 정보" : "UNAVAILABLE".equals(menu.nutritionStatus)
-                ? "영양 정보 미확인" : "일부 영양 정보만 확인";
-        add(item, text(this, status, 11, BLUE, true), 8);
+        add(item, text(this, menu.nutritionLabel(), 11, menu.developmentPreview ? MUTED : BLUE, !menu.developmentPreview), 8);
         add(item, text(this, "열량 " + known(menu.calories, " kcal"), 15, INK, true), 8);
         add(item, text(this, "탄수화물 " + known(menu.carbohydrate, " g") + " · 단백질 " + known(menu.protein, " g")
                 + " · 지방 " + known(menu.fat, " g"), 12, MUTED, false), 6);
@@ -706,7 +711,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     private static boolean finitePositive(double value) { return Double.isFinite(value) && value > 0; }
     private static String whole(double value) { return String.format(Locale.KOREA, "%,.0f", value); }
     private static String decimal(double value) { return value == Math.rint(value) ? whole(value) : String.format(Locale.KOREA, "%,.1f", value); }
-    private static String known(double value, String unit) { return Double.isFinite(value) && value >= 0 ? decimal(value) + unit : "미확인"; }
+    static String known(double value, String unit) { return Double.isFinite(value) && value >= 0 ? decimal(value) + unit : "미확인"; }
     private static String dateLabel(String value) {
         if (value == null || value.length() < 10) return "";
         try { return LocalDate.parse(value.substring(0, 10)).toString(); } catch (RuntimeException invalid) { return ""; }
@@ -1201,16 +1206,22 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     static final class Menu {
         final String menuId, name, portion, portionStatus, nutritionStatus, sourceUrl, nutritionSourceUrl, checkedAt, expiresAt;
         final double calories, carbohydrate, protein, fat;
+        final boolean developmentPreview;
         final List<String> reasons;
         Menu(JsonObject data) {
             menuId = value(data, "menuId"); name = value(data, "name"); portion = value(data, "portion");
             // Older servers omit this additive field and must still provide a real portion.
             portionStatus = data.has("portionStatus") ? textual(data, "portionStatus") : "KNOWN";
             nutritionStatus = value(data, "nutritionStatus");
+            // Display the server marker in every build; hiding it in release would mislabel draft facts.
+            developmentPreview = Boolean.TRUE.equals(bool(data, "developmentPreview"));
             String safe = MenuSourceLinks.safeUrl(value(data, "sourceUrl")); sourceUrl = safe == null ? "" : safe;
-            // Explicitly supplied nutrition sources must pass validation; only absent fields use the legacy source.
-            nutritionSourceUrl = data.has("nutritionSourceUrl")
-                    ? MenuSourceLinks.safeUrl(textual(data, "nutritionSourceUrl")) : sourceUrl;
+            // An explicit null is unpublished, not an invalid menu. Only absent fields use the legacy source.
+            // Non-null supplied URLs still require validation; never hide an invalid destination.
+            JsonElement nutritionSource = data.get("nutritionSourceUrl");
+            nutritionSourceUrl = !data.has("nutritionSourceUrl") ? sourceUrl
+                    : nutritionSource == null || nutritionSource.isJsonNull() ? ""
+                    : MenuSourceLinks.safeUrl(textual(data, "nutritionSourceUrl"));
             checkedAt = value(data, "checkedAt"); expiresAt = value(data, "expiresAt"); reasons = strings(data, "reasons");
             boolean hasNutrition = "SOURCE_REPORTED".equals(nutritionStatus) || "PARTIAL".equals(nutritionStatus);
             calories = hasNutrition ? nonnegative(data, "calories") : Double.NaN;
@@ -1219,8 +1230,17 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             fat = hasNutrition ? nonnegative(data, "fat") : Double.NaN;
         }
         boolean completeNutrition() { return Double.isFinite(calories) && Double.isFinite(carbohydrate) && Double.isFinite(protein) && Double.isFinite(fat); }
+        String previewLabel() { return developmentPreview ? "개발용 · 사용 검토 중" : ""; }
+        String nutritionLabel() {
+            if (developmentPreview) return "UNAVAILABLE".equals(nutritionStatus)
+                    ? "영양 정보 미확인 · 사용 검토 중" : "개발용 영양 정보 · 사용 검토 중";
+            return "SOURCE_REPORTED".equals(nutritionStatus) && completeNutrition()
+                    ? "출처에 기재된 영양 정보" : "UNAVAILABLE".equals(nutritionStatus)
+                    ? "영양 정보 미확인" : "일부 영양 정보만 확인";
+        }
         static Menu parse(JsonObject data) {
             if (data == null || value(data, "name").isEmpty()) return null;
+            if (data.has("developmentPreview") && bool(data, "developmentPreview") == null) return null;
             String portionStatus = data.has("portionStatus") ? textual(data, "portionStatus") : "KNOWN";
             JsonElement portion = data.get("portion");
             if (portion != null && !portion.isJsonNull()

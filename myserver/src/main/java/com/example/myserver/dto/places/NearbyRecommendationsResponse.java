@@ -48,13 +48,21 @@ public record NearbyRecommendationsResponse(
             String menuId, String name, String portion, BigDecimal calories,
             BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat,
             String nutritionStatus, String sourceUrl, LocalDate checkedAt, LocalDate expiresAt,
-            List<String> reasons, String portionStatus, @JsonInclude(JsonInclude.Include.NON_NULL) String nutritionSourceUrl) {
+            List<String> reasons, String portionStatus, @JsonInclude(JsonInclude.Include.NON_NULL) String nutritionSourceUrl,
+            boolean developmentPreview) {
+        public MenuRecommendation(String menuId, String name, String portion, BigDecimal calories,
+                BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat, String nutritionStatus,
+                String sourceUrl, LocalDate checkedAt, LocalDate expiresAt, List<String> reasons,
+                String portionStatus, String nutritionSourceUrl) {
+            this(menuId, name, portion, calories, carbohydrate, protein, fat, nutritionStatus, sourceUrl,
+                    checkedAt, expiresAt, reasons, portionStatus, nutritionSourceUrl, false);
+        }
         public MenuRecommendation(String menuId, String name, String portion, Integer calories,
                 BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat, String nutritionStatus,
                 String sourceUrl, LocalDate checkedAt, LocalDate expiresAt, List<String> reasons) {
             this(menuId, name, portion, calories == null ? null : BigDecimal.valueOf(calories), carbohydrate, protein, fat, nutritionStatus, sourceUrl,
                     checkedAt, expiresAt, reasons, "KNOWN",
-                    calories != null || carbohydrate != null || protein != null || fat != null ? sourceUrl : null);
+                    calories != null || carbohydrate != null || protein != null || fat != null ? sourceUrl : null, false);
         }
     }
 }

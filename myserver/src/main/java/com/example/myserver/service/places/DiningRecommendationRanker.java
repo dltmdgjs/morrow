@@ -46,11 +46,13 @@ public class DiningRecommendationRanker {
                 hints.add("업종 분류는 건강식 인증이나 메뉴·영양정보의 근거가 아니에요.");
             }
             Double menuScore = menus.isEmpty() ? null : menus.get(0).score();
+            boolean preview = menus.stream().anyMatch(menu -> menu.response().developmentPreview());
             String tier = menuScore != null ? "VERIFIED_MENU_MATCH" : menus.isEmpty() ? "DISCOVERY_ONLY" : "VERIFIED_MENU_AVAILABLE";
             RestaurantRecommendation restaurant = new RestaurantRecommendation(place.placeId(), place.name(), place.address(),
                     place.latitude(), place.longitude(), place.distanceMeters(), place.googleMapsUri(), place.attributions(),
                     types, List.copyOf(hints), menus.isEmpty() ? "UNAVAILABLE" : "AVAILABLE",
                     menus.isEmpty() ? "메뉴 출처가 아직 확인되지 않았어요. 식당의 공식 메뉴를 확인하면 음식과 영양 정보를 함께 비교할 수 있어요."
+                            : preview ? "개발용 메뉴 미리보기예요. 자료 사용 검토 중이며 공개 서비스에 승인된 자료가 아니에요. 현재 판매 여부는 식당에서 확인해 주세요."
                             : "공식 출처와 해당 식당을 확인한 메뉴예요. 제공량·확인일과 현재 판매 여부를 함께 확인해 주세요.",
                     menus.stream().limit(3).map(RankedMenu::response).toList(), validRating(place.rating()) ? place.rating() : null,
                     place.userRatingCount() != null && place.userRatingCount() >= 0 ? place.userRatingCount() : null,
@@ -70,6 +72,9 @@ public class DiningRecommendationRanker {
         int verifiedCount = (int) ranked.stream().filter(item -> !item.response().recommendedMenus().isEmpty()).count();
         int comparedCount = (int) ranked.stream().filter(item -> item.score() != null).count();
         List<String> criteria = new ArrayList<>();
+        if (ranked.stream().anyMatch(item -> item.response().recommendedMenus().stream().anyMatch(MenuRecommendation::developmentPreview))) {
+            criteria.add("개발용 미리보기에는 자료 사용 검토 중인 공식 사실이 포함돼요. 공개 서비스 활성화나 사용 승인 완료를 의미하지 않아요.");
+        }
         if (personalized) {
             criteria.add("공식 메뉴의 열량을 저장 목표의 1/3과 비교한 뒤, 비교 가능한 기록과 공식 탄단지 구성 차이를 참고해요.");
             criteria.add("비교 가능한 메뉴가 먼저예요. 공식 영양값이 없는 메뉴와 미확인 메뉴에는 건강 순위를 부여하지 않아요.");
@@ -88,6 +93,7 @@ public class DiningRecommendationRanker {
 
     private static RankedMenu compare(Entry menu, Personalization context) {
         List<String> reasons = new ArrayList<>();
+        if (menu.developmentPreview()) reasons.add("개발용 · 사용 검토 중인 자료예요. 운영용으로 승인된 추천이 아니에요.");
         boolean knownPortion = "KNOWN".equals(menu.portionStatus());
         reasons.add(knownPortion ? "공식 출처의 '" + menu.portion() + "' 기준 정보예요. 미공개 영양값은 추정하지 않아요."
                 : "공식 메뉴는 확인됐지만 제공량은 공개되지 않았어요. 영양값을 실제 한 끼의 제공량 기준으로 비교하지 않아요.");
@@ -116,7 +122,8 @@ public class DiningRecommendationRanker {
         } else reasons.add("저장 목표, 공식 열량 또는 제공량 기준이 확인되지 않아 개인화 순위 비교 없이 공식 메뉴 정보만 보여드려요.");
         return new RankedMenu(new MenuRecommendation(menu.menuId(), menu.name(), menu.portion(), menu.calories(),
                 menu.carbohydrate(), menu.protein(), menu.fat(), complete ? "SOURCE_REPORTED" : anyNutrition ? "PARTIAL" : "UNAVAILABLE",
-                menu.sourceUrl(), menu.checkedAt(), menu.expiresAt(), List.copyOf(reasons), menu.portionStatus(), menu.nutritionSourceUrl()), score);
+                menu.sourceUrl(), menu.checkedAt(), menu.expiresAt(), List.copyOf(reasons), menu.portionStatus(), menu.nutritionSourceUrl(),
+                menu.developmentPreview()), score);
     }
 
     private static double[] observedMacros(Personalization context) {
@@ -139,6 +146,8 @@ public class DiningRecommendationRanker {
             Personalization context, String tier) {
         if ("DISCOVERY_ONLY".equals(tier)) return discoveryReasons(place, context);
         List<String> reasons = new ArrayList<>();
+        if (menus.stream().anyMatch(menu -> menu.response().developmentPreview()))
+            reasons.add("개발용 메뉴 미리보기예요. 공식 자료의 사용 검토가 아직 끝나지 않았어요.");
         if ("VERIFIED_MENU_MATCH".equals(tier)) {
             reasons.add("공식 열량이 확인된 '" + menus.get(0).response().name() + "'를 하루 목표 " + context.dailyCalorieGoal() + " kcal 기준으로 비교했어요.");
         } else if ("VERIFIED_MENU_AVAILABLE".equals(tier)) {

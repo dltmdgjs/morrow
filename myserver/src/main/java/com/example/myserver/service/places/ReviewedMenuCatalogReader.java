@@ -36,12 +36,21 @@ public final class ReviewedMenuCatalogReader {
     private ReviewedMenuCatalogReader() {}
 
     public static Result read(Path path, Clock clock) {
+        return read(path, clock, false);
+    }
+
+    /** Explicit local caller only. Pending evidence stays pending in the returned document and on disk. */
+    public static Result readForDevelopmentPreview(Path path, Clock clock) {
+        return read(path, clock, true);
+    }
+
+    private static Result read(Path path, Clock clock, boolean developmentPreview) {
         try {
             if (!Files.isRegularFile(path) || Files.size(path) > MAX_BYTES) fail("catalog must be a local JSON file <= 4 MiB");
             byte[] bytes = Files.readAllBytes(path);
             if (bytes.length > MAX_BYTES) fail("catalog file exceeds size limit");
             var document = mapper().readValue(bytes, ReviewedMenuCatalogDocument.class);
-            return validate(document, clock, sha256(bytes));
+            return validate(document, clock, sha256(bytes), developmentPreview);
         } catch (IOException error) {
             // Do not echo document contents: accidentally supplied secrets must never reach command output.
             throw new IllegalArgumentException("메뉴 자료 파일을 읽거나 JSON 형식을 해석할 수 없습니다.");
@@ -60,6 +69,10 @@ public final class ReviewedMenuCatalogReader {
     }
 
     static Result validate(ReviewedMenuCatalogDocument document, Clock clock, String hash) {
+        return validate(document, clock, hash, false);
+    }
+
+    private static Result validate(ReviewedMenuCatalogDocument document, Clock clock, String hash, boolean developmentPreview) {
         LocalDate today = LocalDate.now(clock);
         if (document == null || document.schemaVersion() != 1
                 || document.catalogVersion() == null || !document.catalogVersion().matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,79}"))
@@ -125,7 +138,12 @@ public final class ReviewedMenuCatalogReader {
             state(branch.verificationStatus(), Set.of("PENDING", "VERIFIED"), "branch verificationStatus");
             if (branch.placeId() != null && (!identifier(branch.placeId(), 200) || !placeIds.add(branch.placeId()))) fail("invalid or duplicate exact branch placeId");
             if ("VERIFIED".equals(branch.verificationStatus()) && branch.placeId() == null) fail("verified branches require exact placeId");
-            requireList(branch.menuIds(), 20, "branch menuIds");
+            requireList(branch.supportingSourceIds(), 10, "branch supportingSourceIds");
+            Set<String> branchSupporting = new HashSet<>();
+            for (String sourceId : branch.supportingSourceIds()) {
+                if (!sources.containsKey(sourceId) || !branchSupporting.add(sourceId)) fail("unknown or duplicate branch supporting source reference");
+            }
+            requireList(branch.menuIds(), OfficialMenuCatalogLimits.MAX_MENUS_PER_BRANCH, "branch menuIds");
             Set<String> branchMenus = new HashSet<>();
             for (String id : branch.menuIds()) {
                 Menu menu = menus.get(id);
@@ -134,7 +152,7 @@ public final class ReviewedMenuCatalogReader {
             }
             dates(branch.checkedAt(), branch.expiresAt(), today);
             if ("VERIFIED".equals(branch.verificationStatus())) verifiedBranches++;
-            String branchReason = branchReason(branch, sources.get(branch.sourceId()), today);
+            String branchReason = branchReason(branch, sources, today, developmentPreview);
             if (branchReason != null) {
                 heldBranchReasons.merge(branchReason, 1, Integer::sum);
                 continue;
@@ -142,25 +160,27 @@ public final class ReviewedMenuCatalogReader {
             int before = projected.size();
             for (String id : branch.menuIds()) {
                 Menu menu = menus.get(id);
-                if (menuReason(menu, sources, today) != null) continue;
+                if (menuReason(menu, sources, today, developmentPreview) != null) continue;
                 Source saleSource = sources.get(menu.sourceId());
                 Source nutritionSource = menu.nutritionSourceId() == null ? null : sources.get(menu.nutritionSourceId());
                 var evidence = menuSources(menu, sources);
-                evidence.add(sources.get(branch.sourceId()));
+                evidence.addAll(branchSources(branch, sources));
                 LocalDate checked = max(branch.checkedAt(), menu.checkedAt());
                 LocalDate expiry = min(branch.expiresAt(), menu.expiresAt());
                 for (Source source : evidence) {
                     checked = max(checked, source.checkedAt()); expiry = min(expiry, source.expiresAt());
                 }
                 if (expiry.isBefore(checked)) continue; // Independently current facts must also share a valid evidence interval.
+                if (projected.size() >= OfficialMenuCatalogLimits.MAX_PROJECTED_ENTRIES)
+                    fail("active catalog exceeds " + OfficialMenuCatalogLimits.MAX_PROJECTED_ENTRIES + " place/menu entries");
                 projected.add(new Entry(branch.placeId(), menu.id(), menu.name(), blankToNull(menu.portion()), saleSource.url(),
                         checked, expiry, menu.calories(), menu.carbohydrate(), menu.protein(), menu.fat(), menu.portionStatus(),
-                        nutritionSource == null ? null : nutritionSource.url()));
+                        nutritionSource == null ? null : nutritionSource.url(),
+                        developmentPreview && evidence.stream().anyMatch(source -> "PENDING".equals(source.useApproval()))));
             }
             if (projected.size() > before) activeBranches++;
             else heldBranchReasons.merge("NO_ELIGIBLE_MENU", 1, Integer::sum);
         }
-        if (projected.size() > 500) fail("active catalog exceeds 500 place/menu entries");
         Map<String, Integer> heldMenuReasons = new LinkedHashMap<>();
         List<BrandReport> brandReports = new ArrayList<>();
         int eligibleMenus = 0, expiredMenus = 0;
@@ -168,7 +188,7 @@ public final class ReviewedMenuCatalogReader {
             int total = 0, eligible = 0, expired = 0, held = 0, branchesForBrand = 0, exact = 0;
             for (Menu menu : document.menus()) if (brand.id().equals(menu.brandId())) {
                 total++;
-                String reason = menuReason(menu, sources, today);
+                String reason = menuReason(menu, sources, today, developmentPreview);
                 if (reason == null) { eligible++; eligibleMenus++; }
                 else {
                     heldMenuReasons.merge(reason, 1, Integer::sum);
@@ -188,12 +208,12 @@ public final class ReviewedMenuCatalogReader {
         return new Result(document, List.copyOf(projected), Set.copyOf(reservedIdentities), report);
     }
 
-    private static String menuReason(Menu menu, Map<String, Source> sources, LocalDate today) {
+    private static String menuReason(Menu menu, Map<String, Source> sources, LocalDate today, boolean developmentPreview) {
         var evidence = menuSources(menu, sources);
         if (!current(menu.checkedAt(), menu.expiresAt(), today)
                 || evidence.stream().anyMatch(source -> !current(source.checkedAt(), source.expiresAt(), today))) return "EXPIRED";
         if (!"VERIFIED".equals(menu.verificationStatus())) return "MENU_UNVERIFIED";
-        if (evidence.stream().anyMatch(source -> !approved(source))) return "SOURCE_NOT_APPROVED";
+        if (evidence.stream().anyMatch(source -> !allowed(source, developmentPreview))) return "SOURCE_NOT_APPROVED";
         return null;
     }
     private static ArrayList<Source> menuSources(Menu menu, Map<String, Source> sources) {
@@ -202,13 +222,23 @@ public final class ReviewedMenuCatalogReader {
         for (String sourceId : menu.supportingSourceIds()) evidence.add(sources.get(sourceId));
         return evidence;
     }
-    private static String branchReason(Branch branch, Source source, LocalDate today) {
-        if (!current(branch.checkedAt(), branch.expiresAt(), today) || !current(source.checkedAt(), source.expiresAt(), today)) return "EXPIRED";
+    private static ArrayList<Source> branchSources(Branch branch, Map<String, Source> sources) {
+        var evidence = new ArrayList<Source>(); evidence.add(sources.get(branch.sourceId()));
+        for (String sourceId : branch.supportingSourceIds()) evidence.add(sources.get(sourceId));
+        return evidence;
+    }
+    private static String branchReason(Branch branch, Map<String, Source> sources, LocalDate today, boolean developmentPreview) {
+        var evidence = branchSources(branch, sources);
+        if (!current(branch.checkedAt(), branch.expiresAt(), today)
+                || evidence.stream().anyMatch(source -> !current(source.checkedAt(), source.expiresAt(), today))) return "EXPIRED";
         if (!"VERIFIED".equals(branch.verificationStatus()) || branch.placeId() == null) return "BRANCH_UNVERIFIED";
-        if (!approved(source)) return "SOURCE_NOT_APPROVED";
+        if (evidence.stream().anyMatch(source -> !allowed(source, developmentPreview))) return "SOURCE_NOT_APPROVED";
         return null;
     }
-    private static boolean approved(Source source) { return "APPROVED".equals(source.useApproval()) && "PUBLIC".equals(source.publicAccessibility()); }
+    private static boolean allowed(Source source, boolean developmentPreview) {
+        return "PUBLIC".equals(source.publicAccessibility())
+                && ("APPROVED".equals(source.useApproval()) || developmentPreview && "PENDING".equals(source.useApproval()));
+    }
     private static boolean current(LocalDate checked, LocalDate expiry, LocalDate today) { return !today.isBefore(checked) && !today.isAfter(expiry); }
     private static LocalDate min(LocalDate... dates) { return java.util.Arrays.stream(dates).min(LocalDate::compareTo).orElseThrow(); }
     private static LocalDate max(LocalDate... dates) { return java.util.Arrays.stream(dates).max(LocalDate::compareTo).orElseThrow(); }

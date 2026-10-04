@@ -26,5 +26,12 @@ public record ReviewedMenuCatalogDocument(
         }
     }
     public record Branch(String id, String brandId, String name, String placeId, String sourceId,
-                         List<String> menuIds, String verificationStatus, LocalDate checkedAt, LocalDate expiresAt) {}
+                         List<String> menuIds, String verificationStatus, LocalDate checkedAt, LocalDate expiresAt,
+                         List<String> supportingSourceIds) {
+        public Branch { supportingSourceIds = supportingSourceIds == null ? List.of() : List.copyOf(supportingSourceIds); }
+        public Branch(String id, String brandId, String name, String placeId, String sourceId,
+                List<String> menuIds, String verificationStatus, LocalDate checkedAt, LocalDate expiresAt) {
+            this(id, brandId, name, placeId, sourceId, menuIds, verificationStatus, checkedAt, expiresAt, List.of());
+        }
+    }
 }
