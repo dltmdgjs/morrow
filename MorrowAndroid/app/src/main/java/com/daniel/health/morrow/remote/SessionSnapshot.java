@@ -13,9 +13,16 @@ final class SessionSnapshot {
     final long accessExpiresAt;
     final long refreshExpiresAt;
     final JsonObject member;
+    // Local, purpose-specific permission. Authentication responses never grant this permission.
+    final int menuComparisonConsentVersion;
 
     SessionSnapshot(String key, long memberId, String access, String refresh,
                     long accessExpiresAt, long refreshExpiresAt, JsonObject member) {
+        this(key, memberId, access, refresh, accessExpiresAt, refreshExpiresAt, member, 0);
+    }
+
+    private SessionSnapshot(String key, long memberId, String access, String refresh,
+                    long accessExpiresAt, long refreshExpiresAt, JsonObject member, int consentVersion) {
         this.sessionKey = key;
         this.memberId = memberId;
         this.accessToken = access;
@@ -23,6 +30,7 @@ final class SessionSnapshot {
         this.accessExpiresAt = accessExpiresAt;
         this.refreshExpiresAt = refreshExpiresAt;
         this.member = member.deepCopy();
+        this.menuComparisonConsentVersion = consentVersion;
     }
 
     static SessionSnapshot validate(JsonObject response, SessionSnapshot previous) {
@@ -46,7 +54,8 @@ final class SessionSnapshot {
             throw new IllegalArgumentException("Invalid authentication expiration");
         }
         return new SessionSnapshot(previous == null ? UUID.randomUUID().toString() : previous.sessionKey,
-                id, access, refresh, accessExpiry, refreshExpiry, member);
+                id, access, refresh, accessExpiry, refreshExpiry, member,
+                previous == null ? 0 : previous.menuComparisonConsentVersion);
     }
 
     boolean sameSession(SessionSnapshot other) {
@@ -62,7 +71,14 @@ final class SessionSnapshot {
             throw new IllegalArgumentException("Member response mismatch");
         }
         return new SessionSnapshot(sessionKey, memberId, accessToken, refreshToken,
-                accessExpiresAt, refreshExpiresAt, value);
+                accessExpiresAt, refreshExpiresAt, value, menuComparisonConsentVersion);
+    }
+
+    SessionSnapshot withMenuComparisonConsent(int version) {
+        if (version != 0 && version != HealthGateway.MENU_COMPARISON_CONSENT_VERSION)
+            throw new IllegalArgumentException("Unsupported menu comparison consent version");
+        return new SessionSnapshot(sessionKey, memberId, accessToken, refreshToken,
+                accessExpiresAt, refreshExpiresAt, member, version);
     }
 
     private static String token(JsonObject response, String field) {

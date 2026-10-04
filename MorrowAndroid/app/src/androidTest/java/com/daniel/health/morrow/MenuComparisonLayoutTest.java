@@ -1,0 +1,435 @@
+package com.daniel.health.morrow;
+
+import android.Manifest;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import androidx.core.view.ViewCompat;
+import androidx.lifecycle.Lifecycle;
+import androidx.lifecycle.ViewModelProvider;
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import com.daniel.health.morrow.data.NearbyLocationConsent;
+import com.daniel.health.morrow.remote.HealthGateway;
+import com.daniel.health.morrow.ui.DesignUi;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import java.lang.reflect.Field;
+import java.time.LocalDate;
+import java.util.ArrayDeque;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+import okhttp3.Request;
+import okio.Timeout;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import retrofit2.Call;
+import retrofit2.Callback;
+import retrofit2.Response;
+import static androidx.test.espresso.Espresso.onView;
+import static androidx.test.espresso.action.ViewActions.click;
+import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.assertion.ViewAssertions.matches;
+import static androidx.test.espresso.matcher.RootMatchers.isDialog;
+import static androidx.test.espresso.matcher.ViewMatchers.*;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.is;
+import static org.junit.Assert.*;
+
+/**
+ * Synthetic, disposable-package comparison UI only. Never grants consent for OpenAI,
+ * requests location, creates Maps, changes an authenticated session, or makes HTTP calls.
+ */
+@RunWith(AndroidJUnit4.class)
+public final class MenuComparisonLayoutTest {
+    private static final String BANNER = "메뉴 비교 화면 테스트 · 실제 추천 아님";
+    private Context consentContext;
+
+    @Before public void requireIsolatedAppWithoutLocationPermission() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals("com.daniel.health.morrow.e2e", context.getPackageName());
+        assertEquals("http://10.0.2.2:18090/", BuildConfig.API_BASE_URL);
+        assertFalse(BuildConfig.MAPS_CONFIGURED);
+        assertFalse("Rendering fixtures must not reuse a signed-in disposable account", HealthGateway.get(context).hasSession());
+        assertFalse(HealthGateway.get(context).hasMenuComparisonConsent());
+        assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION));
+        assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION));
+        consentContext = context;
+        clearTestConsent();
+    }
+
+    @After public void clearTestOwnedConsent() { clearTestConsent(); }
+
+    @Test public void decliningTheFirstDisclosureLeavesSearchUsableAndDoesNotStartComparison() {
+        SurfaceSnapshot[] surface = {null};
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(fixture(false, true))) {
+            host.onActivity(activity -> {
+                surface[0] = new SurfaceSnapshot(activity);
+                assertEquals(NearbyRestaurantsActivity.AiStage.IDLE, state(activity).aiStage);
+                assertNull(state(activity).aiRequest);
+            });
+            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo(), click());
+            onView(withText("기록 기반 메뉴 비교 전송 동의")).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText(containsString("OpenAI에 보냅니다."))).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText(containsString("하루 목표 열량, 오늘과 최근 식사 기록의 영양 요약, 검수된 공식 메뉴 정보")))
+                    .inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText(containsString("이름·이메일·체중·GPS 위치·Google 식당명·평점·사진은 보내지 않습니다.")))
+                    .inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText(containsString("동의하지 않아도 식당 검색과 지도를 사용할 수 있습니다.")))
+                    .inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText(containsString("직접 비교를 누를 때만 전송"))).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText("동의하고 비교")).inRoot(isDialog()).check(matches(isEnabled()));
+            onView(withText("검색만 이용")).inRoot(isDialog()).check(matches(isEnabled()));
+            onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(scrollTo(), click());
+            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo()).check(matches(isEnabled()));
+            host.onActivity(activity -> {
+                assertEquals(NearbyRestaurantsActivity.AiStage.IDLE, state(activity).aiStage);
+                assertFalse(state(activity).aiConsented);
+                assertEquals(NearbyRestaurantsActivity.Stage.RESULTS, state(activity).stage);
+                assertEquals(2, state(activity).result.places.size());
+                assertNull(state(activity).aiRequest);
+                assertNotNull(findTag(activity.getWindow().getDecorView(), "restaurant-menu-comparison-settings"));
+                assertNotNull(findTag(activity.getWindow().getDecorView(), "restaurant-refresh"));
+                surface[0].assertUnchanged(activity);
+            });
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    @Test public void previewAndLegacyMenusRemainVisibleButCannotBeCompared() {
+        for (boolean preview : new boolean[]{false, true}) {
+            try (ActivityScenario<NearbyRestaurantsActivity> host = show(fixture(preview, false))) {
+                onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo()).check(matches(isNotEnabled()));
+                host.onActivity(activity -> {
+                    NearbyRestaurantsActivity.NearbyState value = state(activity);
+                    assertTrue(value.comparisonRefs().isEmpty());
+                    assertEquals(450.5, value.result.places.get(0).menus.get(0).calories, 0.0);
+                    assertTrue(Double.isNaN(value.result.places.get(0).menus.get(0).carbohydrate));
+                    assertNotNull(findText(activity.getWindow().getDecorView(), "열량 450.5 kcal"));
+                    assertNotNull(findText(activity.getWindow().getDecorView(), "탄수화물 미확인 · 단백질 25.5 g · 지방 미확인"));
+                    assertNotNull(findText(activity.getWindow().getDecorView(), "메뉴 출처 보기"));
+                    if (preview) assertNotNull(findTag(activity.getWindow().getDecorView(), "menu-development-preview"));
+                    assertTrue(((TextView) findTag(activity.getWindow().getDecorView(), "restaurant-menu-comparison-status"))
+                            .getText().toString().contains("식당 검색은 계속 이용"));
+                    assertNull(findTag(activity.getWindow().getDecorView(), "menu-comparison-priority"));
+                });
+                assertNoLocationOrProviderRequest(host);
+            }
+        }
+    }
+
+    @Test public void completedComparisonAddsAnnotationsWithoutChangingOrderOrOfficialFacts() {
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(fixture(false, true))) {
+            host.onActivity(activity -> {
+                NearbyRestaurantsActivity.NearbyState value = state(activity);
+                SurfaceSnapshot surface = new SurfaceSnapshot(activity);
+                value.aiResult = NearbyRestaurantsActivity.MenuComparisonResult.parse(comparison(), value.comparisonRefs());
+                assertEquals("COMPARED", value.aiResult.status);
+                value.aiStage = NearbyRestaurantsActivity.AiStage.COMPARED;
+                value.emitAi(); surface.assertUnchanged(activity);
+                assertEquals("fixture-first", value.result.places.get(0).placeId);
+                assertEquals("fixture-second", value.result.places.get(1).placeId);
+                assertEquals("fixture-first", value.selected.placeId);
+                assertEquals("fixture-menu-1", value.result.places.get(0).menus.get(0).menuId);
+                assertEquals("fixture-menu-2", value.result.places.get(1).menus.get(0).menuId);
+                assertEquals(450.5, value.result.places.get(0).menus.get(0).calories, 0.0);
+                assertNotNull(findText(activity.getWindow().getDecorView(), "내 기록 비교 · 2순위"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "열량 450.5 kcal"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "메뉴 출처 보기"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "찾은 식당 2곳 · 좌우로 넘겨보세요"));
+            });
+            onView(withTagValue(is((Object) "menu-comparison-details"))).perform(scrollTo(), click());
+            onView(withText(containsString("공식 영양 근거 4"))).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText(containsString("<b>서버 문자열은 문자 그대로 표시</b>"))).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
+            host.onActivity(activity -> {
+                NearbyRestaurantsActivity.NearbyState value = state(activity);
+                assertTrue(value.selectPlace(1)); value.emit();
+                assertEquals("fixture-first", value.result.places.get(0).placeId);
+                assertEquals("fixture-second", value.result.places.get(1).placeId);
+                assertNotNull(findText(activity.getWindow().getDecorView(), "내 기록 비교 · 1순위"));
+                assertEquals(450.5, value.result.places.get(1).menus.get(0).calories, 0.0);
+                assertTrue(Double.isNaN(value.result.places.get(1).menus.get(0).carbohydrate));
+            });
+            assertReadable("화면 검증용 공식 메뉴 2 · 실제 추천 아님");
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    @Test public void acceptingTheDisclosureWithoutAnAccountFailsClosedAndKeepsSearchVisible() {
+        SurfaceSnapshot[] surface = {null};
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(fixture(false, true))) {
+            host.onActivity(activity -> surface[0] = new SurfaceSnapshot(activity));
+            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo(), click());
+            onView(withText("동의하고 비교")).inRoot(isDialog()).perform(scrollTo(), click());
+            host.onActivity(activity -> {
+                NearbyRestaurantsActivity.NearbyState value = state(activity);
+                assertEquals(NearbyRestaurantsActivity.AiStage.ERROR, value.aiStage);
+                assertFalse(value.aiConsented); assertNull(value.aiRequest);
+                assertEquals(NearbyRestaurantsActivity.Stage.RESULTS, value.stage);
+                assertEquals(2, value.result.places.size());
+                assertNotNull(findText(activity.getWindow().getDecorView(), "화면 검증용 공식 메뉴 1 · 실제 추천 아님"));
+                assertTrue(value.aiError.contains("로그인"));
+                surface[0].assertUnchanged(activity);
+            });
+            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo()).check(matches(isEnabled()));
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    @Test public void transmissionSettingsExplainOptionalAgreementWithoutGrantingAnything() {
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(fixture(false, true))) {
+            onView(withTagValue(is((Object) "restaurant-menu-comparison-settings"))).perform(scrollTo(), click());
+            onView(withText(containsString("아직 전송에 동의하지 않았어요."))).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText(containsString("식당 검색은 동의 없이도 이용할 수 있어요."))).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
+            host.onActivity(activity -> {
+                assertEquals(NearbyRestaurantsActivity.Stage.RESULTS, state(activity).stage);
+                assertFalse(state(activity).aiConsented);
+            });
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    @Test public void cancellingFromThePageStopsOnlyTheSyntheticComparisonAndKeepsTheSearch() {
+        FixtureCall pending = new FixtureCall(); int[] generation = {0};
+        SurfaceSnapshot[] surface = {null};
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(fixture(false, true))) {
+            host.onActivity(activity -> {
+                surface[0] = new SurfaceSnapshot(activity);
+                NearbyRestaurantsActivity.NearbyState value = state(activity);
+                value.aiStage = NearbyRestaurantsActivity.AiStage.COMPARING; value.aiRequest = pending;
+                generation[0] = value.aiGeneration; value.emitAi(); surface[0].assertUnchanged(activity);
+            });
+            onView(withTagValue(is((Object) "restaurant-menu-comparison-cancel"))).perform(scrollTo(), click());
+            assertTrue(pending.isCanceled());
+            host.onActivity(activity -> {
+                NearbyRestaurantsActivity.NearbyState value = state(activity);
+                assertEquals(NearbyRestaurantsActivity.AiStage.STOPPED, value.aiStage);
+                assertTrue(value.aiGeneration > generation[0]); assertNull(value.aiRequest);
+                assertEquals(NearbyRestaurantsActivity.Stage.RESULTS, value.stage);
+                assertEquals("fixture-first", value.selected.placeId);
+                assertEquals(2, value.result.places.size());
+                surface[0].assertUnchanged(activity);
+            });
+            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo()).check(matches(isEnabled()));
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    @Test public void aPreviewMenuNeverReceivesAnAiAnnotationWhenAnotherMenuIsComparable() {
+        JsonObject data = fixture(false, true);
+        data.getAsJsonArray("restaurants").get(0).getAsJsonObject().getAsJsonArray("recommendedMenus")
+                .get(0).getAsJsonObject().addProperty("developmentPreview", true);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            host.onActivity(activity -> {
+                NearbyRestaurantsActivity.NearbyState value = state(activity);
+                SurfaceSnapshot surface = new SurfaceSnapshot(activity);
+                assertEquals(java.util.Collections.singletonList(ref(2)), value.comparisonRefs());
+                JsonObject result = comparison(); result.addProperty("inputMenuCount", 1); result.addProperty("comparedMenuCount", 1);
+                result.getAsJsonArray("rankings").remove(1);
+                value.aiResult = NearbyRestaurantsActivity.MenuComparisonResult.parse(result, value.comparisonRefs());
+                assertEquals("COMPARED", value.aiResult.status);
+                value.aiStage = NearbyRestaurantsActivity.AiStage.COMPARED; value.emitAi(); surface.assertUnchanged(activity);
+                assertNotNull(findTag(activity.getWindow().getDecorView(), "menu-development-preview"));
+                assertNull(findTag(activity.getWindow().getDecorView(), "menu-comparison-priority"));
+                assertTrue(value.selectPlace(1)); value.emit();
+                assertNotNull(findText(activity.getWindow().getDecorView(), "내 기록 비교 · 1순위"));
+                assertEquals("fixture-first", value.result.places.get(0).placeId);
+            });
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    @Test public void leavingTheScreenCancelsTheIndependentRequestAndDoesNotRestartOnResume() {
+        FixtureCall pending = new FixtureCall();
+        int[] previousGeneration = {0};
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(fixture(false, true))) {
+            host.onActivity(activity -> {
+                NearbyRestaurantsActivity.NearbyState value = state(activity);
+                value.aiStage = NearbyRestaurantsActivity.AiStage.COMPARING;
+                value.aiRequest = pending;
+                previousGeneration[0] = value.aiGeneration;
+                value.emitAi();
+            });
+            host.moveToState(Lifecycle.State.CREATED);
+            assertTrue(pending.isCanceled());
+            host.moveToState(Lifecycle.State.RESUMED);
+            host.onActivity(activity -> {
+                NearbyRestaurantsActivity.NearbyState value = state(activity);
+                assertTrue(value.aiGeneration > previousGeneration[0]);
+                assertEquals(NearbyRestaurantsActivity.AiStage.STOPPED, value.aiStage);
+                assertNull(value.aiRequest);
+                assertTrue(value.aiResult.rankings.isEmpty());
+                assertEquals(NearbyRestaurantsActivity.Stage.RESULTS, value.stage);
+                assertFalse(value.initialSearchPending);
+            });
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    private ActivityScenario<NearbyRestaurantsActivity> show(JsonObject fixture) {
+        ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class);
+        host.onActivity(activity -> {
+            NearbyRestaurantsActivity.NearbyState value = state(activity);
+            value.consented = true; // In-memory fixture only; no permission or agreement action.
+            value.initialSearchPending = false;
+            value.stage = NearbyRestaurantsActivity.Stage.RESULTS;
+            value.result = NearbyRestaurantsActivity.PlacesResult.parse(fixture);
+            value.selected = value.result.places.get(0);
+            value.aiForeground = true;
+            value.emit();
+            addFixtureBanner(activity);
+        });
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        return host;
+    }
+
+    private void clearTestConsent() {
+        if (consentContext != null) assertTrue(consentContext.getSharedPreferences(NearbyLocationConsent.PREFERENCES,
+                Context.MODE_PRIVATE).edit().clear().commit());
+    }
+    private static NearbyRestaurantsActivity.NearbyState state(NearbyRestaurantsActivity activity) {
+        return new ViewModelProvider(activity).get(NearbyRestaurantsActivity.NearbyState.class);
+    }
+    private static JsonObject fixture(boolean preview, boolean includeRefs) {
+        JsonObject response = new JsonObject();
+        response.addProperty("ranking", "POPULARITY");
+        response.addProperty("provider", "SYNTHETIC_LAYOUT_NOT_A_PROVIDER_RESPONSE");
+        JsonArray places = new JsonArray();
+        for (int index = 1; index <= 2; index++) {
+            JsonObject place = new JsonObject();
+            place.addProperty("placeId", index == 1 ? "fixture-first" : "fixture-second");
+            place.addProperty("name", "화면 검증용 식당 " + index + " · 실제 추천 아님");
+            place.addProperty("distanceMeters", index == 1 ? 900 : 80);
+            place.addProperty("menuAvailability", "AVAILABLE");
+            JsonObject menu = new JsonObject();
+            menu.addProperty("menuId", "fixture-menu-" + index);
+            menu.addProperty("name", "화면 검증용 공식 메뉴 " + index + " · 실제 추천 아님");
+            menu.addProperty("portion", "검증용 1인분");
+            menu.addProperty("nutritionStatus", "PARTIAL");
+            menu.addProperty("calories", 450.5); menu.addProperty("protein", 25.5);
+            menu.addProperty("sourceUrl", "https://menu.example.invalid/fixture");
+            menu.addProperty("checkedAt", LocalDate.now().toString());
+            menu.addProperty("expiresAt", LocalDate.now().plusDays(30).toString());
+            menu.addProperty("developmentPreview", preview);
+            if (includeRefs || preview) menu.addProperty("comparisonRef", ref(index));
+            JsonArray menus = new JsonArray(); menus.add(menu); place.add("recommendedMenus", menus);
+            places.add(place);
+        }
+        response.add("restaurants", places);
+        return response;
+    }
+    private static JsonObject comparison() {
+        JsonObject result = new JsonObject(); result.addProperty("status", "COMPARED"); result.addProperty("provider", "OPENAI");
+        result.addProperty("inputMenuCount", 2); result.addProperty("comparedMenuCount", 2);
+        JsonArray rankings = new JsonArray();
+        for (int id : new int[]{2, 1}) {
+            JsonObject selection = new JsonObject(); selection.addProperty("comparisonRef", ref(id));
+            JsonArray reasons = new JsonArray();
+            reasons.add("화면 검증용 선택 이유 · 실제 건강 조언 아님");
+            for (int index = 1; index <= 3; index++) reasons.add("공식 영양 근거 " + index);
+            reasons.add("공식 영양 근거 4 · <b>서버 문자열은 문자 그대로 표시</b>");
+            selection.add("reasons", reasons);
+            JsonArray limitations = new JsonArray(); limitations.add("일부 영양 항목은 미확인인 검증용 자료입니다.");
+            selection.add("limitations", limitations); rankings.add(selection);
+        }
+        result.add("rankings", rankings); return result;
+    }
+    private static String ref(int id) { return String.format(Locale.ROOT, "%064x", id); }
+    private static View findTag(View root, String tag) { return find(root, view -> tag.equals(view.getTag())); }
+    private static View findText(View root, String text) {
+        return find(root, view -> view instanceof TextView && text.contentEquals(((TextView) view).getText()));
+    }
+    private static View find(View root, java.util.function.Predicate<View> predicate) {
+        ArrayDeque<View> pending = new ArrayDeque<>(); pending.add(root);
+        while (!pending.isEmpty()) {
+            View view = pending.removeFirst();
+            if (predicate.test(view)) return view;
+            if (view instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) view).getChildCount(); index++)
+                pending.add(((ViewGroup) view).getChildAt(index));
+        }
+        return null;
+    }
+    private static void assertNoLocationOrProviderRequest(ActivityScenario<NearbyRestaurantsActivity> host) {
+        host.onActivity(activity -> {
+            assertNull(state(activity).request); assertNull(state(activity).aiRequest);
+            assertTrue(Double.isNaN(state(activity).latitude)); assertTrue(Double.isNaN(state(activity).longitude));
+            assertFalse(HealthGateway.get(activity).hasSession()); assertFalse(HealthGateway.get(activity).hasMenuComparisonConsent());
+            for (String field : new String[]{"locationAttempt", "mapView"}) {
+                try { Field declared = NearbyRestaurantsActivity.class.getDeclaredField(field); declared.setAccessible(true); assertNull(declared.get(activity)); }
+                catch (ReflectiveOperationException problem) { throw new AssertionError(problem); }
+            }
+            assertFalse(new NearbyLocationConsent(activity).isGranted());
+        });
+    }
+    private static void assertReadable(String label) {
+        onView(withText(label)).perform(scrollTo()).check(matches(isDisplayed())).check((view, missing) -> {
+            if (missing != null) throw missing;
+            TextView text = (TextView) view; assertNotNull(text.getLayout());
+            for (int line = 0; line < text.getLayout().getLineCount(); line++)
+                assertEquals("Menu names must not be ellipsized by comparison annotations", 0, text.getLayout().getEllipsisCount(line));
+        });
+    }
+    private static void addFixtureBanner(NearbyRestaurantsActivity activity) {
+        View scrollView = find(activity.getWindow().getDecorView(), view -> view instanceof ScrollView);
+        assertNotNull(scrollView); ScrollView scroll = (ScrollView) scrollView;
+        FrameLayout root = (FrameLayout) scroll.getParent();
+        TextView banner = DesignUi.text(activity, BANNER, 12, DesignUi.INK, true);
+        banner.setGravity(Gravity.CENTER); banner.setBackgroundColor(DesignUi.PEACH);
+        banner.setPadding(DesignUi.dp(activity, 8), DesignUi.dp(activity, 8), DesignUi.dp(activity, 8), DesignUi.dp(activity, 8));
+        ViewCompat.setAccessibilityHeading(banner, true);
+        root.addView(banner, new FrameLayout.LayoutParams(-1, DesignUi.dp(activity, 44), Gravity.TOP));
+        scroll.setPadding(scroll.getPaddingLeft(), DesignUi.dp(activity, 48), scroll.getPaddingRight(), scroll.getPaddingBottom());
+        scroll.setClipToPadding(true);
+    }
+    /** Proves AI updates annotate the existing result surface instead of rebuilding it. */
+    private static final class SurfaceSnapshot {
+        private final Object mapSection, cardDeck, cardSection, radiusSlider, comparisonSection, photoPanels;
+        private final View selectedCard;
+        private final NearbyRestaurantsActivity.PlacesResult places;
+        SurfaceSnapshot(NearbyRestaurantsActivity activity) {
+            mapSection = field(activity, "mapSection"); cardDeck = field(activity, "cardDeck");
+            cardSection = field(activity, "cardSection"); radiusSlider = field(activity, "radiusSlider");
+            comparisonSection = field(activity, "menuComparisonSection"); photoPanels = field(activity, "photoPanels");
+            selectedCard = findTag(activity.getWindow().getDecorView(), "restaurant-swipe-card");
+            places = state(activity).result;
+            assertNotNull(mapSection); assertNotNull(cardDeck); assertNotNull(cardSection); assertNotNull(radiusSlider);
+            assertNotNull(comparisonSection); assertNotNull(selectedCard);
+            assertTrue("No photo fixture may enqueue a provider request", ((java.util.List<?>) photoPanels).isEmpty());
+        }
+        void assertUnchanged(NearbyRestaurantsActivity activity) {
+            assertSame("AI updates must preserve the existing map section", mapSection, field(activity, "mapSection"));
+            assertSame("AI updates must preserve swipe selection and the deck", cardDeck, field(activity, "cardDeck"));
+            assertSame(cardSection, field(activity, "cardSection")); assertSame(radiusSlider, field(activity, "radiusSlider"));
+            assertSame(comparisonSection, field(activity, "menuComparisonSection"));
+            assertSame(selectedCard, findTag(activity.getWindow().getDecorView(), "restaurant-swipe-card"));
+            assertSame(places, state(activity).result);
+            assertSame(photoPanels, field(activity, "photoPanels"));
+            assertTrue(((java.util.List<?>) photoPanels).isEmpty());
+        }
+        private static Object field(NearbyRestaurantsActivity activity, String name) {
+            try { Field field = NearbyRestaurantsActivity.class.getDeclaredField(name); field.setAccessible(true); return field.get(activity); }
+            catch (ReflectiveOperationException problem) { throw new AssertionError(problem); }
+        }
+    }
+    private static final class FixtureCall implements Call<JsonObject> {
+        private final AtomicBoolean cancelled = new AtomicBoolean();
+        @Override public Response<JsonObject> execute() { throw new AssertionError("No HTTP in comparison rendering tests"); }
+        @Override public void enqueue(Callback<JsonObject> callback) { throw new AssertionError("No HTTP in comparison rendering tests"); }
+        @Override public boolean isExecuted() { return false; }
+        @Override public void cancel() { cancelled.set(true); }
+        @Override public boolean isCanceled() { return cancelled.get(); }
+        @Override public Call<JsonObject> clone() { return new FixtureCall(); }
+        @Override public Request request() { return new Request.Builder().url("https://fixture.example.invalid/menu-comparison").build(); }
+        @Override public Timeout timeout() { return new Timeout(); }
+    }
+}

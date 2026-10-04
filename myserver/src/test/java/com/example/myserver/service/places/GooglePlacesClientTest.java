@@ -12,8 +12,11 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -78,6 +81,83 @@ class GooglePlacesClientTest {
                 .doesNotContain("reviews", "websiteUri", "generativeSummary");
     }
 
+    @Test void recommendationCandidatesWidenToTwentyWithOnePopularityCallAndKeepProviderOrder() throws Exception {
+        payload = json.writeValueAsString(Map.of("places", IntStream.range(0, 25)
+                .mapToObj(index -> placeAtDistance("candidate-" + index, index * 5)).toList()));
+        var location = new NearbyRestaurantsRequest(new BigDecimal("37.5"), new BigDecimal("127"), 500, 8);
+        var result = client(true, "fixture", Duration.ofSeconds(2)).searchRecommendationCandidates(location);
+        assertThat(result.ranking()).isEqualTo("POPULARITY");
+        assertThat(result.restaurants()).hasSize(20);
+        assertThat(result.restaurants()).extracting(item -> item.placeId())
+                .containsExactlyElementsOf(IntStream.range(0, 20).mapToObj(index -> "candidate-" + index).toList());
+        var body = json.readTree(requestBody.get());
+        assertThat(body.path("rankPreference").asText()).isEqualTo("POPULARITY");
+        assertThat(body.path("maxResultCount").asInt()).isEqualTo(20);
+        assertThat(body.path("includedTypes").get(0).asText()).isEqualTo("restaurant");
+        assertThat(body.path("locationRestriction").path("circle").path("radius").asInt()).isEqualTo(500);
+        assertThat(body.path("locationRestriction").path("circle").path("center").path("latitude").decimalValue()).isEqualByComparingTo("37.5");
+        assertThat(body.path("locationRestriction").path("circle").path("center").path("longitude").decimalValue()).isEqualByComparingTo("127");
+        assertThat(body.size()).isEqualTo(5);
+        assertThat(body.has("memberId")).isFalse(); assertThat(body.has("health")).isFalse();
+        assertThat(body.has("dailyCalorieGoal")).isFalse(); assertThat(body.has("message")).isFalse();
+        assertThat(fieldMask.get()).isEqualTo(GooglePlacesClient.FIELDS);
+        assertThat(requests.get()).isEqualTo(1);
+    }
+
+    @Test void ordinarySearchStillUsesDistanceAndRequestedResultLimitInsteadOfCandidatePool() throws Exception {
+        payload = json.writeValueAsString(Map.of("places", IntStream.range(0, 20)
+                .mapToObj(index -> placeAtDistance("ordinary-" + index, index * 5)).toList()));
+        var location = new NearbyRestaurantsRequest(new BigDecimal("37.5"), new BigDecimal("127"), 300, 8);
+        var result = client(true, "fixture", Duration.ofSeconds(2)).search(location);
+        assertThat(result.ranking()).isEqualTo("DISTANCE");
+        assertThat(result.restaurants()).hasSize(8);
+        assertThat(result.restaurants()).extracting(item -> item.placeId())
+                .containsExactlyElementsOf(IntStream.range(0, 8).mapToObj(index -> "ordinary-" + index).toList());
+        var body = json.readTree(requestBody.get());
+        assertThat(body.path("rankPreference").asText()).isEqualTo("DISTANCE");
+        assertThat(body.path("maxResultCount").asInt()).isEqualTo(8);
+        assertThat(body.path("locationRestriction").path("circle").path("radius").asInt()).isEqualTo(300);
+        assertThat(requests.get()).isEqualTo(1);
+    }
+
+    @Test void recommendationSearchPreservesEverySelectedRadiusWithoutExpandingOrRepeatingRequests() throws Exception {
+        for (int radius : List.of(100, 300, 500, 1000, 1500, 3000, 5000)) {
+            int before = requests.get();
+            var location = new NearbyRestaurantsRequest(new BigDecimal("37.501234"), new BigDecimal("127.006789"), radius, 1);
+            assertThat(client(true, "fixture", Duration.ofSeconds(2)).searchRecommendationCandidates(location).restaurants()).isEmpty();
+            var body = json.readTree(requestBody.get());
+            assertThat(body.path("locationRestriction").path("circle").path("radius").asInt()).isEqualTo(radius);
+            assertThat(body.path("locationRestriction").path("circle").path("center").path("latitude").decimalValue()).isEqualByComparingTo("37.501234");
+            assertThat(body.path("locationRestriction").path("circle").path("center").path("longitude").decimalValue()).isEqualByComparingTo("127.006789");
+            assertThat(body.path("maxResultCount").asInt()).isEqualTo(20);
+            assertThat(requests.get()).isEqualTo(before + 1);
+        }
+    }
+
+    @Test void recommendationCandidatesExcludeDuplicateAndOutsideLocationsBeforeRoundingAndKeepValidOrder() throws Exception {
+        payload = json.writeValueAsString(Map.of("places", List.of(
+                placeAtDistance("first", 50), placeAtDistance("first", 51), placeAtDistance("boundary", 100.4),
+                placeAtDistance("outside", 1000), placeAtDistance("boundary", 99.6), placeAtDistance("last", 10))));
+        var location = new NearbyRestaurantsRequest(new BigDecimal("37.5"), new BigDecimal("127"), 100, 8);
+        var result = client(true, "fixture", Duration.ofSeconds(2)).searchRecommendationCandidates(location);
+        assertThat(result.restaurants()).extracting(item -> item.placeId()).containsExactly("first", "boundary", "last");
+        // Both 99.6m and 100.4m display as 100m; only the genuinely in-radius position is accepted.
+        assertThat(result.restaurants().get(1).distanceMeters()).isEqualTo(100);
+        assertThat(result.restaurants().get(1).latitude()).isEqualTo(37.5 + Math.toDegrees(99.6 / 6371000));
+        assertThat(result.restaurants().get(0).latitude()).isEqualTo(37.5 + Math.toDegrees(50d / 6371000));
+        assertThat(requests.get()).isEqualTo(1);
+    }
+
+    @Test void recommendationErrorsAndEmptyResultsNeverTriggerAnOrdinarySearchFallback() {
+        status = 429; payload = "secret-provider-body-containing-coordinates";
+        assertThatThrownBy(() -> client(true, "fixture", Duration.ofSeconds(2)).searchRecommendationCandidates(location()))
+                .isInstanceOf(PlacesUnavailableException.class).hasMessageNotContaining("secret-provider-body");
+        assertThat(requests.get()).isEqualTo(1);
+        status = 200; payload = "{}";
+        assertThat(client(true, "fixture", Duration.ofSeconds(2)).searchRecommendationCandidates(location()).restaurants()).isEmpty();
+        assertThat(requests.get()).isEqualTo(2);
+    }
+
     @Test void mapsRealRatingsAndOneSamePlacePhotoWithRequiredAttributionAndPhotoLink() {
         payload = """
                 {"places":[{"id":"fixture-place","displayName":{"text":"검증 식당"},
@@ -127,6 +207,8 @@ class GooglePlacesClientTest {
     @Test void disabledOrMissingKeyNeverCallsProvider() {
         assertThatThrownBy(() -> client(false, "fixture", Duration.ofSeconds(2)).search(location())).isInstanceOf(PlacesUnavailableException.class);
         assertThatThrownBy(() -> client(true, "", Duration.ofSeconds(2)).search(location())).isInstanceOf(PlacesUnavailableException.class);
+        assertThatThrownBy(() -> client(false, "fixture", Duration.ofSeconds(2)).searchRecommendationCandidates(location())).isInstanceOf(PlacesUnavailableException.class);
+        assertThatThrownBy(() -> client(true, "", Duration.ofSeconds(2)).searchRecommendationCandidates(location())).isInstanceOf(PlacesUnavailableException.class);
         assertThat(requests.get()).isZero();
     }
 
@@ -175,4 +257,8 @@ class GooglePlacesClientTest {
                 HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(), endpoint(), timeout);
     }
     private NearbyRestaurantsRequest location() { return new NearbyRestaurantsRequest(new BigDecimal("37.5"), new BigDecimal("127"), null, null); }
+    private static Map<String, Object> placeAtDistance(String id, double metres) {
+        return Map.of("id", id, "displayName", Map.of("text", "검증 식당 " + id),
+                "location", Map.of("latitude", 37.5 + Math.toDegrees(metres / 6371000), "longitude", 127));
+    }
 }

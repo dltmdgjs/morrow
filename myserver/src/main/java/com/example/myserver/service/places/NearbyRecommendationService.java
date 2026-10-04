@@ -13,8 +13,8 @@ public class NearbyRecommendationService {
         this.contexts = contexts; this.places = places; this.ranker = ranker;
     }
     public NearbyRecommendationsResponse recommend(Long memberId, NearbyRestaurantsRequest request) {
-        var context = contexts.create(memberId); // Read transaction finishes before network I/O.
-        var results = places.search(request); // Only coordinates/radius/result count; never context or a health-derived query.
-        return ranker.rank(results, context);
+        var context = contexts.createForMenuDiscovery(memberId); // Read transaction finishes before network I/O.
+        var results = places.searchRecommendationCandidates(request); // One bounded popularity search; never health context.
+        return ranker.rankDiscovery(results, context);
     }
 }

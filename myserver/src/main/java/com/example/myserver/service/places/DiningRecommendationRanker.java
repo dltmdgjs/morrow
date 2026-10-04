@@ -31,6 +31,65 @@ public class DiningRecommendationRanker {
 
     public DiningRecommendationRanker(OfficialMenuCatalog catalog) { this.catalog = catalog; }
 
+    /**
+     * Discovery preserves Google's returned popularity order. Menu facts are attached locally;
+     * personalized menu comparison is an explicit, separate action, never a restaurant health score.
+     */
+    public NearbyRecommendationsResponse rankDiscovery(NearbyRestaurantsResponse places, Personalization context) {
+        List<RestaurantRecommendation> restaurants = new ArrayList<>();
+        boolean anyPreview = false;
+        for (var place : places.restaurants().stream().limit(GooglePlacesClient.MAX_RECOMMENDATION_CANDIDATES).toList()) {
+            List<MenuRecommendation> menus = catalog.find(place.placeId()).stream()
+                    .sorted(Comparator.comparing(Entry::menuId)).limit(3)
+                    .map(DiningRecommendationRanker::discoveryMenu).toList();
+            boolean preview = menus.stream().anyMatch(MenuRecommendation::developmentPreview);
+            anyPreview |= preview;
+            List<String> types = place.types() == null ? List.of() : List.copyOf(place.types());
+            List<String> hints = types.stream().filter(TYPE_LABELS::containsKey)
+                    .map(type -> "Google에 " + TYPE_LABELS.get(type) + " 유형으로 분류되어 있어요. 메뉴와 영양정보의 근거는 아니에요.")
+                    .distinct().limit(3).toList();
+            List<String> reasons = new ArrayList<>();
+            reasons.add("선택한 반경 안에서 Google이 인기순으로 반환한 식당이에요. 실제 이동 거리는 직선거리와 다를 수 있어요.");
+            reasons.add(menus.isEmpty() ? "메뉴가 아직 확인되지 않아 식당 정보만 보여드려요."
+                    : preview ? "개발용 메뉴 미리보기예요. 자료 사용 검토가 아직 끝나지 않았어요."
+                    : "공식 출처가 확인된 메뉴를 함께 보여드려요. 목표와 기록 비교는 메뉴를 선택한 뒤 확인해 주세요.");
+            restaurants.add(new RestaurantRecommendation(place.placeId(), place.name(), place.address(),
+                    place.latitude(), place.longitude(), place.distanceMeters(), place.googleMapsUri(), place.attributions(),
+                    types, hints, menus.isEmpty() ? "UNAVAILABLE" : "AVAILABLE",
+                    menus.isEmpty() ? "확인된 메뉴가 아직 없어요. 식당의 공식 메뉴를 확인해 주세요."
+                            : preview ? "개발용 · 사용 검토 중인 브랜드 표준 메뉴예요. 매장의 현재 판매 여부는 확인해 주세요."
+                            : "공식 메뉴 정보예요. 제공량·확인일과 매장의 현재 판매 여부를 함께 확인해 주세요.",
+                    menus, validRating(place.rating()) ? place.rating() : null,
+                    place.userRatingCount() != null && place.userRatingCount() >= 0 ? place.userRatingCount() : null,
+                    place.photos() == null ? List.of() : List.copyOf(place.photos()),
+                    menus.isEmpty() ? "DISCOVERY_ONLY" : "VERIFIED_MENU_AVAILABLE", List.copyOf(reasons)));
+        }
+        List<String> criteria = new ArrayList<>();
+        criteria.add("선택한 반경 안에서 Google 인기순 검색 결과를 최대 20곳까지 가져와 반환 순서를 유지해요. 반경 내 모든 식당을 조회한 결과는 아니에요.");
+        criteria.add("식당 순서는 건강 점수나 목표·기록 기반 적합도 순위가 아니에요. 평점·사진·업종으로 영양정보를 추정하지 않아요.");
+        criteria.add("공식 메뉴는 식당 식별자와 출처가 확인된 자료만 연결하고, 미공개 영양값은 비워 둬요. 표시 메뉴 순서는 개인화 순위가 아니에요.");
+        criteria.add("목표·기록과의 메뉴 비교는 별도 요청으로 진행해요. Google 식당 정보는 메뉴 비교 AI에 보내지 않아요.");
+        if (anyPreview) criteria.add("개발용 미리보기에는 자료 사용 검토 중인 공식 사실이 포함돼요. 공개 서비스 사용 승인을 의미하지 않아요.");
+        int menuRestaurantCount = (int) restaurants.stream().filter(place -> !place.recommendedMenus().isEmpty()).count();
+        return new NearbyRecommendationsResponse(places.provider(), places.attribution(), "POPULARITY", context,
+                List.copyOf(restaurants), new RecommendationPolicy("3.0", List.copyOf(criteria), menuRestaurantCount, 0));
+    }
+
+    private static MenuRecommendation discoveryMenu(Entry menu) {
+        List<String> reasons = new ArrayList<>();
+        if (menu.developmentPreview()) reasons.add("개발용 · 사용 검토 중인 자료예요. 운영용으로 승인된 메뉴 비교가 아니에요.");
+        reasons.add("KNOWN".equals(menu.portionStatus())
+                ? "공식 출처의 '" + menu.portion() + "' 기준 정보예요. 미공개 영양값은 추정하지 않아요."
+                : "공식 메뉴는 확인됐지만 제공량은 공개되지 않았어요. 미공개 분량이나 영양값은 추정하지 않아요.");
+        reasons.add("표시 순서는 목표나 기록과의 적합도 순위가 아니에요. 매장의 현재 판매 여부는 확인해 주세요.");
+        boolean complete = menu.calories() != null && menu.carbohydrate() != null && menu.protein() != null && menu.fat() != null;
+        boolean anyNutrition = menu.calories() != null || menu.carbohydrate() != null || menu.protein() != null || menu.fat() != null;
+        return new MenuRecommendation(menu.menuId(), menu.name(), menu.portion(), menu.calories(), menu.carbohydrate(),
+                menu.protein(), menu.fat(), complete ? "SOURCE_REPORTED" : anyNutrition ? "PARTIAL" : "UNAVAILABLE",
+                menu.sourceUrl(), menu.checkedAt(), menu.expiresAt(), List.copyOf(reasons), menu.portionStatus(),
+                menu.nutritionSourceUrl(), menu.developmentPreview(), OfficialMenuCatalog.comparisonRef(menu));
+    }
+
     public NearbyRecommendationsResponse rank(NearbyRestaurantsResponse places, Personalization context) {
         List<RankedRestaurant> ranked = new ArrayList<>();
         for (var place : places.restaurants()) {

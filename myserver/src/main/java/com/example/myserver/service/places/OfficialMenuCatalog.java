@@ -3,11 +3,15 @@ package com.example.myserver.service.places;
 import com.example.myserver.service.places.OfficialMenuCatalogProperties.Entry;
 import java.math.BigDecimal;
 import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -81,6 +85,36 @@ public class OfficialMenuCatalog {
     }
 
     public boolean isDevelopmentPreviewEnabled() { return developmentPreviewEnabled; }
+
+    /** Fingerprint of our own source facts, never of Google identity, coordinates or search metadata. */
+    public static String comparisonRef(Entry entry) {
+        if (entry == null || entry.developmentPreview()) return null;
+        StringBuilder canonical = new StringBuilder("official-menu-comparison-v1");
+        for (Object value : new Object[]{entry.menuId(), entry.name(), entry.portion(), entry.portionStatus(),
+                entry.sourceUrl(), entry.nutritionSourceUrl(), entry.checkedAt(), entry.expiresAt(),
+                entry.calories(), entry.carbohydrate(), entry.protein(), entry.fat()}) {
+            String text = value == null ? "" : value instanceof BigDecimal number
+                    ? number.stripTrailingZeros().toPlainString() : value.toString();
+            canonical.append('|').append(text.length()).append(':').append(text);
+        }
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(canonical.toString().getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    /** Re-resolves references locally on every comparison; expired/preview facts never leave this catalog. */
+    public Map<String, Entry> comparisonEntries(List<String> references) {
+        Set<String> requested = Set.copyOf(references);
+        LocalDate today = LocalDate.now(clock);
+        Map<String, Entry> resolved = new LinkedHashMap<>();
+        for (List<Entry> menus : byPlace.values()) for (Entry menu : menus) {
+            if (menu.developmentPreview() || today.isBefore(menu.checkedAt()) || today.isAfter(menu.expiresAt())) continue;
+            String ref = comparisonRef(menu);
+            if (requested.contains(ref)) resolved.putIfAbsent(ref, menu);
+        }
+        return Map.copyOf(resolved);
+    }
 
     private void validate(Entry entry, Set<String> hosts) {
         if (entry == null || !identifier(entry.placeId(), 200) || !identifier(entry.menuId(), 80)

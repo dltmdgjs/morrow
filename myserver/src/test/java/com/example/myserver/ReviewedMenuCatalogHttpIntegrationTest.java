@@ -53,7 +53,7 @@ class ReviewedMenuCatalogHttpIntegrationTest {
     }
 
     @BeforeEach void providerFixtures() {
-        when(places.search(any())).thenReturn(new NearbyRestaurantsResponse("GOOGLE_PLACES", "Google Maps", "DISTANCE", List.of(
+        when(places.searchRecommendationCandidates(any())).thenReturn(new NearbyRestaurantsResponse("GOOGLE_PLACES", "Google Maps", "POPULARITY", List.of(
                 new NearbyRestaurantsResponse.Restaurant("unverified-near", "Synthetic discovery", "fixture", 37.5, 127, 100, "https://maps.google.com/", List.of(), List.of("restaurant")),
                 new NearbyRestaurantsResponse.Restaurant("synthetic-fixture-place", "Synthetic bound restaurant", "fixture", 37.5, 127, 500, "https://maps.google.com/", List.of(), List.of("restaurant")))));
     }
@@ -65,21 +65,22 @@ class ReviewedMenuCatalogHttpIntegrationTest {
         mvc.perform(post("/api/members/" + member.getId() + "/nearby-restaurants/recommendations").with(asMember(member.getId()))
                         .contentType(MediaType.APPLICATION_JSON).content("{\"latitude\":37.5,\"longitude\":127,\"radiusMeters\":1500,\"maxResults\":8}"))
                 .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
-                .andExpect(jsonPath("$.ranking").value("PERSONALIZED_MENU_REFERENCE"))
-                .andExpect(jsonPath("$.restaurants[0].placeId").value("synthetic-fixture-place"))
-                .andExpect(jsonPath("$.restaurants[0].recommendedMenus[0].menuId").value("fixture-full"))
-                .andExpect(jsonPath("$.restaurants[0].recommendedMenus[0].calories").value(600.5))
-                .andExpect(jsonPath("$.restaurants[0].recommendedMenus[0].portionStatus").value("KNOWN"))
-                .andExpect(jsonPath("$.restaurants[0].recommendedMenus[0].nutritionSourceUrl").value("https://menus.example.com/fixtures/nutrition"))
-                .andExpect(jsonPath("$.restaurants[0].recommendedMenus[1].menuId").value("fixture-partial"))
-                .andExpect(jsonPath("$.restaurants[0].recommendedMenus[1].portionStatus").value("UNKNOWN"))
-                .andExpect(jsonPath("$.restaurants[0].recommendedMenus[1].portion").doesNotExist())
-                .andExpect(jsonPath("$.restaurants[0].recommendedMenus[1].protein").value(35))
-                .andExpect(jsonPath("$.restaurants[0].recommendedMenus[1].calories").doesNotExist())
-                .andExpect(jsonPath("$.restaurants[0].recommendedMenus[1].carbohydrate").doesNotExist())
-                .andExpect(jsonPath("$.restaurants[0].recommendedMenus[1].fat").doesNotExist())
-                .andExpect(jsonPath("$.restaurants[0].recommendedMenus[2].nutritionSourceUrl").doesNotExist())
-                .andExpect(jsonPath("$.restaurants[1].recommendationTier").value("DISCOVERY_ONLY"))
-                .andExpect(jsonPath("$.restaurants[1].recommendedMenus").isEmpty());
+                .andExpect(jsonPath("$.ranking").value("POPULARITY"))
+                .andExpect(jsonPath("$.restaurants[1].placeId").value("synthetic-fixture-place"))
+                .andExpect(jsonPath("$.restaurants[1].recommendedMenus[0].menuId").value("fixture-full"))
+                .andExpect(jsonPath("$.restaurants[1].recommendedMenus[0].calories").value(600.5))
+                .andExpect(jsonPath("$.restaurants[1].recommendedMenus[0].comparisonRef").isString())
+                .andExpect(jsonPath("$.restaurants[1].recommendedMenus[0].portionStatus").value("KNOWN"))
+                .andExpect(jsonPath("$.restaurants[1].recommendedMenus[0].nutritionSourceUrl").value("https://menus.example.com/fixtures/nutrition"))
+                .andExpect(jsonPath("$.restaurants[1].recommendedMenus[1].menuId").value("fixture-partial"))
+                .andExpect(jsonPath("$.restaurants[1].recommendedMenus[1].portionStatus").value("UNKNOWN"))
+                .andExpect(jsonPath("$.restaurants[1].recommendedMenus[1].portion").doesNotExist())
+                .andExpect(jsonPath("$.restaurants[1].recommendedMenus[1].protein").value(35))
+                .andExpect(jsonPath("$.restaurants[1].recommendedMenus[1].calories").doesNotExist())
+                .andExpect(jsonPath("$.restaurants[1].recommendedMenus[1].carbohydrate").doesNotExist())
+                .andExpect(jsonPath("$.restaurants[1].recommendedMenus[1].fat").doesNotExist())
+                .andExpect(jsonPath("$.restaurants[1].recommendedMenus[2].nutritionSourceUrl").doesNotExist())
+                .andExpect(jsonPath("$.restaurants[0].recommendationTier").value("DISCOVERY_ONLY"))
+                .andExpect(jsonPath("$.restaurants[0].recommendedMenus").isEmpty());
     }
 }

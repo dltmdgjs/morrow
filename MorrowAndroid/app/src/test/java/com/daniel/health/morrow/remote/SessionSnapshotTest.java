@@ -1,6 +1,7 @@
 package com.daniel.health.morrow.remote;
 
 import com.google.gson.JsonObject;
+import com.google.gson.Gson;
 import java.time.Instant;
 import org.junit.Test;
 import static org.junit.Assert.*;
@@ -45,6 +46,42 @@ public final class SessionSnapshotTest {
         SessionSnapshot snapshot = SessionSnapshot.validate(response, null);
         response.getAsJsonObject("member").addProperty("id", 9);
         assertEquals(7, snapshot.member.get("id").getAsLong());
+    }
+
+    @Test public void authenticationNeverGrantsLocalMenuComparisonPermission() {
+        JsonObject response = response(7, "one"); response.addProperty("menuComparisonConsentVersion", 1);
+        SessionSnapshot snapshot = SessionSnapshot.validate(response, null);
+        assertEquals(0, snapshot.menuComparisonConsentVersion);
+        SessionSnapshot granted = snapshot.withMenuComparisonConsent(1);
+        assertEquals(0, SessionSnapshot.validate(response(7, "new-login"), null).menuComparisonConsentVersion);
+        assertFalse(granted.sameSession(SessionSnapshot.validate(response(7, "new-login"), null)));
+    }
+
+    @Test public void rotationAndMemberRefreshRetainTheSameSessionsPermission() {
+        SessionSnapshot granted = SessionSnapshot.validate(response(7, "one"), null).withMenuComparisonConsent(1);
+        SessionSnapshot rotated = SessionSnapshot.validate(response(7, "two"), granted);
+        assertEquals(1, rotated.menuComparisonConsentVersion);
+        JsonObject member = rotated.member.deepCopy(); member.addProperty("name", "수정한 회원");
+        assertEquals(1, rotated.withMember(member).menuComparisonConsentVersion);
+        assertEquals(0, granted.withMenuComparisonConsent(0).menuComparisonConsentVersion);
+        assertEquals(1, granted.menuComparisonConsentVersion);
+    }
+
+    @Test public void oldEncryptedSessionJsonDefaultsToNoConsentAndNewJsonRoundTrips() {
+        Gson gson = new Gson();
+        SessionSnapshot granted = SessionSnapshot.validate(response(7, "one"), null).withMenuComparisonConsent(1);
+        JsonObject json = gson.toJsonTree(granted).getAsJsonObject();
+        assertEquals(1, gson.fromJson(json, SessionSnapshot.class).menuComparisonConsentVersion);
+        json.remove("menuComparisonConsentVersion");
+        assertEquals(0, gson.fromJson(json, SessionSnapshot.class).menuComparisonConsentVersion);
+    }
+
+    @Test public void unsupportedConsentVersionsCannotBeGranted() {
+        SessionSnapshot snapshot = SessionSnapshot.validate(response(7, "one"), null);
+        for (int version : new int[]{-1, 2, Integer.MAX_VALUE}) {
+            try { snapshot.withMenuComparisonConsent(version); fail("Unsupported consent accepted"); }
+            catch (IllegalArgumentException expected) { }
+        }
     }
 
     private static JsonObject response(long id, String suffix) {

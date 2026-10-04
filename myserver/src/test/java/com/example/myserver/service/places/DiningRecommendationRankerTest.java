@@ -246,6 +246,81 @@ class DiningRecommendationRankerTest {
         assertThat(result.policy().comparedMenuRestaurantCount()).isZero();
     }
 
+    @Test void discoveryKeepsGoogleOrderRegardlessOfGoalRecordsDistanceOrReviewConfidence() {
+        when(catalog.find("near")).thenReturn(List.of(menu("near", "small", 600, "60", "45", "20")));
+        when(catalog.find("far")).thenReturn(List.of(menu("far", "large", 900, "90", "67.5", "30")));
+        var provider = ratedPlaces(rated("far", 1000, 1.0, 1), rated("near", 100, 5.0, 1000));
+        for (Personalization context : List.of(context(1800, "TODAY_RECORDS", false), context(2700, "TODAY_RECORDS", true))) {
+            var result = ranker.rankDiscovery(provider, context);
+            assertThat(result.ranking()).isEqualTo("POPULARITY");
+            assertThat(result.policy().version()).isEqualTo("3.0");
+            assertThat(result.policy().comparedMenuRestaurantCount()).isZero();
+            assertThat(result.restaurants()).extracting(RestaurantRecommendation::placeId).containsExactly("far", "near");
+            assertThat(result.restaurants()).allSatisfy(place -> {
+                assertThat(place.recommendationTier()).isEqualTo("VERIFIED_MENU_AVAILABLE");
+                assertThat(place.recommendationReasons()).noneMatch(reason -> reason.contains("1/3") || reason.contains("50:20:30")
+                        || reason.contains("기록 600") || reason.contains("1800 kcal") || reason.contains("2700 kcal"));
+                assertThat(place.recommendedMenus()).allSatisfy(menu -> assertThat(menu.reasons())
+                        .noneMatch(reason -> reason.contains("1/3") || reason.contains("50:20:30") || reason.contains("오늘 입력한 기록")));
+            });
+        }
+    }
+
+    @Test void discoveryMenusUseStableIdsNotConstantHealthScoresAndKeepThreeCardLimit() {
+        Entry a = menu("near", "a", 100, "10", "7.5", "3.333");
+        when(catalog.find("near")).thenReturn(List.of(menu("near", "d", 600, "60", "45", "20"),
+                menu("near", "c", 900, "90", "67.5", "30"), a, menu("near", "b", 1200, "120", "90", "40")));
+        var result = ranker.rankDiscovery(places(), context(1800, "TODAY_RECORDS", false));
+        assertThat(result.restaurants()).extracting(RestaurantRecommendation::placeId).containsExactly("far", "near");
+        assertThat(result.restaurants().get(1).recommendedMenus()).extracting(MenuRecommendation::menuId).containsExactly("a", "b", "c");
+        assertThat(result.restaurants().get(1).recommendedMenus().get(0).comparisonRef()).isEqualTo(OfficialMenuCatalog.comparisonRef(a));
+        assertThat(result.restaurants().get(1).recommendedMenus().get(0).comparisonRef()).matches("[a-f0-9]{64}");
+        assertThat(result.policy().verifiedMenuRestaurantCount()).isEqualTo(1);
+        assertThat(result.policy().criteria()).anyMatch(reason -> reason.contains("표시 메뉴 순서는 개인화 순위가 아니에요"));
+    }
+
+    @Test void discoveryUnknownPortionAndPartialNutritionStayNullWithoutAutomaticComparison() {
+        Entry partial = new Entry("far", "partial", "Synthetic official menu", null, "https://menus.example.com/menu",
+                TODAY, TODAY.plusDays(7), null, null, decimal("35"), null, "UNKNOWN", "https://menus.example.com/nutrition");
+        when(catalog.find("far")).thenReturn(List.of(partial));
+        var result = ranker.rankDiscovery(places(), context(1800, "TODAY_RECORDS", false));
+        assertThat(result.restaurants().get(0).recommendedMenus()).singleElement().satisfies(menu -> {
+            assertThat(menu.portion()).isNull(); assertThat(menu.portionStatus()).isEqualTo("UNKNOWN");
+            assertThat(menu.calories()).isNull(); assertThat(menu.carbohydrate()).isNull(); assertThat(menu.fat()).isNull();
+            assertThat(menu.protein()).isEqualByComparingTo("35"); assertThat(menu.nutritionStatus()).isEqualTo("PARTIAL");
+            assertThat(menu.reasons()).anyMatch(reason -> reason.contains("제공량은 공개되지"));
+        });
+        assertThat(result.policy().comparedMenuRestaurantCount()).isZero();
+    }
+
+    @Test void discoveryPreviewCannotOfferApprovedComparisonReference() {
+        Entry preview = new Entry("far", "preview", "Synthetic draft menu", "1 fixture serving", "https://menus.example.com/menu",
+                TODAY, TODAY.plusDays(7), decimal("600"), decimal("60"), decimal("45"), decimal("20"),
+                "KNOWN", "https://menus.example.com/nutrition", true);
+        when(catalog.find("far")).thenReturn(List.of(preview));
+        var result = ranker.rankDiscovery(places(), context(1800, "TODAY_RECORDS", false));
+        assertThat(result.restaurants().get(0).recommendedMenus()).singleElement().satisfies(menu -> {
+            assertThat(menu.developmentPreview()).isTrue(); assertThat(menu.comparisonRef()).isNull();
+            assertThat(menu.reasons()).anyMatch(reason -> reason.contains("개발용"));
+        });
+        assertThat(result.policy().criteria()).anyMatch(reason -> reason.contains("사용 검토 중"));
+    }
+
+    @Test void discoveryKeepsTwentyCandidatePoolAndHonestCoverageLimit() {
+        var candidates = java.util.stream.IntStream.range(0, 21)
+                .mapToObj(index -> rated("candidate-" + index, 1000 - index * 10, null, null)).toList();
+        var provider = new NearbyRestaurantsResponse("GOOGLE_PLACES", "Google Maps", "POPULARITY", candidates);
+        var result = ranker.rankDiscovery(provider, context(1800, "NONE", false));
+        assertThat(result.restaurants()).hasSize(20);
+        assertThat(result.restaurants()).extracting(RestaurantRecommendation::placeId)
+                .containsExactlyElementsOf(candidates.subList(0, 20).stream().map(NearbyRestaurantsResponse.Restaurant::placeId).toList());
+        assertThat(result.restaurants()).allSatisfy(place -> {
+            assertThat(place.recommendationTier()).isEqualTo("DISCOVERY_ONLY");
+            assertThat(place.recommendedMenus()).isEmpty();
+        });
+        assertThat(result.policy().criteria()).anyMatch(reason -> reason.contains("반경 내 모든 식당을 조회한 결과는 아니에요"));
+    }
+
     private void twoCompositions() {
         when(catalog.find("near")).thenReturn(List.of(menu("near", "low", 600, "90", "15", "20")));
         when(catalog.find("far")).thenReturn(List.of(menu("far", "high", 600, "60", "45", "20")));
