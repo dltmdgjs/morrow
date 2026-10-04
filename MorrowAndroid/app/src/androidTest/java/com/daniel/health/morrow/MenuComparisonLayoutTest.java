@@ -117,8 +117,8 @@ public final class MenuComparisonLayoutTest {
                     assertNotNull(findText(activity.getWindow().getDecorView(), "탄수화물 미확인 · 단백질 25.5 g · 지방 미확인"));
                     assertNotNull(findText(activity.getWindow().getDecorView(), "메뉴 출처 보기"));
                     if (preview) assertNotNull(findTag(activity.getWindow().getDecorView(), "menu-development-preview"));
-                    assertTrue(((TextView) findTag(activity.getWindow().getDecorView(), "restaurant-menu-comparison-status"))
-                            .getText().toString().contains("식당 검색은 계속 이용"));
+                    String status = ((TextView) findTag(activity.getWindow().getDecorView(), "restaurant-menu-comparison-status")).getText().toString();
+                    assertTrue(status.contains(preview ? "사용 검토 중인 개발용 자료" : "메뉴 자료는 연결되어 있지만"));
                     assertNull(findTag(activity.getWindow().getDecorView(), "menu-comparison-priority"));
                 });
                 assertNoLocationOrProviderRequest(host);
@@ -160,6 +160,63 @@ public final class MenuComparisonLayoutTest {
                 assertTrue(Double.isNaN(value.result.places.get(1).menus.get(0).carbohydrate));
             });
             assertReadable("화면 검증용 공식 메뉴 2 · 실제 추천 아님");
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    @Test public void menuNameComparisonKeepsUnknownNutritionAndTheExistingResultSurface() {
+        JsonObject data = fixture(false, true);
+        for (com.google.gson.JsonElement item : data.getAsJsonArray("restaurants")) {
+            JsonObject menu = item.getAsJsonObject().getAsJsonArray("recommendedMenus").get(0).getAsJsonObject();
+            menu.addProperty("portionStatus", "UNKNOWN"); menu.add("portion", com.google.gson.JsonNull.INSTANCE);
+            menu.addProperty("nutritionStatus", "UNAVAILABLE"); menu.add("nutritionSourceUrl", com.google.gson.JsonNull.INSTANCE);
+            for (String key : new String[]{"calories", "carbohydrate", "protein", "fat"}) menu.add(key, com.google.gson.JsonNull.INSTANCE);
+        }
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo()).check(matches(isEnabled()));
+            host.onActivity(activity -> {
+                NearbyRestaurantsActivity.NearbyState value = state(activity);
+                SurfaceSnapshot surface = new SurfaceSnapshot(activity);
+                assertEquals(2, value.comparisonRefs().size());
+                JsonObject result = comparison();
+                for (com.google.gson.JsonElement item : result.getAsJsonArray("rankings")) {
+                    JsonObject selection = item.getAsJsonObject(); selection.addProperty("comparisonBasis", "MENU_NAME");
+                    JsonArray reasons = new JsonArray(); reasons.add("메뉴명만 참고한 화면 검증용 선택 이유 · 실제 건강 조언 아님");
+                    reasons.add("영양 수치와 분량을 추정하지 않는 검증용 설명입니다."); selection.add("reasons", reasons);
+                }
+                value.aiResult = NearbyRestaurantsActivity.MenuComparisonResult.parse(result, value.comparisonRefs());
+                assertEquals("COMPARED", value.aiResult.status);
+                value.aiStage = NearbyRestaurantsActivity.AiStage.COMPARED; value.emitAi(); surface.assertUnchanged(activity);
+                assertNotNull(findText(activity.getWindow().getDecorView(), "메뉴명 기준 참고 · 2순위"));
+                assertNotNull(findTag(activity.getWindow().getDecorView(), "menu-comparison-basis-note"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "분량 미공개"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "영양 정보 미확인"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "열량 미확인"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "탄수화물 미확인 · 단백질 미확인 · 지방 미확인"));
+                assertNull(findText(activity.getWindow().getDecorView(), "열량 0 kcal"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "메뉴 출처 보기"));
+                assertEquals("fixture-first", value.selected.placeId);
+                assertTrue(Double.isNaN(value.result.places.get(0).menus.get(0).calories));
+                assertEquals("", value.result.places.get(0).menus.get(0).nutritionSourceUrl);
+                assertNull(value.aiRequest);
+            });
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    @Test public void unlinkedMenuDataIsNotDescribedAsTheRestaurantHavingNoMenu() {
+        JsonObject data = fixture(false, false);
+        for (com.google.gson.JsonElement item : data.getAsJsonArray("restaurants"))
+            item.getAsJsonObject().add("recommendedMenus", new JsonArray());
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo()).check(matches(isNotEnabled()));
+            host.onActivity(activity -> {
+                String message = ((TextView) findTag(activity.getWindow().getDecorView(), "restaurant-menu-comparison-status")).getText().toString();
+                assertTrue(message.contains("이번 검색 결과에 연결된 메뉴 자료가 없어요"));
+                assertTrue(message.contains("Google Maps의 메뉴 정보와는 별도로"));
+                assertFalse(message.contains("식당에 메뉴가 없"));
+                assertEquals(2, state(activity).result.places.size());
+            });
             assertNoLocationOrProviderRequest(host);
         }
     }

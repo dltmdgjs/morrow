@@ -60,7 +60,12 @@ public class MenuComparisonService {
     }
 
     private static boolean eligible(Entry menu) {
-        return menu != null && !menu.developmentPreview() && "KNOWN".equals(menu.portionStatus())
+        // Source approval, exact branch mapping and freshness are enforced by the catalog, not by nutrition availability.
+        return menu != null && !menu.developmentPreview();
+    }
+
+    private static boolean nutritionComparable(Entry menu) {
+        return "KNOWN".equals(menu.portionStatus()) && menu.portion() != null && !menu.portion().isBlank()
                 && (menu.calories() != null || menu.carbohydrate() != null || menu.protein() != null || menu.fat() != null);
     }
 
@@ -88,7 +93,14 @@ public class MenuComparisonService {
         List<MenuComparisonInput.Menu> menus = new ArrayList<>();
         for (int index = 0; index < refs.size(); index++) {
             String id = "M" + index; Entry menu = resolved.get(refs.get(index));
-            menus.add(new MenuComparisonInput.Menu(id, menu.name(), menu.portion(), menu.calories(), menu.carbohydrate(), menu.protein(), menu.fat()));
+            boolean quantitative = nutritionComparable(menu);
+            // Unknown portions cannot support quantitative comparisons even when a source reports some numbers.
+            menus.add(new MenuComparisonInput.Menu(id, menu.name(), menu.portion(), quantitative ? menu.calories() : null,
+                    quantitative ? menu.carbohydrate() : null, quantitative ? menu.protein() : null,
+                    quantitative ? menu.fat() : null, quantitative ? "NUTRITION_AVAILABLE" : "NAME_ONLY"));
+            evidence.add(new MenuComparisonInput.Evidence(id + "_NAME", id, "확인된 메뉴명은 ‘" + menu.name()
+                    + "’이에요. 실제 재료와 조리 방법은 주문 전에 확인해 주세요."));
+            if (!quantitative) continue;
             evidence.add(new MenuComparisonInput.Evidence(id + "_PORTION", id, "공식 ‘" + menu.portion() + "’ 기준 정보예요. 현재 판매 여부는 식당에서 확인해 주세요."));
             if (menu.calories() != null) evidence.add(new MenuComparisonInput.Evidence(id + "_CALORIES", id,
                     "이 메뉴의 공개 열량은 " + label(menu.calories()) + " kcal예요."));
@@ -129,13 +141,17 @@ public class MenuComparisonService {
             if (!ids.isArray() || ids.size() < 2 || ids.size() > 4) invalid();
             boolean own = false, personal = false; Set<String> used = new HashSet<>(); List<String> reasons = new ArrayList<>();
             String required = switch (focus) {
+                case "MENU_NAME" -> id + "_NAME";
                 case "INFORMATION" -> id + "_PORTION";
                 case "CALORIES" -> id + "_CALORIES";
                 case "PROTEIN" -> id + "_PROTEIN";
                 case "COMPOSITION" -> id + "_MACROS";
                 default -> throw new IllegalArgumentException("Unsupported comparison focus");
             };
+            Entry menu = resolved.get(refs.get(index));
+            if (!nutritionComparable(menu) && !"MENU_NAME".equals(focus)) invalid();
             reasons.add(switch (focus) {
+                case "MENU_NAME" -> "확인된 메뉴명과 기록을 참고한 선택지예요. 영양 수치를 비교한 결과는 아니에요.";
                 case "CALORIES" -> "공개 열량과 기록을 함께 살펴볼 메뉴로 골랐어요.";
                 case "PROTEIN" -> "공개 단백질 정보와 기록을 함께 살펴볼 메뉴로 골랐어요.";
                 case "COMPOSITION" -> "공개 영양 구성과 기록을 함께 살펴볼 메뉴로 골랐어요.";
@@ -144,14 +160,17 @@ public class MenuComparisonService {
             for (JsonNode value : ids) {
                 String factId = string(value); var fact = facts.get(factId);
                 if (fact == null || !used.add(factId) || !fact.optionId().isEmpty() && !fact.optionId().equals(id)) invalid();
+                if ("MENU_NAME".equals(focus) && !fact.optionId().isEmpty() && !factId.equals(id + "_NAME")) invalid();
                 own |= fact.optionId().equals(id); personal |= fact.optionId().isEmpty(); reasons.add(fact.text());
             }
             if (!own || !personal || !used.contains(required)) invalid();
-            Entry menu = resolved.get(refs.get(index));
             List<String> limitations = new ArrayList<>(List.of("입력한 기록과 공개 메뉴 정보를 비교한 선택지이며 식사 처방은 아니에요."));
-            if (menu.calories() == null || menu.carbohydrate() == null || menu.protein() == null || menu.fat() == null)
+            if ("MENU_NAME".equals(focus))
+                limitations.add("메뉴명 기준 참고예요. 열량·탄단지·분량·알레르기 안전성을 메뉴명만으로 판단하지 않았어요.");
+            else if (menu.calories() == null || menu.carbohydrate() == null || menu.protein() == null || menu.fat() == null)
                 limitations.add("일부 영양정보는 공개되지 않았어요. 미공개 값은 추정하지 않았어요.");
-            rankings.add(new MenuComparisonResponse.Ranking(refs.get(index), List.copyOf(reasons), List.copyOf(limitations)));
+            rankings.add(new MenuComparisonResponse.Ranking(refs.get(index), List.copyOf(reasons), List.copyOf(limitations),
+                    "MENU_NAME".equals(focus) ? "MENU_NAME" : "NUTRITION"));
         }
         return List.copyOf(rankings);
     }

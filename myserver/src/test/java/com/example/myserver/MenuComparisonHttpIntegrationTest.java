@@ -24,6 +24,8 @@ import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -127,6 +129,7 @@ class MenuComparisonHttpIntegrationTest {
                 .andExpect(jsonPath("$.inputMenuCount").value(1))
                 .andExpect(jsonPath("$.comparedMenuCount").value(1))
                 .andExpect(jsonPath("$.rankings[0].comparisonRef").value(reference))
+                .andExpect(jsonPath("$.rankings[0].comparisonBasis").value("NUTRITION"))
                 .andExpect(jsonPath("$.rankings[0].reasons[1]").value(org.hamcrest.Matchers.containsString("1800 kcal")))
                 .andExpect(jsonPath("$.rankings[0].reasons[2]").value(org.hamcrest.Matchers.containsString("1 official portion")))
                 .andReturn();
@@ -141,6 +144,7 @@ class MenuComparisonHttpIntegrationTest {
         assertThat(input.getValue().menus()).singleElement().satisfies(menu -> {
             assertThat(menu.optionId()).isEqualTo("M0"); assertThat(menu.officialName()).isEqualTo("Synthetic official meal");
             assertThat(menu.calories()).isEqualByComparingTo("600");
+            assertThat(menu.comparisonMode()).isEqualTo("NUTRITION_AVAILABLE");
         });
         assertThat(json.writeValueAsString(input.getValue())).doesNotContain("synthetic-google-place", "menus.example.com",
                 reference, "Synthetic private", "@example.invalid", "\"memberId\"", "\"placeId\"", "\"latitude\"",
@@ -154,6 +158,98 @@ class MenuComparisonHttpIntegrationTest {
         FoodRecord unchanged = foods.findById(foodId).orElseThrow();
         assertThat(unchanged.getCalories()).isEqualTo(600); assertThat(unchanged.getProtein()).isEqualByComparingTo("15");
         assertThat(unchanged.getFoodName()).isEqualTo("Synthetic private food name");
+    }
+
+    @Test void confirmedMenuNameWithoutPortionOrNutritionCanBeComparedWithoutInventingNumbers() throws Exception {
+        Member owner = member(true);
+        useNameOnlyMenu(null, null, null, null);
+        when(generator.generate(any())).thenReturn(modelSelection("MENU_NAME", List.of("C_GOAL", "M0_NAME")));
+        long memberCount = members.count(), foodCount = foods.count(), exerciseCount = exercises.count();
+        long weightCount = weights.count(), chatCount = messages.count(), rewardCount = rewards.count();
+
+        var result = compare(owner, validInput()).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.status").value("COMPARED"))
+                .andExpect(jsonPath("$.inputMenuCount").value(1))
+                .andExpect(jsonPath("$.comparedMenuCount").value(1))
+                .andExpect(jsonPath("$.rankings[0].comparisonRef").value(reference))
+                .andExpect(jsonPath("$.rankings[0].comparisonBasis").value("MENU_NAME"))
+                .andExpect(jsonPath("$.rankings[0].reasons[2]").value(org.hamcrest.Matchers.containsString(entry.name())))
+                .andExpect(jsonPath("$.rankings[0].limitations[1]").value(org.hamcrest.Matchers.containsString("메뉴명 기준")))
+                .andReturn();
+        var input = ArgumentCaptor.forClass(MenuComparisonInput.class);
+        verify(generator, times(1)).generate(input.capture());
+        verify(catalog, times(2)).comparisonEntries(List.of(reference));
+        verifyNoInteractions(places);
+        assertThat(input.getValue().menus()).singleElement().satisfies(menu -> {
+            assertThat(menu.officialName()).isEqualTo(entry.name());
+            assertThat(menu.comparisonMode()).isEqualTo("NAME_ONLY");
+            assertThat(menu.portion()).isNull(); assertThat(menu.calories()).isNull();
+            assertThat(menu.carbohydrate()).isNull(); assertThat(menu.protein()).isNull(); assertThat(menu.fat()).isNull();
+        });
+        assertThat(input.getValue().evidence()).extracting(MenuComparisonInput.Evidence::id)
+                .contains("C_GOAL", "M0_NAME").doesNotContain("M0_PORTION", "M0_CALORIES", "M0_PROTEIN", "M0_MACROS", "M0_WITH_TODAY");
+        assertThat(json.writeValueAsString(input.getValue())).doesNotContain("synthetic-google-place", "menus.example.com",
+                reference, "\"placeId\"", "\"latitude\"", "\"longitude\"", "\"rating\"", "\"photos\"");
+        assertThat(result.getResponse().getContentAsString()).doesNotContain("selections", "evidenceIds", "M0_NAME");
+        entities.flush(); entities.clear();
+        assertThat(members.count()).isEqualTo(memberCount); assertThat(foods.count()).isEqualTo(foodCount);
+        assertThat(exercises.count()).isEqualTo(exerciseCount); assertThat(weights.count()).isEqualTo(weightCount);
+        assertThat(messages.count()).isEqualTo(chatCount); assertThat(rewards.count()).isEqualTo(rewardCount);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"INFORMATION", "CALORIES", "PROTEIN", "COMPOSITION"})
+    void nameOnlyMenuCannotBePublishedUnderAnyQuantitativeFocus(String focus) throws Exception {
+        Member owner = member(true);
+        useNameOnlyMenu(null, null, null, null);
+        // Each case has an isolated member/Mockito fixture and keeps the real per-member limiter intact.
+        // Valid personal/name evidence cannot make an unsupported quantitative focus trustworthy.
+        when(generator.generate(any())).thenReturn(modelSelection(focus, List.of("C_GOAL", "M0_NAME")));
+        compare(owner, validInput()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UNAVAILABLE"))
+                .andExpect(jsonPath("$.rankings").isEmpty());
+        verify(generator, times(1)).generate(any()); verifyNoInteractions(places);
+    }
+
+    @Test void unknownPortionWithReportedNutritionStillSendsOnlyMenuNameFacts() throws Exception {
+        useNameOnlyMenu(decimal("600"), decimal("60"), decimal("45"), decimal("20"));
+        when(generator.generate(any())).thenReturn(modelSelection("MENU_NAME", List.of("C_TODAY", "M0_NAME")));
+        compare(member(true), validInput()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPARED"))
+                .andExpect(jsonPath("$.rankings[0].comparisonBasis").value("MENU_NAME"));
+        var input = ArgumentCaptor.forClass(MenuComparisonInput.class);
+        verify(generator, times(1)).generate(input.capture());
+        assertThat(input.getValue().menus()).singleElement().satisfies(menu -> {
+            assertThat(menu.comparisonMode()).isEqualTo("NAME_ONLY");
+            assertThat(menu.calories()).isNull(); assertThat(menu.carbohydrate()).isNull();
+            assertThat(menu.protein()).isNull(); assertThat(menu.fat()).isNull();
+        });
+        assertThat(input.getValue().evidence()).extracting(MenuComparisonInput.Evidence::id)
+                .doesNotContain("M0_PORTION", "M0_CALORIES", "M0_PROTEIN", "M0_MACROS", "M0_WITH_TODAY");
+        verifyNoInteractions(places);
+    }
+
+    @Test void nameOnlyComparisonDoesNotBypassPreviewOrUnapprovedSourceResolution() throws Exception {
+        Member owner = member(true);
+        useNameOnlyMenu(null, null, null, null);
+        Entry preview = new Entry(entry.placeId(), entry.menuId(), entry.name(), entry.portion(), entry.sourceUrl(),
+                entry.checkedAt(), entry.expiresAt(), entry.calories(), entry.carbohydrate(), entry.protein(), entry.fat(),
+                entry.portionStatus(), entry.nutritionSourceUrl(), true);
+        assertThat(OfficialMenuCatalog.comparisonRef(preview)).isNull();
+        // Adversarially returning a preview for an otherwise valid ref must still be rejected by the service.
+        when(catalog.comparisonEntries(any())).thenReturn(Map.of(reference, preview));
+        compare(owner, validInput()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("NO_ELIGIBLE_MENUS"))
+                .andExpect(jsonPath("$.comparedMenuCount").value(0))
+                .andExpect(jsonPath("$.rankings").isEmpty());
+        // The catalog omits an unapproved source; a menu-name fallback must not replace it or call a provider.
+        when(catalog.comparisonEntries(any())).thenReturn(Map.of());
+        compare(owner, validInput()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("NO_ELIGIBLE_MENUS"))
+                .andExpect(jsonPath("$.comparedMenuCount").value(0))
+                .andExpect(jsonPath("$.rankings").isEmpty());
+        verifyNoInteractions(generator, places);
     }
 
     @Test void missingOrExpiredReferenceDoesNotCallModelOrReplaceWithDifferentMenu() throws Exception {
@@ -195,6 +291,16 @@ class MenuComparisonHttpIntegrationTest {
         return mvc.perform(post(path(owner)).with(asMember(owner.getId())).contentType(MediaType.APPLICATION_JSON).content(input));
     }
     private String validInput() throws Exception { return json.writeValueAsString(Map.of("menuRefs", List.of(reference), "consentVersion", 1)); }
+    private void useNameOnlyMenu(BigDecimal calories, BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat) {
+        entry = new Entry("synthetic-google-place", "synthetic-confirmed-name-only", "검수용 닭고기 채소 메뉴", null,
+                "https://menus.example.com/name-only", TODAY, TODAY.plusDays(7), calories,
+                carbohydrate, protein, fat, "UNKNOWN", null, false);
+        reference = OfficialMenuCatalog.comparisonRef(entry);
+        when(catalog.comparisonEntries(any())).thenReturn(Map.of(reference, entry));
+    }
+    private String modelSelection(String focus, List<String> evidenceIds) throws Exception {
+        return json.writeValueAsString(Map.of("selections", List.of(Map.of("optionId", "M0", "evidenceIds", evidenceIds, "focus", focus))));
+    }
     private static String path(Member owner) { return "/api/members/" + owner.getId() + "/dining/menu-comparisons"; }
     private Member member(boolean complete) {
         String email = "menu-comparison-" + UUID.randomUUID() + "@example.invalid";

@@ -54,14 +54,56 @@ public final class MenuComparisonUiDataTest {
         assertFalse(new NearbyRestaurantsActivity.Menu(expired).eligibleComparisonRef());
     }
 
-    @Test public void unpublishedPortionOrNutritionIsDisplayedButNotSentForComparison() {
+    @Test public void issuedRefsAllowUnpublishedPortionOrNutritionWithoutInventingValues() {
         JsonObject unknownPortion = menu(1, false);
         unknownPortion.addProperty("portionStatus", "UNKNOWN"); unknownPortion.add("portion", com.google.gson.JsonNull.INSTANCE);
         JsonObject unknownNutrition = menu(2, false); unknownNutrition.addProperty("nutritionStatus", "UNAVAILABLE");
-        assertFalse(new NearbyRestaurantsActivity.Menu(unknownPortion).eligibleComparisonRef());
-        assertFalse(new NearbyRestaurantsActivity.Menu(unknownNutrition).eligibleComparisonRef());
+        assertTrue(new NearbyRestaurantsActivity.Menu(unknownPortion).eligibleComparisonRef());
+        assertTrue(new NearbyRestaurantsActivity.Menu(unknownNutrition).eligibleComparisonRef());
         assertEquals(450.5, new NearbyRestaurantsActivity.Menu(unknownPortion).calories, 0.0);
+        assertTrue(Double.isNaN(new NearbyRestaurantsActivity.Menu(unknownNutrition).calories));
+        JsonObject onlyName = nameOnlyMenu(4, false);
+        NearbyRestaurantsActivity.Menu parsed = NearbyRestaurantsActivity.Menu.parse(onlyName);
+        assertNotNull(parsed); assertTrue(parsed.eligibleComparisonRef());
+        assertEquals("UNKNOWN", parsed.portionStatus); assertEquals("", parsed.portion);
+        assertEquals("", parsed.nutritionSourceUrl);
+        for (double value : new double[]{parsed.calories, parsed.carbohydrate, parsed.protein, parsed.fat}) assertTrue(Double.isNaN(value));
+        assertFalse(NearbyRestaurantsActivity.Menu.parse(nameOnlyMenu(5, true)).eligibleComparisonRef());
+        onlyName.remove("comparisonRef");
+        assertFalse(NearbyRestaurantsActivity.Menu.parse(onlyName).eligibleComparisonRef());
         assertTrue(new NearbyRestaurantsActivity.Menu(menu(3, false)).eligibleComparisonRef());
+    }
+
+    @Test public void comparisonBasisIsOptionalAndTypedWithoutInferringFactsFromLegacyResponses() {
+        JsonObject legacy = comparison(ref(1));
+        NearbyRestaurantsActivity.MenuComparisonRanking original = NearbyRestaurantsActivity.MenuComparisonResult
+                .parse(legacy, Collections.singletonList(ref(1))).rankings.get(0);
+        assertEquals("", original.comparisonBasis); assertEquals("내 기록 비교 · 1순위", original.priorityLabel());
+        for (String basis : Arrays.asList("MENU_NAME", "NUTRITION")) {
+            JsonObject data = comparison(ref(1)); data.getAsJsonArray("rankings").get(0).getAsJsonObject().addProperty("comparisonBasis", basis);
+            NearbyRestaurantsActivity.MenuComparisonResult parsed = NearbyRestaurantsActivity.MenuComparisonResult.parse(data, Collections.singletonList(ref(1)));
+            assertEquals("COMPARED", parsed.status); assertEquals(basis, parsed.rankings.get(0).comparisonBasis);
+            assertEquals(basis.equals("MENU_NAME") ? "메뉴명 기준 참고 · 1순위" : "내 기록 비교 · 1순위", parsed.rankings.get(0).priorityLabel());
+        }
+        for (com.google.gson.JsonElement invalid : Arrays.asList(com.google.gson.JsonNull.INSTANCE,
+                new com.google.gson.JsonPrimitive(false), new com.google.gson.JsonPrimitive(1), new JsonObject(), new JsonArray(),
+                new com.google.gson.JsonPrimitive(""), new com.google.gson.JsonPrimitive("NAME_ONLY"),
+                new com.google.gson.JsonPrimitive(" MENU_NAME "), new com.google.gson.JsonPrimitive("menu_name"))) {
+            JsonObject data = comparison(ref(1)); data.getAsJsonArray("rankings").get(0).getAsJsonObject().add("comparisonBasis", invalid);
+            assertEquals("UNAVAILABLE", NearbyRestaurantsActivity.MenuComparisonResult.parse(data, Collections.singletonList(ref(1))).status);
+        }
+    }
+
+    @Test public void unavailableComparisonExplainsMissingLinksPreviewAndUnusableRefsSeparately() {
+        String noLinks = state(restaurants()).unavailableComparisonMessage();
+        assertTrue(noLinks.contains("연결된 메뉴 자료가 없어요")); assertTrue(noLinks.contains("Google Maps의 메뉴 정보와는 별도로"));
+        String pending = state(restaurants(nameOnlyMenu(1, true))).unavailableComparisonMessage();
+        assertTrue(pending.contains("사용 검토 중인 개발용 자료")); assertFalse(pending.contains("메뉴 자료가 없어요"));
+        JsonObject approvedWithoutRef = nameOnlyMenu(2, false); approvedWithoutRef.remove("comparisonRef");
+        String missingRef = state(restaurants(approvedWithoutRef)).unavailableComparisonMessage();
+        assertTrue(missingRef.contains("메뉴 자료는 연결되어 있지만")); assertTrue(missingRef.contains("비교 정보가 없어요"));
+        assertFalse(missingRef.contains("사용 검토 중"));
+        assertEquals(missingRef, state(restaurants(nameOnlyMenu(1, true), approvedWithoutRef)).unavailableComparisonMessage());
     }
 
     @Test public void arrayOrderDefinesPriorityAndComparisonNeverChangesOfficialFactsOrGoogleOrder() {
@@ -167,6 +209,13 @@ public final class MenuComparisonUiDataTest {
         data.addProperty("protein", 25.5); data.addProperty("sourceUrl", "https://menu.example.invalid/facts");
         data.addProperty("checkedAt", LocalDate.now().toString()); data.addProperty("expiresAt", LocalDate.now().plusDays(30).toString());
         data.addProperty("comparisonRef", ref(id)); data.addProperty("developmentPreview", preview); return data;
+    }
+    private static JsonObject nameOnlyMenu(int id, boolean preview) {
+        JsonObject data = menu(id, preview);
+        data.addProperty("portionStatus", "UNKNOWN"); data.add("portion", com.google.gson.JsonNull.INSTANCE);
+        data.addProperty("nutritionStatus", "UNAVAILABLE"); data.add("nutritionSourceUrl", com.google.gson.JsonNull.INSTANCE);
+        for (String key : Arrays.asList("calories", "carbohydrate", "protein", "fat")) data.add(key, com.google.gson.JsonNull.INSTANCE);
+        return data;
     }
     private static JsonObject restaurants(JsonObject... menus) {
         JsonObject data = new JsonObject(); data.addProperty("ranking", "POPULARITY"); JsonArray places = new JsonArray();
