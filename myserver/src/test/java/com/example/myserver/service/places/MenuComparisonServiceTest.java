@@ -34,6 +34,7 @@ class MenuComparisonServiceTest {
         assertThat(response.comparedMenuCount()).isEqualTo(1);
         assertThat(response.rankings()).hasSize(1);
         assertThat(response.rankings().get(0).comparisonRef()).isEqualTo(ref);
+        assertThat(response.rankings().get(0).comparisonBasis()).isEqualTo("NUTRITION");
         var capture = org.mockito.ArgumentCaptor.forClass(MenuComparisonInput.class);
         verify(generator, times(1)).generate(capture.capture());
         String payload = json.writeValueAsString(capture.getValue());
@@ -60,17 +61,64 @@ class MenuComparisonServiceTest {
         assertThatThrownBy(() -> service.compare(1L, new MenuComparisonRequest(List.of(ref, ref), 1))).isInstanceOf(RuntimeException.class);
         verifyNoInteractions(generator, contexts, catalog);
     }
-    @Test void unknownExpiredOrHeldReferencesAndUnknownPortionNeverCallModel() {
+    @Test void unknownExpiredOrHeldReferencesNeverCallModel() {
         when(catalog.comparisonEntries(any())).thenReturn(Map.of());
         assertThat(service.compare(1L, request(ref)).status()).isEqualTo("NO_ELIGIBLE_MENUS");
-        Entry unknown = menu("b", "Partial synthetic meal", null, "UNKNOWN", false);
-        String unknownRef = OfficialMenuCatalog.comparisonRef(unknown);
-        when(catalog.comparisonEntries(any())).thenReturn(Map.of(unknownRef, unknown));
-        assertThat(service.compare(1L, request(unknownRef)).status()).isEqualTo("NO_ELIGIBLE_MENUS");
         Entry preview = menu("c", "Held synthetic meal", "1 portion", "KNOWN", true);
         when(catalog.comparisonEntries(any())).thenReturn(Map.of(ref, preview));
         assertThat(service.compare(1L, request(ref)).status()).isEqualTo("NO_ELIGIBLE_MENUS");
         verifyNoInteractions(generator, contexts);
+    }
+    @Test void confirmedNameWithoutPortionOrNutritionSupportsQualitativeComparisonWithoutInventingNumbers() {
+        Entry namesOnly = new Entry("own-branch", "name-only", "닭구이 정식 · 합성 메뉴", null,
+                "https://menus.example.com/item", DAY, DAY.plusDays(7), null, null, null, null, "UNKNOWN", null, false);
+        String nameRef = OfficialMenuCatalog.comparisonRef(namesOnly);
+        when(catalog.comparisonEntries(any())).thenReturn(Map.of(nameRef, namesOnly));
+        when(generator.generate(any())).thenReturn(nameOutput("M0", "C_TODAY", "M0_NAME"));
+        var result = service.compare(1L, request(nameRef));
+        assertThat(result.status()).isEqualTo("COMPARED");
+        assertThat(result.rankings().get(0).comparisonBasis()).isEqualTo("MENU_NAME");
+        assertThat(result.rankings().get(0).reasons()).anyMatch(value -> value.contains(namesOnly.name()));
+        assertThat(result.rankings().get(0).limitations()).anyMatch(value -> value.contains("메뉴명 기준"));
+        var capture = org.mockito.ArgumentCaptor.forClass(MenuComparisonInput.class); verify(generator).generate(capture.capture());
+        var input = capture.getValue(); var option = input.menus().get(0);
+        assertThat(option.comparisonMode()).isEqualTo("NAME_ONLY");
+        assertThat(option.portion()).isNull(); assertThat(option.calories()).isNull();
+        assertThat(option.carbohydrate()).isNull(); assertThat(option.protein()).isNull(); assertThat(option.fat()).isNull();
+        assertThat(input.evidence()).extracting(MenuComparisonInput.Evidence::id).contains("M0_NAME", "C_TODAY")
+                .doesNotContain("M0_CALORIES", "M0_PROTEIN", "M0_MACROS", "M0_PORTION", "M0_WITH_TODAY");
+    }
+    @Test void unknownPortionDoesNotLetPublishedNumbersBecomeQuantitativeEvidence() {
+        Entry unknown = menu("b", "Partial synthetic meal", null, "UNKNOWN", false);
+        String unknownRef = OfficialMenuCatalog.comparisonRef(unknown);
+        when(catalog.comparisonEntries(any())).thenReturn(Map.of(unknownRef, unknown));
+        when(generator.generate(any())).thenReturn(nameOutput("M0", "C_GOAL", "M0_NAME"));
+        assertThat(service.compare(1L, request(unknownRef)).status()).isEqualTo("COMPARED");
+        var capture = org.mockito.ArgumentCaptor.forClass(MenuComparisonInput.class); verify(generator).generate(capture.capture());
+        assertThat(capture.getValue().menus().get(0).comparisonMode()).isEqualTo("NAME_ONLY");
+        assertThat(capture.getValue().menus().get(0).calories()).isNull();
+        assertThat(capture.getValue().menus().get(0).protein()).isNull();
+        assertThat(unknown.calories()).isEqualByComparingTo("500"); // Original published facts are never overwritten.
+        when(generator.generate(any())).thenReturn("{\"selections\":[{\"optionId\":\"M0\",\"evidenceIds\":[\"C_GOAL\",\"M0_NAME\"],\"focus\":\"CALORIES\"}]}");
+        assertThat(service.compare(1L, request(unknownRef)).status()).isEqualTo("UNAVAILABLE");
+    }
+    @Test void knownPortionWithoutAnyNutritionIsAlsoNameOnly() {
+        Entry namesOnly = new Entry("own-branch", "portion-no-nutrition", "확인된 합성 정식", "1 portion",
+                "https://menus.example.com/item", DAY, DAY.plusDays(7), null, null, null, null, "KNOWN", null, false);
+        String nameRef = OfficialMenuCatalog.comparisonRef(namesOnly);
+        when(catalog.comparisonEntries(any())).thenReturn(Map.of(nameRef, namesOnly));
+        when(generator.generate(any())).thenReturn(nameOutput("M0", "C_GOAL", "M0_NAME"));
+        assertThat(service.compare(1L, request(nameRef)).rankings().get(0).comparisonBasis()).isEqualTo("MENU_NAME");
+        when(generator.generate(any())).thenReturn(output("M0", "C_GOAL", "M0_PORTION"));
+        assertThat(service.compare(1L, request(nameRef)).status()).isEqualTo("UNAVAILABLE");
+    }
+    @Test void nameFocusCannotSmuggleNutritionEvidenceEvenWhenNumbersAreAvailable() {
+        when(generator.generate(any())).thenReturn(nameOutput("M0", "C_GOAL", "M0_NAME"));
+        assertThat(service.compare(1L, request(ref)).rankings().get(0).comparisonBasis()).isEqualTo("MENU_NAME");
+        when(generator.generate(any())).thenReturn("{\"selections\":[{\"optionId\":\"M0\",\"evidenceIds\":[\"C_GOAL\",\"M0_NAME\",\"M0_PROTEIN\"],\"focus\":\"MENU_NAME\"}]}");
+        assertThat(service.compare(1L, request(ref)).status()).isEqualTo("UNAVAILABLE");
+        when(generator.generate(any())).thenReturn(nameOutput("M0", "C_GOAL", "M99_NAME"));
+        assertThat(service.compare(1L, request(ref)).status()).isEqualTo("UNAVAILABLE");
     }
     @Test void goalNeedsReviewDoesNotCallModel() {
         when(contexts.create(1L)).thenReturn(context(false, 0, "GOAL_REVIEW_REQUIRED"));
@@ -131,6 +179,9 @@ class MenuComparisonServiceTest {
     static MenuComparisonRequest request(String ref) { return new MenuComparisonRequest(List.of(ref), 1); }
     static String output(String option, String context, String fact) { return "{\"selections\":[{\"optionId\":\"" + option
             + "\",\"evidenceIds\":[\"" + context + "\",\"" + fact + "\"],\"focus\":\"INFORMATION\"}]}"; }
+    static String nameOutput(String option, String context, String fact) {
+        return output(option, context, fact).replace("INFORMATION", "MENU_NAME");
+    }
     static Entry menu(String id, String name, String portion, String portionStatus, boolean preview) {
         return new Entry("own-branch-" + id, id, name, portion, "https://menus.example.com/item", DAY, DAY.plusDays(7),
                 new BigDecimal("500"), new BigDecimal("50"), new BigDecimal("30"), new BigDecimal("15"), portionStatus, null, preview);

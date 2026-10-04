@@ -449,12 +449,12 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         section.addView(text(this, "내 기록으로 메뉴 비교", 14, INK, true));
         List<String> refs = state.comparisonRefs();
         String message;
-        if (refs.isEmpty()) message = "현재 결과에는 기록으로 비교할 수 있는 공식 메뉴가 없어요. 검토 중인 자료는 제외되며, 식당 검색은 계속 이용할 수 있어요.";
+        if (refs.isEmpty()) message = state.unavailableComparisonMessage();
         else switch (state.aiStage) {
             case CONSENT: message = "전송 내용을 확인한 뒤 선택해 주세요. 동의하지 않아도 검색할 수 있어요."; break;
             case COMPARING: message = "목표와 식사 기록을 참고해 메뉴를 비교하고 있어요…"; break;
             case COMPARED: message = "메뉴 " + state.aiResult.comparedMenuCount + "개를 비교했어요. 선택된 메뉴의 순위와 이유를 카드에서 확인해 주세요."; break;
-            case NO_ELIGIBLE_MENUS: message = "지금 비교 가능한 공식 메뉴가 없어요. 검색을 새로 하거나 메뉴 출처를 확인해 주세요."; break;
+            case NO_ELIGIBLE_MENUS: message = "연결된 메뉴 자료를 지금 비교에 사용할 수 없어요. 메뉴 출처를 확인하거나 식당을 다시 검색해 주세요."; break;
             case REVIEW_REQUIRED: message = "저장한 목표와 식사 기록을 먼저 확인해 주세요. 식당 검색과 메뉴 정보는 그대로 이용할 수 있어요."; break;
             case UNAVAILABLE: message = "지금은 메뉴를 비교할 수 없어요. 식당 검색과 공식 메뉴 정보는 계속 이용할 수 있어요."; break;
             case ERROR: message = state.aiError; break;
@@ -810,11 +810,16 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         annotation.removeAllViews();
         MenuComparisonRanking comparison = state.aiStage == AiStage.COMPARED ? state.aiResult.forRef(menu.comparisonRef) : null;
         if (comparison != null) {
-            TextView priority = text(this, "내 기록 비교 · " + comparison.priority + "순위", 11, BLUE, true);
+            TextView priority = text(this, comparison.priorityLabel(), 11, BLUE, true);
             priority.setTag("menu-comparison-priority");
             priority.setPadding(dp(this, 8), dp(this, 5), dp(this, 8), dp(this, 5));
             priority.setBackground(round(this, SOFT, 8, 0));
             add(annotation, priority, 7);
+            if ("MENU_NAME".equals(comparison.comparisonBasis)) {
+                TextView basis = text(this, "메뉴명만 참고한 안내예요. 영양값과 분량을 비교한 결과는 아니에요.", 11, MUTED, false);
+                basis.setTag("menu-comparison-basis-note");
+                add(annotation, basis, 5);
+            }
             for (int index = 0; index < Math.min(3, comparison.reasons.size()); index++) {
                 TextView reason = text(this, comparison.reasons.get(index), 12, INK, false);
                 reason.setTag("menu-comparison-reason"); reason.setMaxLines(3);
@@ -1159,6 +1164,17 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 if (refs.size() == 60) return Collections.unmodifiableList(new ArrayList<>(refs));
             }
             return Collections.unmodifiableList(new ArrayList<>(refs));
+        }
+        String unavailableComparisonMessage() {
+            int menus = 0;
+            boolean hasNonPreview = false;
+            for (Place place : result.places) for (Menu menu : place.menus) {
+                menus++;
+                if (!menu.developmentPreview) hasNonPreview = true;
+            }
+            if (menus == 0) return "이번 검색 결과에 연결된 메뉴 자료가 없어요. Google Maps의 메뉴 정보와는 별도로 확인된 메뉴 자료를 연결합니다. 식당 검색은 계속 이용할 수 있어요.";
+            if (!hasNonPreview) return "표시된 메뉴는 사용 검토 중인 개발용 자료라 비교하지 않아요. 식당 검색과 메뉴 확인은 계속 이용할 수 있어요.";
+            return "메뉴 자료는 연결되어 있지만 지금 사용할 수 있는 비교 정보가 없어요. 메뉴 출처를 확인하거나 식당을 다시 검색해 주세요. 식당 검색은 계속 이용할 수 있어요.";
         }
         boolean sameComparisonSelection(int generation, long memberId, List<String> refs) {
             return !cleared && aiForeground && consented && stage == Stage.RESULTS && aiGeneration == generation
@@ -1522,10 +1538,17 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 JsonObject data = item.getAsJsonObject();
                 String ref = textual(data, "comparisonRef");
                 if (!ref.matches("[0-9a-f]{64}") || !allowed.contains(ref) || !seen.add(ref)) return empty();
+                String basis = "";
+                if (data.has("comparisonBasis")) {
+                    JsonElement supplied = data.get("comparisonBasis");
+                    if (supplied == null || !supplied.isJsonPrimitive() || !supplied.getAsJsonPrimitive().isString()) return empty();
+                    basis = supplied.getAsString();
+                    if (!"MENU_NAME".equals(basis) && !"NUTRITION".equals(basis)) return empty();
+                }
                 List<String> reasons = comparisonLines(data, "reasons", true, 5);
                 List<String> limitations = comparisonLines(data, "limitations", false, 3);
                 if (reasons == null || limitations == null) return empty();
-                rankings.add(new MenuComparisonRanking(ref, rankings.size() + 1, reasons, limitations));
+                rankings.add(new MenuComparisonRanking(ref, rankings.size() + 1, basis, reasons, limitations));
             }
             if (rankings.size() > compared) return empty();
             return new MenuComparisonResult(status, input, compared, rankings);
@@ -1546,14 +1569,18 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     }
 
     static final class MenuComparisonRanking {
-        final String comparisonRef;
+        final String comparisonRef, comparisonBasis;
         final int priority;
         final List<String> reasons, limitations;
         MenuComparisonRanking(String ref, int priority, List<String> reasons, List<String> limitations) {
-            this.comparisonRef = ref; this.priority = priority;
+            this(ref, priority, "", reasons, limitations);
+        }
+        MenuComparisonRanking(String ref, int priority, String basis, List<String> reasons, List<String> limitations) {
+            this.comparisonRef = ref; this.priority = priority; this.comparisonBasis = basis;
             this.reasons = Collections.unmodifiableList(new ArrayList<>(reasons));
             this.limitations = Collections.unmodifiableList(new ArrayList<>(limitations));
         }
+        String priorityLabel() { return ("MENU_NAME".equals(comparisonBasis) ? "메뉴명 기준 참고" : "내 기록 비교") + " · " + priority + "순위"; }
     }
 
     static final class Menu {
@@ -1586,8 +1613,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         boolean completeNutrition() { return Double.isFinite(calories) && Double.isFinite(carbohydrate) && Double.isFinite(protein) && Double.isFinite(fat); }
         boolean eligibleComparisonRef() {
-            if (developmentPreview || comparisonRef.isEmpty() || !"KNOWN".equals(portionStatus) || portion.trim().isEmpty()
-                    || !(Double.isFinite(calories) || Double.isFinite(carbohydrate) || Double.isFinite(protein) || Double.isFinite(fat))) return false;
+            if (developmentPreview || comparisonRef.isEmpty()) return false;
             try { LocalDate today = LocalDate.now(); return !LocalDate.parse(checkedAt).isAfter(today) && !LocalDate.parse(expiresAt).isBefore(today); }
             catch (RuntimeException invalidDate) { return false; }
         }
