@@ -1,0 +1,18 @@
+{
+  "coverageSchemaVersion": 1,
+  "catalogVersion": "synthetic-example-2026-10-04.1",
+  "reviewedAt": "2026-10-04",
+  "brands": [{
+    "brandId": "fixture-brand",
+    "inventoryComplete": true,
+    "inventorySources": ["https://menus.example.com/fixtures/menus"],
+    "items": [
+      {"inventoryId": "fixture:a", "name": "Synthetic fixture meal A", "category": "meal", "sourceUrl": "https://menus.example.com/fixtures/menus", "disposition": "INCLUDED", "catalogMenuId": "fixture-full", "reason": "Synthetic included example, not real menu data"},
+      {"inventoryId": "fixture:b", "name": "Synthetic fixture meal B", "category": "meal", "sourceUrl": "https://menus.example.com/fixtures/menus", "disposition": "INCLUDED", "catalogMenuId": "fixture-partial", "reason": "Synthetic partial-nutrition example, not real menu data"},
+      {"inventoryId": "fixture:c", "name": "Synthetic fixture meal C", "category": "meal", "sourceUrl": "https://menus.example.com/fixtures/menus", "disposition": "INCLUDED", "catalogMenuId": "fixture-unknown", "reason": "Synthetic unknown-nutrition example, not real menu data"},
+      {"inventoryId": "fixture:drink", "name": "Synthetic drink", "category": "drink", "sourceUrl": "https://menus.example.com/fixtures/menus", "disposition": "EXCLUDED", "catalogMenuId": null, "reason": "Synthetic out-of-scope example"},
+      {"inventoryId": "fixture:held", "name": "Synthetic unresolved product", "category": "unknown", "sourceUrl": "https://menus.example.com/fixtures/menus", "disposition": "PENDING", "catalogMenuId": null, "reason": "Synthetic unresolved identity example"}
+    ]
+  }],
+  "deferredBrands": []
+}
