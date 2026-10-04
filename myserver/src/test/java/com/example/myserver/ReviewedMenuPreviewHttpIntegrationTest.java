@@ -67,7 +67,7 @@ class ReviewedMenuPreviewHttpIntegrationTest {
     }
 
     @BeforeEach void googleFixture() {
-        when(places.search(any())).thenReturn(new NearbyRestaurantsResponse("GOOGLE_PLACES", "Google Maps", "DISTANCE", List.of(
+        when(places.searchRecommendationCandidates(any())).thenReturn(new NearbyRestaurantsResponse("GOOGLE_PLACES", "Google Maps", "POPULARITY", List.of(
                 new NearbyRestaurantsResponse.Restaurant("synthetic-fixture-place", "Synthetic bound restaurant", "fixture", 37.5, 127, 500, "https://maps.google.com/", List.of(), List.of("restaurant")),
                 new NearbyRestaurantsResponse.Restaurant("not-bound", "Synthetic discovery", "fixture", 37.5, 127, 100, "https://maps.google.com/", List.of(), List.of("restaurant")))));
     }
@@ -79,13 +79,14 @@ class ReviewedMenuPreviewHttpIntegrationTest {
         mvc.perform(post("/api/members/" + member.getId() + "/nearby-restaurants/recommendations").with(asMember(member.getId()))
                         .contentType(MediaType.APPLICATION_JSON).content("{\"latitude\":37.5,\"longitude\":127,\"radiusMeters\":500,\"maxResults\":8}"))
                 .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
-                .andExpect(jsonPath("$.ranking").value("PERSONALIZED_MENU_REFERENCE"))
+                .andExpect(jsonPath("$.ranking").value("POPULARITY"))
                 .andExpect(jsonPath("$.restaurants[0].recommendedMenus.length()").value(3))
                 .andExpect(jsonPath("$.restaurants[0].recommendedMenus[0].developmentPreview").value(true))
+                .andExpect(jsonPath("$.restaurants[0].recommendedMenus[0].comparisonRef").doesNotExist())
                 .andExpect(jsonPath("$.restaurants[0].recommendedMenus[1].developmentPreview").value(true))
                 .andExpect(jsonPath("$.restaurants[0].recommendedMenus[2].developmentPreview").value(true))
                 .andExpect(jsonPath("$.restaurants[0].menuGuide").value(org.hamcrest.Matchers.containsString("개발용")))
-                .andExpect(jsonPath("$.policy.criteria[0]").value(org.hamcrest.Matchers.containsString("사용 검토")))
+                .andExpect(jsonPath("$.policy.criteria[4]").value(org.hamcrest.Matchers.containsString("사용 검토")))
                 .andExpect(jsonPath("$.restaurants[0].recommendedMenus[1].protein").value(35))
                 .andExpect(jsonPath("$.restaurants[0].recommendedMenus[1].calories").doesNotExist())
                 .andExpect(jsonPath("$.restaurants[0].recommendedMenus[1].portionStatus").value("UNKNOWN"))

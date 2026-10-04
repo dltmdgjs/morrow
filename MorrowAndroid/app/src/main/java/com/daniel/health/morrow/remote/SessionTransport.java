@@ -75,7 +75,7 @@ final class SessionTransport implements Interceptor, Authenticator {
                 discardedRefresh = response.get("refreshToken").getAsString();
             }
             SessionSnapshot replacement = SessionSnapshot.validate(response, current);
-            if (!store.replaceIfCurrent(current, replacement)) {
+            if (!store.replacePreservingMenuComparisonConsent(current, replacement)) {
                 revoke(discardedRefresh); return null;
             }
             lastFailedRefresh = null;

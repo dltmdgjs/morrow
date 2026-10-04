@@ -12,8 +12,8 @@ android {
         applicationId 'com.daniel.health.morrow'
         minSdk 26
         targetSdk 37
-        versionCode 12
-        versionName '0.6.4-quick-discovery'
+        versionCode 13
+        versionName '0.7.0-menu-comparison'
         manifestPlaceholders = [MAPS_API_KEY: mapsKey]
         buildConfigField 'boolean', 'MAPS_CONFIGURED', mapsKey.trim().isEmpty() ? 'false' : 'true'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'

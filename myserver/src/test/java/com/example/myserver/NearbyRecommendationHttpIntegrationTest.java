@@ -59,6 +59,9 @@ class NearbyRecommendationHttpIntegrationTest {
         when(places.search(any())).thenReturn(new NearbyRestaurantsResponse("GOOGLE_PLACES", "Google Maps", "DISTANCE", List.of(
                 new NearbyRestaurantsResponse.Restaurant("near", "Synthetic near", "fixture", 37.5, 127, 100, "https://maps.google.com/", List.of(), List.of("korean_restaurant")),
                 new NearbyRestaurantsResponse.Restaurant("far", "Synthetic far", "fixture", 37.5, 127, 500, "https://maps.google.com/", List.of(), List.of("restaurant")))));
+        when(places.searchRecommendationCandidates(any())).thenReturn(new NearbyRestaurantsResponse("GOOGLE_PLACES", "Google Maps", "POPULARITY", List.of(
+                new NearbyRestaurantsResponse.Restaurant("near", "Synthetic near", "fixture", 37.5, 127, 100, "https://maps.google.com/", List.of(), List.of("korean_restaurant")),
+                new NearbyRestaurantsResponse.Restaurant("far", "Synthetic far", "fixture", 37.5, 127, 500, "https://maps.google.com/", List.of(), List.of("restaurant")))));
     }
 
     @Test void requiresAuthenticationOwnershipAndValidLocationBeforeProvider() throws Exception {
@@ -73,7 +76,7 @@ class NearbyRecommendationHttpIntegrationTest {
         Member owner = member(true);
         assertThat(properties.getEntries()).isEmpty();
         search(owner).andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
-                .andExpect(jsonPath("$.ranking").value("DISTANCE"))
+                .andExpect(jsonPath("$.ranking").value("POPULARITY"))
                 .andExpect(jsonPath("$.personalization.dailyCalorieGoal").value(1800))
                 .andExpect(jsonPath("$.personalization.today.foodRecorded").value(false))
                 .andExpect(jsonPath("$.personalization.today.calories").doesNotExist())
@@ -84,7 +87,7 @@ class NearbyRecommendationHttpIntegrationTest {
                 .andExpect(jsonPath("$.restaurants[0].menuAvailability").value("UNAVAILABLE"))
                 .andExpect(jsonPath("$.restaurants[0].recommendationTier").value("DISCOVERY_ONLY"))
                 .andExpect(jsonPath("$.restaurants[0].recommendedMenus").isEmpty())
-                .andExpect(jsonPath("$.policy.version").value("2.0"))
+                .andExpect(jsonPath("$.policy.version").value("3.0"))
                 .andExpect(jsonPath("$.policy.verifiedMenuRestaurantCount").value(0))
                 .andExpect(jsonPath("$.policy.comparedMenuRestaurantCount").value(0))
                 .andExpect(jsonPath("$.restaurants[0].typeHints[0]").value(org.hamcrest.Matchers.containsString("한식")));
@@ -98,6 +101,7 @@ class NearbyRecommendationHttpIntegrationTest {
         weights.save(new WeightRecord(owner, TODAY.minusDays(1), decimal("70")));
         weights.save(new WeightRecord(owner, TODAY.plusDays(1), decimal("100")));
         long foodCount = foods.count(), weightCount = weights.count(), rewardCount = rewards.count(), chatCount = messages.count();
+        long memberCount = members.count(), exerciseCount = exercises.count();
         search(owner).andExpect(status().isOk())
                 .andExpect(jsonPath("$.personalization.today.calories").value(600))
                 .andExpect(jsonPath("$.personalization.today.protein").value(15))
@@ -108,31 +112,40 @@ class NearbyRecommendationHttpIntegrationTest {
                 .andExpect(jsonPath("$.personalization.latestWeightDate").value(TODAY.minusDays(1).toString()))
                 .andExpect(jsonPath("$.personalization.dailyCalorieGoal").value(1800));
         var captured = ArgumentCaptor.forClass(NearbyRestaurantsRequest.class);
-        verify(places).search(captured.capture());
+        verify(places).searchRecommendationCandidates(captured.capture());
+        verify(places, never()).search(any());
         assertThat(json.valueToTree(captured.getValue()).size()).isEqualTo(4);
         assertThat(captured.getValue().latitude()).isEqualByComparingTo("37.5");
+        assertThat(captured.getValue().longitude()).isEqualByComparingTo("127");
+        assertThat(captured.getValue().effectiveRadius()).isEqualTo(1500);
+        assertThat(captured.getValue().effectiveMaxResults()).isEqualTo(8);
         assertThat(foods.count()).isEqualTo(foodCount); assertThat(weights.count()).isEqualTo(weightCount);
         assertThat(rewards.count()).isEqualTo(rewardCount); assertThat(messages.count()).isEqualTo(chatCount);
+        assertThat(members.count()).isEqualTo(memberCount); assertThat(exercises.count()).isEqualTo(exerciseCount);
     }
 
-    @Test void changedTodayRecordChangesVerifiedMenuRankingAndReasons() throws Exception {
+    @Test void changedTodayRecordUpdatesLocalContextWithoutChangingGoogleOrderOrClaimingAutomaticMenuComparison() throws Exception {
         Member owner = member(true);
         when(catalog.find("near")).thenReturn(List.of(menu("near", "low", 600, false)));
         when(catalog.find("far")).thenReturn(List.of(menu("far", "high", 600, true)));
         FoodRecord record = food(owner, TODAY, false);
-        search(owner).andExpect(status().isOk()).andExpect(jsonPath("$.ranking").value("PERSONALIZED_MENU_REFERENCE"))
-                .andExpect(jsonPath("$.personalization.guidance[1]").value(org.hamcrest.Matchers.containsString("단백질 정보도 비교")))
-                .andExpect(jsonPath("$.restaurants[0].placeId").value("far"))
-                .andExpect(jsonPath("$.restaurants[0].recommendationTier").value("VERIFIED_MENU_MATCH"))
-                .andExpect(jsonPath("$.policy.comparedMenuRestaurantCount").value(2))
-                .andExpect(jsonPath("$.restaurants[0].recommendedMenus[0].reasons[2]").value(org.hamcrest.Matchers.containsString("오늘 입력한 기록")));
+        search(owner).andExpect(status().isOk()).andExpect(jsonPath("$.ranking").value("POPULARITY"))
+                .andExpect(jsonPath("$.personalization.guidance[1]").value(org.hamcrest.Matchers.containsString("음식 기록과 확인된 메뉴")))
+                .andExpect(jsonPath("$.restaurants[0].placeId").value("near"))
+                .andExpect(jsonPath("$.restaurants[1].placeId").value("far"))
+                .andExpect(jsonPath("$.restaurants[0].recommendationTier").value("VERIFIED_MENU_AVAILABLE"))
+                .andExpect(jsonPath("$.policy.comparedMenuRestaurantCount").value(0))
+                .andExpect(jsonPath("$.restaurants[0].recommendedMenus[0].reasons[1]").value(org.hamcrest.Matchers.containsString("적합도 순위가 아니에요")))
+                .andExpect(jsonPath("$.personalization.today.protein").value(15));
         record.update(TODAY, MealType.LUNCH, "Synthetic changed", decimal("1"), 600, decimal("60"), decimal("45"), decimal("20"));
         foods.flush();
         search(owner).andExpect(status().isOk()).andExpect(jsonPath("$.restaurants[0].placeId").value("near"))
+                .andExpect(jsonPath("$.restaurants[1].placeId").value("far"))
+                .andExpect(jsonPath("$.personalization.today.protein").value(45))
                 .andExpect(jsonPath("$.personalization.guidance[1]").value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("단백질 정보도 비교"))));
     }
 
-    @Test void changedSavedGoalChangesRankingAndNoExerciseCaloriesAreAdded() throws Exception {
+    @Test void changedSavedGoalDoesNotReorderGoogleCandidatesAndNoExerciseCaloriesAreAdded() throws Exception {
         Member owner = member(true);
         when(catalog.find("near")).thenReturn(List.of(menu("near", "small", 600, false)));
         when(catalog.find("far")).thenReturn(List.of(menu("far", "large", 900, true)));
@@ -141,7 +154,9 @@ class NearbyRecommendationHttpIntegrationTest {
         owner.updateProfile(owner.getName(), Gender.MALE, 30, decimal("175"), decimal("65"), 2700, ActivityLevel.MODERATE);
         members.flush();
         search(owner).andExpect(status().isOk()).andExpect(jsonPath("$.personalization.dailyCalorieGoal").value(2700))
-                .andExpect(jsonPath("$.restaurants[0].placeId").value("far"));
+                .andExpect(jsonPath("$.restaurants[0].placeId").value("near"))
+                .andExpect(jsonPath("$.restaurants[1].placeId").value("far"))
+                .andExpect(jsonPath("$.policy.comparedMenuRestaurantCount").value(0));
     }
 
     @Test void recentCompositionNeedsAtLeastThreeRecordedDaysAndUsesOnlyThoseDays() throws Exception {
@@ -161,51 +176,51 @@ class NearbyRecommendationHttpIntegrationTest {
         Member owner = member(true);
         owner.updateProfile(owner.getName(), Gender.MALE, 30, decimal("175"), decimal("65"), 300, ActivityLevel.MODERATE);
         search(owner).andExpect(status().isOk()).andExpect(jsonPath("$.personalization.status").value("GOAL_REVIEW_REQUIRED"))
-                .andExpect(jsonPath("$.ranking").value("DISTANCE"));
+                .andExpect(jsonPath("$.ranking").value("POPULARITY"));
     }
 
     @Test void sourceMenuWithoutNutritionRemainsNullableAndCannotCreatePersonalizedRanking() throws Exception {
         Member owner = member(true);
         when(catalog.find("near")).thenReturn(List.of(new Entry("near", "unknown", "Synthetic source menu", "1 fixture portion",
                 "https://menus.example.com/item", TODAY, TODAY.plusDays(7), null, null, null, null)));
-        search(owner).andExpect(status().isOk()).andExpect(jsonPath("$.ranking").value("DISTANCE"))
+        search(owner).andExpect(status().isOk()).andExpect(jsonPath("$.ranking").value("POPULARITY"))
                 .andExpect(jsonPath("$.restaurants[0].menuAvailability").value("AVAILABLE"))
                 .andExpect(jsonPath("$.restaurants[0].recommendationTier").value("VERIFIED_MENU_AVAILABLE"))
                 .andExpect(jsonPath("$.restaurants[0].recommendedMenus[0].nutritionStatus").value("UNAVAILABLE"))
                 .andExpect(jsonPath("$.restaurants[0].recommendedMenus[0].calories").doesNotExist());
     }
 
-    @Test void reviewConfidencePhotosAndPersonalReasonsAreReturnedWithoutInventingMenus() throws Exception {
+    @Test void reviewsAndPhotosPassThroughWithoutChangingGoogleOrderOrInventingPersonalReasons() throws Exception {
         Member owner = member(true);
         var photo = new NearbyRestaurantsResponse.Photo("places/many/photos/fixture", List.of(
                 new NearbyRestaurantsResponse.PhotoAuthor("Synthetic author", "https://maps.google.com/")), "https://maps.google.com/");
-        when(places.search(any())).thenReturn(new NearbyRestaurantsResponse("GOOGLE_PLACES", "Google Maps", "DISTANCE", List.of(
+        when(places.searchRecommendationCandidates(any())).thenReturn(new NearbyRestaurantsResponse("GOOGLE_PLACES", "Google Maps", "POPULARITY", List.of(
                 new NearbyRestaurantsResponse.Restaurant("one", "Synthetic single review", "fixture", 37.5, 127, 100,
                         "https://maps.google.com/", List.of(), List.of("salad_shop"), 5.0, 1, List.of()),
                 new NearbyRestaurantsResponse.Restaurant("many", "Synthetic reviewed place", "fixture", 37.5, 127, 150,
                         "https://maps.google.com/", List.of(), List.of("restaurant"), 4.7, 500, List.of(photo)))));
         long foodCount = foods.count(), chatCount = messages.count();
         search(owner).andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
-                .andExpect(jsonPath("$.ranking").value("DISCOVERY_BALANCED"))
-                .andExpect(jsonPath("$.restaurants[0].placeId").value("many"))
-                .andExpect(jsonPath("$.restaurants[0].rating").value(4.7))
-                .andExpect(jsonPath("$.restaurants[0].userRatingCount").value(500))
-                .andExpect(jsonPath("$.restaurants[0].photos[0].photoName").value("places/many/photos/fixture"))
-                .andExpect(jsonPath("$.restaurants[0].photos[0].authorAttributions[0].displayName").value("Synthetic author"))
+                .andExpect(jsonPath("$.ranking").value("POPULARITY"))
+                .andExpect(jsonPath("$.restaurants[0].placeId").value("one"))
+                .andExpect(jsonPath("$.restaurants[1].placeId").value("many"))
+                .andExpect(jsonPath("$.restaurants[1].rating").value(4.7))
+                .andExpect(jsonPath("$.restaurants[1].userRatingCount").value(500))
+                .andExpect(jsonPath("$.restaurants[1].photos[0].photoName").value("places/many/photos/fixture"))
+                .andExpect(jsonPath("$.restaurants[1].photos[0].authorAttributions[0].displayName").value("Synthetic author"))
                 .andExpect(jsonPath("$.restaurants[0].recommendedMenus").isEmpty())
                 .andExpect(jsonPath("$.restaurants[0].recommendationTier").value("DISCOVERY_ONLY"))
-                .andExpect(jsonPath("$.restaurants[0].recommendationReasons[0]").value(org.hamcrest.Matchers.containsString("직선거리 150m")))
-                .andExpect(jsonPath("$.restaurants[0].recommendationReasons[1]").value(org.hamcrest.Matchers.containsString("섭취량을 0으로 계산하지")))
-                .andExpect(jsonPath("$.restaurants[0].recommendationReasons[1]").value(org.hamcrest.Matchers.containsString("1800 kcal")))
-                .andExpect(jsonPath("$.policy.version").value("2.0"))
+                .andExpect(jsonPath("$.restaurants[0].recommendationReasons[0]").value(org.hamcrest.Matchers.containsString("Google이 인기순으로 반환")))
+                .andExpect(jsonPath("$.restaurants[0].recommendationReasons[1]").value(org.hamcrest.Matchers.containsString("식당 정보만")))
+                .andExpect(jsonPath("$.policy.version").value("3.0"))
                 .andExpect(jsonPath("$.policy.comparedMenuRestaurantCount").value(0));
         var request = ArgumentCaptor.forClass(NearbyRestaurantsRequest.class);
-        verify(places).search(request.capture());
+        verify(places).searchRecommendationCandidates(request.capture());
         assertThat(json.valueToTree(request.getValue()).size()).isEqualTo(4);
         assertThat(foods.count()).isEqualTo(foodCount); assertThat(messages.count()).isEqualTo(chatCount);
     }
 
-    @Test void verifiedMenuReasonsShowRecordedEvidenceButHighIntakeNeverRequestsMealSkipping() throws Exception {
+    @Test void verifiedMenuFactsStaySeparateFromHighIntakeOrExerciseBasedRestaurantRanking() throws Exception {
         Member owner = member(true);
         when(catalog.find("near")).thenReturn(List.of(menu("near", "normal", 600, true)));
         when(catalog.find("far")).thenReturn(List.of(menu("far", "small", 100, true)));
@@ -214,9 +229,9 @@ class NearbyRecommendationHttpIntegrationTest {
         exercises.save(new ExerciseRecord(owner, TODAY, "Synthetic exercise", 30, 9000));
         search(owner).andExpect(status().isOk())
                 .andExpect(jsonPath("$.restaurants[0].placeId").value("near"))
-                .andExpect(jsonPath("$.restaurants[0].recommendationTier").value("VERIFIED_MENU_MATCH"))
-                .andExpect(jsonPath("$.restaurants[0].recommendationReasons[1]").value(org.hamcrest.Matchers.containsString("2400 kcal")))
-                .andExpect(jsonPath("$.restaurants[0].recommendationReasons[2]").value(org.hamcrest.Matchers.containsString("끼니 생략이나 운동 열량 상쇄 기준으로 사용하지")))
+                .andExpect(jsonPath("$.restaurants[0].recommendationTier").value("VERIFIED_MENU_AVAILABLE"))
+                .andExpect(jsonPath("$.restaurants[0].recommendationReasons[1]").value(org.hamcrest.Matchers.containsString("선택한 뒤")))
+                .andExpect(jsonPath("$.personalization.today.calories").value(2400))
                 .andExpect(jsonPath("$.personalization.dailyCalorieGoal").value(1800))
                 .andExpect(jsonPath("$.restaurants[0].recommendedMenus[0].calories").value(600));
     }
@@ -230,11 +245,12 @@ class NearbyRecommendationHttpIntegrationTest {
                     .andExpect(jsonPath("$.ranking").value("DISTANCE")).andExpect(jsonPath("$.personalization").doesNotExist());
         }
         search(owner).andExpect(status().isTooManyRequests());
-        verify(places, times(10)).search(any());
+        verify(places, times(5)).search(any());
+        verify(places, times(5)).searchRecommendationCandidates(any());
     }
 
     @Test void providerUnavailableRemainsHonest503() throws Exception {
-        when(places.search(any())).thenThrow(new PlacesUnavailableException());
+        when(places.searchRecommendationCandidates(any())).thenThrow(new PlacesUnavailableException());
         search(member(true)).andExpect(status().isServiceUnavailable());
     }
 
@@ -254,6 +270,43 @@ class NearbyRecommendationHttpIntegrationTest {
                 .andExpect(jsonPath("$.personalization.today.calories").value(0))
                 .andExpect(jsonPath("$.personalization.today.protein").value(0))
                 .andExpect(jsonPath("$.personalization.proteinComparisonBasis").value("NONE"));
+    }
+
+    @Test void candidateSearchReturnsAllTwentyInProviderOrderDespiteLegacyEightResultHint() throws Exception {
+        Member owner = member(true);
+        var candidates = java.util.stream.IntStream.range(0, 20)
+                .mapToObj(index -> new NearbyRestaurantsResponse.Restaurant("candidate-" + index,
+                        "Synthetic candidate " + index, "fixture", 37.5, 127, 1400 - index * 50,
+                        "https://maps.google.com/", List.of(), List.of("restaurant"), 1.0 + index / 5.0, index, List.of()))
+                .toList();
+        when(places.searchRecommendationCandidates(any())).thenReturn(new NearbyRestaurantsResponse(
+                "GOOGLE_PLACES", "Google Maps", "POPULARITY", candidates));
+        var response = search(owner).andExpect(status().isOk())
+                .andExpect(jsonPath("$.ranking").value("POPULARITY"))
+                .andExpect(jsonPath("$.restaurants.length()").value(20))
+                .andExpect(jsonPath("$.policy.criteria[0]").value(org.hamcrest.Matchers.containsString("반경 내 모든 식당")))
+                .andReturn();
+        List<String> actualIds = new java.util.ArrayList<>();
+        for (var restaurant : json.readTree(response.getResponse().getContentAsByteArray()).path("restaurants")) {
+            actualIds.add(restaurant.path("placeId").asText());
+        }
+        assertThat(actualIds).containsExactlyElementsOf(candidates.stream().map(NearbyRestaurantsResponse.Restaurant::placeId).toList());
+        var captured = ArgumentCaptor.forClass(NearbyRestaurantsRequest.class);
+        verify(places).searchRecommendationCandidates(captured.capture());
+        assertThat(captured.getValue().effectiveMaxResults()).isEqualTo(8);
+        assertThat(captured.getValue().effectiveRadius()).isEqualTo(1500);
+        java.util.Set<String> requestFields = new java.util.HashSet<>();
+        json.valueToTree(captured.getValue()).fieldNames().forEachRemaining(requestFields::add);
+        assertThat(requestFields).containsExactlyInAnyOrder("latitude", "longitude", "radiusMeters", "maxResults");
+    }
+
+    @Test void emptyCandidateResultIsSuccessfulWithoutInventedMenusOrNutritionValues() throws Exception {
+        when(places.searchRecommendationCandidates(any())).thenReturn(new NearbyRestaurantsResponse(
+                "GOOGLE_PLACES", "Google Maps", "POPULARITY", List.of()));
+        search(member(true)).andExpect(status().isOk()).andExpect(jsonPath("$.ranking").value("POPULARITY"))
+                .andExpect(jsonPath("$.restaurants").isEmpty())
+                .andExpect(jsonPath("$.policy.verifiedMenuRestaurantCount").value(0))
+                .andExpect(jsonPath("$.policy.comparedMenuRestaurantCount").value(0));
     }
 
     private ResultActions search(Member owner) throws Exception { return mvc.perform(post(path(owner)).with(asMember(owner.getId())).contentType(MediaType.APPLICATION_JSON).content(INPUT)); }

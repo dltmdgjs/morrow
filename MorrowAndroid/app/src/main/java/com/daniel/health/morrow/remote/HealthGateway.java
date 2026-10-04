@@ -8,6 +8,8 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.time.LocalDate;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Executor;
@@ -31,6 +33,7 @@ import retrofit2.converter.gson.GsonConverterFactory;
  * Transport failures never replay mutations. A rejected access token gets at most one refresh replay.
  */
 public final class HealthGateway {
+    public static final int MENU_COMPARISON_CONSENT_VERSION = 1;
     public interface Callback<T> {
         void onSuccess(T value);
         void onError(ApiError error);
@@ -51,7 +54,16 @@ public final class HealthGateway {
     private final OkHttpClient authenticatedClient;
     private final HttpUrl baseUrl;
     private final AtomicLong authenticationAttempt = new AtomicLong();
+    private final AtomicLong menuComparisonGeneration = new AtomicLong();
     private final Object authenticationLock = new Object();
+    private volatile boolean menuComparisonConsentBlocked;
+
+    /** In-memory tag only. Never serialized into a URL, JSON request, log or saved state. */
+    static final class MenuComparisonScope {
+        private final BooleanSupplier validity;
+        MenuComparisonScope(BooleanSupplier validity) { this.validity = validity; }
+        boolean valid() { return validity.getAsBoolean(); }
+    }
 
     public static HealthGateway get(Context context) {
         if (instance == null) synchronized (HealthGateway.class) {
@@ -80,6 +92,9 @@ public final class HealthGateway {
                     if (scope == null || !scope.sameSession(store.current())) {
                         throw new IOException("Session changed before network exchange");
                     }
+                    MenuComparisonScope consent = chain.request().tag(MenuComparisonScope.class);
+                    if (consent != null && !consent.valid())
+                        throw new IOException("Menu comparison consent changed before network exchange");
                     return chain.proceed(chain.request());
                 }).build();
         api = retrofit(authenticatedClient).create(HealthApi.class);
@@ -99,6 +114,40 @@ public final class HealthGateway {
     }
 
     public long memberId() { SessionSnapshot current = store.current(); return current == null ? 0 : current.memberId; }
+
+    public boolean hasMenuComparisonConsent() {
+        SessionSnapshot current = store.current();
+        return !menuComparisonConsentBlocked && current != null
+                && current.refreshExpiresAt > System.currentTimeMillis()
+                && current.menuComparisonConsentVersion == MENU_COMPARISON_CONSENT_VERSION;
+    }
+
+    /** Explicit UI agreement only; ordinary search and authentication never call this method. */
+    public boolean grantMenuComparisonConsent() { return setMenuComparisonConsent(MENU_COMPARISON_CONSENT_VERSION); }
+
+    /** Withdrawal stops future calls and discards pending replies; already sent data cannot be unsent. */
+    public boolean revokeMenuComparisonConsent() { return setMenuComparisonConsent(0); }
+
+    private boolean setMenuComparisonConsent(int version) {
+        synchronized (authenticationLock) {
+            SessionSnapshot current = store.current();
+            if (current == null || current.refreshExpiresAt <= System.currentTimeMillis()) {
+                if (version == 0) invalidateMenuComparisons();
+                return version == 0;
+            }
+            if (version == MENU_COMPARISON_CONSENT_VERSION && hasMenuComparisonConsent()) return true;
+            invalidateMenuComparisons();
+            try {
+                boolean saved = store.updateMenuComparisonConsent(current, version);
+                menuComparisonConsentBlocked = !saved;
+                return saved;
+            } catch (RuntimeException unavailable) {
+                menuComparisonConsentBlocked = true;
+                try { store.clearIfCurrent(current); } catch (RuntimeException ignored) { }
+                return false;
+            }
+        }
+    }
 
     /** Opaque guard for asynchronous image decoding, including same-member session replacement. */
     public BooleanSupplier sessionValidity() {
@@ -150,6 +199,8 @@ public final class HealthGateway {
                         }
                         SessionSnapshot previous = store.current();
                         store.replace(authenticated);
+                        menuComparisonConsentBlocked = false;
+                        invalidateMenuComparisons();
                         if (previous != null) {
                             cancelScope(previous);
                             sessions.revoke(previous.refreshToken);
@@ -180,6 +231,7 @@ public final class HealthGateway {
         final boolean persistent;
         synchronized (authenticationLock) {
             authenticationAttempt.incrementAndGet();
+            invalidateMenuComparisons();
             previous = store.clear();
             persistent = store.lastClearWasPersistent();
         }
@@ -400,6 +452,49 @@ public final class HealthGateway {
                 nearbyRequest(latitude, longitude, radiusMeters, maxResults), scope));
     }
 
+    /** Official-menu references only. The server resolves nutrition and the account's health summary. */
+    public Call<?> compareMenus(List<String> menuRefs, Callback<JsonObject> callback) {
+        synchronized (authenticationLock) {
+            SessionSnapshot scope = store.current();
+            if (scope == null || scope.refreshExpiresAt <= System.currentTimeMillis())
+                return reject(callback, ApiError.unauthorized());
+            if (!hasMenuComparisonConsent()) return reject(callback, new ApiError(403,
+                    "MENU_COMPARISON_CONSENT_REQUIRED", "메뉴 비교에 사용할 정보의 전송에 먼저 동의해 주세요."));
+            JsonObject body = new JsonObject();
+            try {
+                if (menuRefs == null || menuRefs.isEmpty()) throw new IllegalArgumentException("Missing menu references");
+                LinkedHashSet<String> unique = new LinkedHashSet<>();
+                for (String ref : menuRefs) {
+                    if (ref == null || !ref.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("Invalid menu reference");
+                    unique.add(ref);
+                    if (unique.size() > 60) throw new IllegalArgumentException("Too many menu references");
+                }
+                JsonArray refs = new JsonArray();
+                for (String ref : unique) refs.add(ref);
+                body.add("menuRefs", refs); body.addProperty("consentVersion", MENU_COMPARISON_CONSENT_VERSION);
+            } catch (RuntimeException invalid) {
+                return reject(callback, new ApiError(400, "INVALID_INPUT", "비교할 메뉴를 다시 확인해 주세요."));
+            }
+            final long generation = menuComparisonGeneration.get();
+            MenuComparisonScope consent = new MenuComparisonScope(() -> {
+                synchronized (authenticationLock) {
+                    SessionSnapshot current = store.current();
+                    return menuComparisonGeneration.get() == generation && scope.sameSession(current)
+                            && hasMenuComparisonConsent();
+                }
+            });
+            Callback<JsonObject> guarded = new Callback<JsonObject>() {
+                @Override public void onSuccess(JsonObject value) {
+                    synchronized (authenticationLock) { if (consent.valid()) callback.onSuccess(value); }
+                }
+                @Override public void onError(ApiError error) {
+                    synchronized (authenticationLock) { if (consent.valid()) callback.onError(error); }
+                }
+            };
+            return enqueue(api.compareMenus(scope.memberId, body, scope, consent), scope, guarded, false, null);
+        }
+    }
+
     /** Google image identifiers stay in the request body; only our authenticated server is contacted. */
     public Call<?> nearbyRestaurantPhoto(String photoName, Callback<byte[]> callback) {
         return withSession(callback, scope -> {
@@ -475,7 +570,15 @@ public final class HealthGateway {
 
     private void rememberMember(JsonObject member) {
         SessionSnapshot current = store.current();
-        if (current != null) store.replaceIfCurrent(current, current.withMember(member));
+        if (current != null) store.replacePreservingMenuComparisonConsent(current, current.withMember(member));
+    }
+
+    private void invalidateMenuComparisons() {
+        menuComparisonGeneration.incrementAndGet();
+        for (okhttp3.Call call : authenticatedClient.dispatcher().queuedCalls())
+            if (call.request().tag(MenuComparisonScope.class) != null) call.cancel();
+        for (okhttp3.Call call : authenticatedClient.dispatcher().runningCalls())
+            if (call.request().tag(MenuComparisonScope.class) != null) call.cancel();
     }
 
     private void cancelScope(SessionSnapshot scope) {

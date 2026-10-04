@@ -20,8 +20,10 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
@@ -29,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 @Component
 public class GooglePlacesClient {
     static final URI ENDPOINT = URI.create("https://places.googleapis.com/v1/places:searchNearby");
+    static final int MAX_RECOMMENDATION_CANDIDATES = 20;
     // Ratings/count trigger Nearby Search Enterprise; photo bytes are separately requested on demand.
     static final String FIELDS = "places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri,places.attributions,places.types,places.rating,places.userRatingCount,places.photos";
     private final ObjectMapper json;
@@ -54,10 +57,21 @@ public class GooglePlacesClient {
     }
 
     public NearbyRestaurantsResponse search(NearbyRestaurantsRequest location) {
+        return search(location, "DISTANCE", false);
+    }
+
+    /** One bounded discovery call, not a claim of radius-wide coverage or nutritional suitability. */
+    public NearbyRestaurantsResponse searchRecommendationCandidates(NearbyRestaurantsRequest location) {
+        return search(location, "POPULARITY", true);
+    }
+
+    private NearbyRestaurantsResponse search(NearbyRestaurantsRequest location, String rankPreference,
+            boolean recommendationCandidates) {
         if (!enabled || apiKey == null || apiKey.isBlank() || !inFlight.tryAcquire()) throw new PlacesUnavailableException();
         try {
+            int maxResults = recommendationCandidates ? MAX_RECOMMENDATION_CANDIDATES : location.effectiveMaxResults();
             byte[] body = json.writeValueAsBytes(Map.of("includedTypes", List.of("restaurant"),
-                    "maxResultCount", location.effectiveMaxResults(), "rankPreference", "DISTANCE", "languageCode", "ko",
+                    "maxResultCount", maxResults, "rankPreference", rankPreference, "languageCode", "ko",
                     "locationRestriction", Map.of("circle", Map.of("center", Map.of(
                             "latitude", location.latitude(), "longitude", location.longitude()), "radius", location.effectiveRadius()))));
             HttpRequest request = HttpRequest.newBuilder(endpoint).timeout(timeout)
@@ -71,13 +85,17 @@ public class GooglePlacesClient {
             JsonNode root = json.readTree(response.body());
             if (root == null || !root.isObject() || root.has("places") && !root.get("places").isArray()) throw new PlacesUnavailableException();
             List<Restaurant> results = new ArrayList<>();
+            Set<String> seenPlaces = new HashSet<>();
             for (JsonNode place : root.path("places")) {
-                if (results.size() >= location.effectiveMaxResults()) break;
+                if (results.size() >= maxResults) break;
                 String id = text(place, "id"), name = text(place.path("displayName"), "text");
                 JsonNode point = place.path("location");
                 if (id.isBlank() || name.isBlank() || !point.path("latitude").isNumber() || !point.path("longitude").isNumber()) continue;
                 double lat = point.path("latitude").asDouble(), lng = point.path("longitude").asDouble();
                 if (!Double.isFinite(lat) || !Double.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) continue;
+                double distanceMeters = distance(location.latitude().doubleValue(), location.longitude().doubleValue(), lat, lng);
+                // Compare unrounded metres: 100.4m must not leak into a 100m radius as displayed "100m".
+                if (recommendationCandidates && (distanceMeters > location.effectiveRadius() || !seenPlaces.add(id))) continue;
                 List<Attribution> attributions = new ArrayList<>();
                 for (JsonNode value : place.path("attributions")) {
                     String provider = text(value, "provider"), uri = safeHttps(text(value, "providerUri"));
@@ -88,10 +106,10 @@ public class GooglePlacesClient {
                         + URLEncoder.encode(name, StandardCharsets.UTF_8) + "&query_place_id="
                         + URLEncoder.encode(id, StandardCharsets.UTF_8);
                 results.add(new Restaurant(id, name, text(place, "formattedAddress"), lat, lng,
-                        distance(location.latitude().doubleValue(), location.longitude().doubleValue(), lat, lng), maps,
+                        Math.round(distanceMeters), maps,
                         List.copyOf(attributions), types(place), rating(place), ratingCount(place), photos(place, id)));
             }
-            return new NearbyRestaurantsResponse("GOOGLE_PLACES", "Google Maps", "DISTANCE", List.copyOf(results));
+            return new NearbyRestaurantsResponse("GOOGLE_PLACES", "Google Maps", rankPreference, List.copyOf(results));
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt(); throw new PlacesUnavailableException();
         } catch (Exception failure) {
@@ -166,10 +184,10 @@ public class GooglePlacesClient {
         return ("maps.google.com".equals(host) || "www.google.com".equals(host) || "maps.app.goo.gl".equals(host)) ? value : "";
     }
 
-    private static long distance(double startLat, double startLng, double lat, double lng) {
+    private static double distance(double startLat, double startLng, double lat, double lng) {
         double a = Math.pow(Math.sin(Math.toRadians(lat - startLat) / 2), 2)
                 + Math.cos(Math.toRadians(startLat)) * Math.cos(Math.toRadians(lat))
                 * Math.pow(Math.sin(Math.toRadians(lng - startLng) / 2), 2);
-        return Math.round(6371000 * 2 * Math.atan2(Math.sqrt(Math.min(1, a)), Math.sqrt(Math.max(0, 1 - a))));
+        return 6371000 * 2 * Math.atan2(Math.sqrt(Math.min(1, a)), Math.sqrt(Math.max(0, 1 - a)));
     }
 }

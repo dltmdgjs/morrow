@@ -28,6 +28,7 @@ import java.lang.reflect.Field;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.hamcrest.Matcher;
 import org.junit.After;
@@ -179,6 +180,7 @@ public final class NearbyConsentTest {
             dismissPermissionWithoutGranting(host);
             onView(withText("위치 사용 설정")).perform(scrollTo(), click());
             onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click());
+            awaitDismissedSheetTransition();
             assertTrue(new NearbyLocationConsent(consentContext).isGranted());
             assertNoLocationOrProviderRequest(host);
             onView(withText("위치 사용 설정")).perform(scrollTo(), click());
@@ -355,6 +357,19 @@ public final class NearbyConsentTest {
             assertEquals(PackageManager.PERMISSION_DENIED, activity.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION));
             assertEquals(PackageManager.PERMISSION_DENIED, activity.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION));
         });
+    }
+
+    private static void awaitDismissedSheetTransition() {
+        // Espresso's application-looper idle does not cover the system's fading dim surface.
+        // On API 36 the original next click was dropped by InputDispatcher ~300 ms after
+        // dismiss ("Untrusted touch due to occlusion"), before a new sheet could be opened.
+        // Wait for the window/accessibility transition to settle, then perform the same
+        // single reopening click. Never retry a dropped click or bypass input security.
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        try { InstrumentationRegistry.getInstrumentation().getUiAutomation().waitForIdle(500, 3000); }
+        catch (TimeoutException unfinishedTransition) {
+            throw new AssertionError("The dismissed sheet's window transition did not settle", unfinishedTransition);
+        }
     }
 
     private static NearbyRestaurantsActivity.NearbyState state(NearbyRestaurantsActivity activity) {

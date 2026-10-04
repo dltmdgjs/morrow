@@ -83,6 +83,23 @@ public class PersonalDiningContextService {
                 "알레르기·질환·임신·수유 등에 맞는 안전한 메뉴인지 판단하지 않아요. 필요한 경우 식당과 전문가에게 확인해 주세요."));
     }
 
+    /** Same bounded snapshot with no legacy one-third/macro-ratio comparison guidance. */
+    @Transactional(readOnly = true)
+    public Personalization createForMenuDiscovery(Long memberId) {
+        Personalization snapshot = create(memberId);
+        List<String> guidance = new ArrayList<>();
+        if (snapshot.dailyCalorieGoal() != null) guidance.add("저장한 하루 목표는 " + snapshot.dailyCalorieGoal() + " kcal예요.");
+        guidance.add(snapshot.today().foodRecorded() ? "오늘 입력한 음식 기록과 확인된 메뉴를 따로 비교할 수 있어요."
+                : "오늘 음식 기록이 없어요. 실제 섭취량을 0으로 계산하지 않아요.");
+        if (snapshot.recent().foodRecordedDays() > 0)
+            guidance.add("최근 7일 중 " + snapshot.recent().foodRecordedDays() + "일의 기록이 있어요. 무기록일은 평균에서 제외해요.");
+        return new Personalization(snapshot.status(), snapshot.asOfDate(), snapshot.dailyCalorieGoal(), snapshot.latestWeight(),
+                snapshot.latestWeightDate(), snapshot.goalWeight(), snapshot.today(), snapshot.recent(), snapshot.proteinComparisonBasis(),
+                List.copyOf(guidance), List.of("입력한 기록은 부분적일 수 있어요. 목표를 끼니 생략이나 남은 식사 허용량으로 사용하지 않아요.",
+                "식당 검색 순서는 건강 적합도 순위가 아니에요. 메뉴 비교는 공개 정보와 기록을 함께 참고하는 별도 선택 기능이에요.",
+                "미공개 분량·영양·재료는 추정하지 않으며 알레르기나 질환에 맞는 메뉴인지 판단하지 않아요."));
+    }
+
     static boolean positiveMacroEnergy(BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat) {
         return carbohydrate != null && protein != null && fat != null && carbohydrate.signum() >= 0 && protein.signum() >= 0 && fat.signum() >= 0
                 && carbohydrate.add(protein).multiply(new BigDecimal("4")).add(fat.multiply(new BigDecimal("9"))).signum() > 0;
