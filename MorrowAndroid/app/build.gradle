@@ -12,8 +12,8 @@ android {
         applicationId 'com.daniel.health.morrow'
         minSdk 26
         targetSdk 37
-        versionCode 14
-        versionName '0.7.1-menu-name-comparison'
+        versionCode 15
+        versionName '0.8.0'
         manifestPlaceholders = [MAPS_API_KEY: mapsKey]
         buildConfigField 'boolean', 'MAPS_CONFIGURED', mapsKey.trim().isEmpty() ? 'false' : 'true'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
@@ -54,6 +54,9 @@ dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'com.google.code.gson:gson:2.10.1'
     implementation 'com.google.android.gms:play-services-maps:20.0.0'
+    // Bundled Korean/Latin recognition; menu photographs stay on the device.
+    implementation 'com.google.mlkit:text-recognition-korean:16.0.1'
+    implementation 'androidx.exifinterface:exifinterface:1.4.2'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
     androidTestImplementation 'androidx.test.ext:junit:1.1.5'

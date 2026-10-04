@@ -23,7 +23,10 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
         "required":["selections"],"additionalProperties":false}
         """;
     static final String SYSTEM = """
-        Compare ONLY the supplied official menu options against the supplied app-record summary.
+        Compare ONLY the supplied menu options against the supplied app-record summary.
+        The compatibility field officialName is the supplied name, NOT proof that every option is official.
+        Evidence distinguishes reviewed official names from user-confirmed names. Never upgrade user
+        confirmation into a verified restaurant, catalog approval, current availability or source guarantee.
         Choose up to three distinct options, best option first, with useful alternatives if evidence permits.
         Do not use fixed daily-goal/3, ideal macro ratios, static weighted scores, or lowest-calories-is-best rules.
         Account for the saved daily goal and today's recorded composition, or recent recorded-day averages.
