@@ -56,11 +56,37 @@
 
 추가 브랜드는 `local/expansion/`의 브랜드 그룹별 JSON과 검수 대장으로 먼저 보관합니다. 원문을 직접 읽어 표준 단품인지, 분량 기준과 소스·드레싱 조건이 일치하는지 대조합니다. 검색 요약이나 제3자 음식 데이터로 빈 영양값을 채우지 않습니다. 메뉴명만 확인된 자료와 일부 영양정보가 확인된 자료, 핵심 영양정보가 모두 공개된 자료의 수를 분리해서 보고합니다.
 
-확장 통합본은 `local/franchise-reviewed-catalog-2026-10-04.2.json`입니다. 1차 `2026-10-04.1` 자료를 변경하지 않고 새 자료 버전을 만들며, 기존 항목의 확인일을 근거 없이 갱신하지 않습니다. 그룹별 자료의 출처·브랜드·메뉴·지점 ID가 충돌하면 통합을 중단합니다. 원문의 메뉴명과 영양표 이름이 다르면 검수 대장에 동일성 대조 근거를 남깁니다.
+대표 메뉴 확장본은 `local/franchise-reviewed-catalog-2026-10-04.2.json`이며, 전체 목록 대조본은 `local/franchise-reviewed-catalog-2026-10-04.3.json`입니다. 이전 자료를 변경하지 않고 새 자료 버전을 만들며, 기존 항목의 확인일을 근거 없이 갱신하지 않습니다. 그룹별 자료의 출처·브랜드·메뉴·지점 ID가 충돌하면 통합을 중단합니다. 원문의 메뉴명과 영양표 이름이 다르면 검수 대장에 동일성 대조 근거를 남깁니다.
 
 새 자료와 기존 자료를 동시에 활성화하거나 브랜드명만으로 지점 메뉴를 연결하지 않습니다. 이전 버전은 그대로 보존하되 운영 적용에는 검수·승인된 통합본 하나만 선택합니다. 실제 파일은 Git 제외 상태로 유지하며 브랜드 확대 자체가 사용 승인이나 지점 검수 완료를 의미하지 않습니다. 운영 서버와 MySQL을 바꾸지 않은 상태에서 통합본에 독립 검증 명령을 실행할 수 있습니다.
 
 ```sh
 ./gradlew --offline --no-daemon menuCatalogValidate \
-  -PmenuCatalogPath=dining/local/franchise-reviewed-catalog-2026-10-04.2.json
+  -PmenuCatalogPath=dining/local/franchise-reviewed-catalog-2026-10-04.3.json
 ```
+
+## 전체 목록 대조와 누락 검사
+
+브랜드마다 몇 개씩 선정하는 제한을 두지 않습니다. 현재 공식 목록의 모든 카테고리와 마지막 페이지까지 대조하고 각 제품을 등록(`INCLUDED`), 범위 밖(`EXCLUDED`), 추가 확인 필요(`PENDING`)로 구분합니다. 대표 메뉴 조사만 마친 상태나 접근에 실패한 목록을 ‘전체 확인’으로 보고하지 않습니다. 메뉴·분량·영양 원문 사이에 충돌이 있으면 다른 자료의 수치를 조합하지 않고 양쪽 근거와 보류 사유를 남깁니다.
+
+`local/comprehensive/`의 그룹별 자료·감사 대장과 통합 `local/franchise-reviewed-catalog-2026-10-04.3.coverage.json`을 함께 보관합니다. 전체 목록 대장은 다음 구조를 사용합니다.
+
+- `coverageSchemaVersion=1`, 자료와 같은 `catalogVersion`, `reviewedAt`.
+- 브랜드별 `inventoryComplete`, `inventorySources`, `items`. 전체 확인을 못 했으면 `incompleteReason`을 필수로 기록합니다.
+- 각 항목의 안정적인 `inventoryId`, 공식 이름·분류·URL, `disposition`, 사유. 등록 항목은 `catalogMenuId`를 참조합니다.
+- 같은 제품의 공식 분량·베이스별 행은 `additionalCatalogMenuIds`로 연결합니다. 제품 수와 카탈로그 행 수를 따로 집계합니다. 같은 제품의 다른 카테고리·매장형태 중복 노출은 별도 alias 근거로 기록하고 주행을 복제하지 않습니다.
+- 현재 목록을 확정하지 못해 미등록한 브랜드는 `deferredBrands`에 출처와 이유를 기록합니다. 등록 브랜드 수에 포함하지 않습니다.
+
+Node.js의 파일 전용 검사기는 모든 카탈로그 메뉴가 전체 목록 대장의 주·추가 참조에 정확히 한 번 포함되는지, 누락·중복·잘못된 브랜드 참조·버전·날짜·판정 사유를 검사합니다. 자료 바이트 해시와 제품/추가 행/제외/보류 수를 출력합니다. HTTP 요청, DB, Google, AI를 사용하지 않으며 파일이나 승인 상태를 바꾸지 않습니다.
+
+```sh
+node --test dining/validate-coverage.test.mjs
+node dining/validate-coverage.mjs dining/example-catalog.json dining/example-coverage.json
+node dining/validate-coverage.mjs \
+  dining/local/franchise-reviewed-catalog-2026-10-04.3.json \
+  dining/local/franchise-reviewed-catalog-2026-10-04.3.coverage.json
+```
+
+`example-coverage.json`은 합성 예제일 뿐 공식 조사 결과가 아닙니다. 이 검사는 이미 작성된 목록과 카탈로그의 연결을 검증할 뿐, 웹사이트의 전체 메뉴를 실제로 읽었다는 사실을 자동으로 증명하지 않습니다. 전체성은 카테고리·페이지·추가 목록 대조 근거를 남긴 검수자의 확인 사항입니다. 영양 단위·기간·출처·지점과 운영 가능 여부는 기존 Java 독립 검증 명령으로 별도 검사해야 합니다.
+
+검수 초안 등록, 메뉴 자체 대조 완료, 자료 사용 승인, 정확한 지점 연결, 운영 앱 반영을 분리해서 보고합니다. 분량 미확인이나 영양 미공개 메뉴는 0이나 일반 음식의 추정 수치로 대체하지 않습니다. 전체 목록 대조가 끝나도 출처가 미승인이고 지점이 미확인이라면 운영 추천은 계속 제외됩니다.
