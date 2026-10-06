@@ -54,3 +54,6 @@
 /myserver/dining/local/
 /myserver/dining/cache/
 /myserver/dining/reports/
+
+# Food catalog review: source extracts, DB snapshots and reviewer workbooks stay local.
+/myserver/food-data/local/
