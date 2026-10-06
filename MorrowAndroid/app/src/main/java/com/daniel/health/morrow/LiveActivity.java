@@ -149,7 +149,7 @@ public final class LiveActivity extends AppCompatActivity {
     private void missionDetails(){String type=str(state.mission,"category");String action="ACTIVITY".equals(type)?"운동 기록":"NUTRITION".equals(type)?"식사 기록":"기록 추가";ConfirmSheet.show(this,"오늘의 실천",str(state.mission,"title")+"\n\n"+str(state.mission,"description")+"\n\n"+str(state.mission,"reason"),action,"닫기",false,()->{if("ACTIVITY".equals(type))openRecord("EXERCISE",state.today,null);else if("NUTRITION".equals(type))openRecord("FOOD",state.today,null);else recordChooser(state.today);});}
     private void records(LinearLayout page){
         section(page,"기록","날짜 선택",()->CalendarSheet.show(this,state.selected,state::select));
-        LinearLayout date=row(this);date.addView(iconButton("back","이전 날짜",()->state.select(state.selected.minusDays(1))),new LinearLayout.LayoutParams(d(48),d(48)));
+        LinearLayout date=row(this);date.addView(iconButton("arrow-left","이전 날짜",()->state.select(state.selected.minusDays(1))),new LinearLayout.LayoutParams(d(48),d(48)));
         TextView selected=t(state.selected.format(DAY),16,INK,true);selected.setGravity(Gravity.CENTER);click(selected,"날짜 선택",()->CalendarSheet.show(this,state.selected,state::select));date.addView(selected,weighted());
         View next=iconButton("arrow","다음 날짜",()->{if(state.selected.isBefore(state.today))state.select(state.selected.plusDays(1));});next.setEnabled(state.selected.isBefore(state.today));next.setAlpha(next.isEnabled()?1:.25f);date.addView(next,new LinearLayout.LayoutParams(d(48),d(48)));add(page,date,8);
         HorizontalScrollView strip=new HorizontalScrollView(this);strip.setHorizontalScrollBarEnabled(false);strip.setFillViewport(true);LinearLayout days=row(this);
