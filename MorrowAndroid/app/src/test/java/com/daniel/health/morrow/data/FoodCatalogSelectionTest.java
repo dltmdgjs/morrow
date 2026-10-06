@@ -12,26 +12,61 @@ public final class FoodCatalogSelectionTest {
         assertEquals("", result.notice);
     }
 
+    @Test public void firstCatalogSelectionUsesProvidedServingWeightRatherThanNutritionBasis() {
+        var result = FoodCatalogSelection.selection(null, servedFood(1, "g", "61.30"), "", false);
+        assertEquals("61.3", result.amount);
+        assertFalse(result.confirmationRequired);
+        assertEquals("", result.notice);
+    }
+
+    @Test public void invalidOrUnavailableServingWeightFallsBackToPositiveNutritionBasis() {
+        for (String invalid : new String[]{"", "0", "-1", "NaN", "Infinity", "not-a-number"}) {
+            assertEquals("100", FoodCatalogSelection.defaultAmount(servedFood(1, "g", invalid)));
+        }
+        JsonObject missing = food(1, "g", "100");
+        missing.add("servingWeight", com.google.gson.JsonNull.INSTANCE);
+        assertEquals("100", FoodCatalogSelection.defaultAmount(missing));
+        missing.add("servingWeight", new JsonObject());
+        assertEquals("100", FoodCatalogSelection.defaultAmount(missing));
+        missing.add("servingWeight", new com.google.gson.JsonArray());
+        assertEquals("100", FoodCatalogSelection.defaultAmount(missing));
+    }
+
+    @Test public void providedVolumeUsesItsOwnNumericAmountWithoutMassConversion() {
+        JsonObject drink = servedFood(1, "ml", "250.50");
+        assertEquals("250.5", FoodCatalogSelection.defaultAmount(drink));
+        assertEquals("ml", FoodCatalogSelection.unit(drink));
+    }
+
+    @Test public void unavailableServingAndNutritionBasisNeverInventOneHundred() {
+        JsonObject missing = servedFood(1, "g", "0");
+        missing.remove("baseAmount");
+        assertEquals("", FoodCatalogSelection.defaultAmount(missing));
+        missing.addProperty("baseAmount", "-100");
+        assertEquals("", FoodCatalogSelection.defaultAmount(missing));
+        assertEquals("", FoodCatalogSelection.defaultAmount(null));
+    }
+
     @Test public void firstCatalogSelectionDoesNotReuseAManualQuantity() {
-        var result = FoodCatalogSelection.selection(null, food(1, "ml", "100"), "250.75", false);
-        assertEquals("", result.amount);
+        var result = FoodCatalogSelection.selection(null, servedFood(1, "ml", "200"), "250.75", false);
+        assertEquals("200", result.amount);
         assertFalse(result.notice.isEmpty());
     }
 
-    @Test public void differentFoodClearsQuantityEvenWithTheSameUnit() {
-        var result = FoodCatalogSelection.selection(food(1, "g", "100"), food(2, "g", "100"), "175.25", false);
-        assertEquals("", result.amount);
-        assertTrue(result.notice.contains("다시 입력"));
+    @Test public void differentFoodUsesItsOwnServingEvenWithTheSameUnit() {
+        var result = FoodCatalogSelection.selection(food(1, "g", "100"), servedFood(2, "g", "240.50"), "175.25", false);
+        assertEquals("240.5", result.amount);
+        assertTrue(result.notice.contains("기본 중량"));
     }
 
     @Test public void gramsToMillilitresNeverReusesTheOldNumber() {
-        var result = FoodCatalogSelection.selection(food(1, "g", "100"), food(2, "ml", "100"), "175.25", false);
-        assertEquals("", result.amount);
+        var result = FoodCatalogSelection.selection(food(1, "g", "100"), servedFood(2, "ml", "200"), "175.25", false);
+        assertEquals("200", result.amount);
     }
 
-    @Test public void correctedSameIdUnitAlsoClearsQuantity() {
-        var result = FoodCatalogSelection.selection(food(1, "ml", "100"), food(1, "g", "100"), "175.25", false);
-        assertEquals("", result.amount);
+    @Test public void changedSameIdUnitUsesProvidedServingRatherThanConvertingOldQuantity() {
+        var result = FoodCatalogSelection.selection(food(1, "ml", "100"), servedFood(1, "g", "61.30"), "175.25", false);
+        assertEquals("61.3", result.amount);
     }
 
     @Test public void unchangedCurrentSelectionPreservesExactEditedQuantity() {
@@ -46,9 +81,9 @@ public final class FoodCatalogSelectionTest {
     }
 
     @Test public void existingSnapshotRequiresConfirmationEvenForIdenticalIdAndUnit() {
-        var result = FoodCatalogSelection.selection(food(1, "g", "100"), food(1, "g", "100"), "175.25", true);
+        var result = FoodCatalogSelection.selection(food(1, "g", "100"), servedFood(1, "g", "150"), "175.25", true);
         assertTrue(result.confirmationRequired);
-        assertEquals("", result.amount);
+        assertEquals("150", result.amount);
     }
 
     @Test public void merelyPlanningAConfirmedSelectionDoesNotMutateTheOriginalData() {
@@ -99,22 +134,31 @@ public final class FoodCatalogSelectionTest {
     }
 
     @Test public void confirmationSeparatesStoredPortionFromNewNutritionBasisAndUnit() {
-        String message = FoodCatalogSelection.confirmation(record("175.25", "ml"), food(1, "g", "100"));
+        String message = FoodCatalogSelection.confirmation(record("175.25", "ml"), servedFood(1, "g", "61.30"));
         assertTrue(message.contains("기록된 양 175.25 ml"));
         assertTrue(message.contains("기준 100 g"));
+        assertTrue(message.contains("기본 중량 61.3 g"));
         assertTrue(message.contains("다시 계산"));
         assertTrue(message.contains("취소하면 기존 기록"));
         assertTrue(message.contains("자동으로 변환하지"));
     }
 
-    @Test public void correctionNoticeAppearsOnlyForPolicyCorrectedUnits() {
+    @Test public void internalCorrectionMetadataDoesNotProduceUserFacingAuditCopy() {
         JsonObject food = food(1, "g", "100");
-        assertEquals("", FoodCatalogSelection.correctionNotice(food));
-        food.addProperty("sourceBaseUnit", "ml"); food.addProperty("unitCorrected", false);
-        assertEquals("", FoodCatalogSelection.correctionNotice(food));
+        food.addProperty("sourceBaseUnit", "ml");
         food.addProperty("unitCorrected", true);
-        assertTrue(FoodCatalogSelection.correctionNotice(food).contains("ml → g"));
-        assertTrue(FoodCatalogSelection.confirmation(record("175.25", "ml"), food).contains("ml → g"));
+        String[] texts = {FoodCatalogSelection.label(food), FoodCatalogSelection.confirmation(record("175.25", "ml"), food)};
+        for (String text : texts) {
+            assertFalse(text.contains("단위 표기 보정"));
+            assertFalse(text.contains("고형 음식"));
+            assertFalse(text.contains("ml → g"));
+        }
+    }
+
+    private static JsonObject servedFood(long id, String unit, String serving) {
+        JsonObject result = food(id, unit, "100");
+        result.addProperty("servingWeight", serving);
+        return result;
     }
 
     private static JsonObject food(long id, String unit, String amount) {

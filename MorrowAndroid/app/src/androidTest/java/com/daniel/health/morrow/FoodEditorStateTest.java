@@ -3,7 +3,6 @@ package com.daniel.health.morrow;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.daniel.health.morrow.data.FoodCatalogSelection;
-import com.daniel.health.morrow.data.RecordPayloads;
 import com.google.gson.JsonObject;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -51,17 +50,19 @@ public final class FoodEditorStateTest {
         });
     }
 
-    @Test public void confirmedCorrectedSameIdUsesNewUnitAndRequiresFreshQuantity() {
+    @Test public void confirmedSameIdUsesTheSelectedUnitAndItsOwnServingWeight() {
         onMain(() -> {
             RecordActivity.Editor editor = existing("ml");
             JsonObject original = editor.foodOriginal.deepCopy();
             editor.chooseFood(food(1, "g"));
             assertEquals("g", FoodCatalogSelection.unit(editor.catalog));
-            assertEquals("", editor.values.get("amount"));
+            assertEquals("150", editor.values.get("amount"));
             assertTrue(editor.foodCatalogReselected);
             assertTrue(editor.dirty);
             assertEquals(original, editor.foodOriginal);
-            assertQuantityRequired(editor);
+            JsonObject defaultBody = editor.recordPayload();
+            assertEquals(new BigDecimal("150"), defaultBody.get("amount").getAsBigDecimal());
+            assertTrue(defaultBody.get("useCurrentMaster").getAsBoolean());
             editor.values.put("amount", "120.05");
             JsonObject body = editor.recordPayload();
             assertTrue(body.get("useCurrentMaster").getAsBoolean());
@@ -74,34 +75,46 @@ public final class FoodEditorStateTest {
             RecordActivity.Editor editor = existing("g");
             assertTrue(editor.foodSelection(food(1, "g")).confirmationRequired);
             editor.chooseFood(food(1, "g"));
-            assertEquals("", editor.values.get("amount"));
+            assertEquals("150", editor.values.get("amount"));
             editor.values.put("amount", "125.25");
             assertTrue(editor.recordPayload().get("useCurrentMaster").getAsBoolean());
         });
     }
 
-    @Test public void differentFoodWithSameUnitDoesNotReuseQuantity() {
+    @Test public void differentFoodWithSameUnitUsesItsOwnServingWeight() {
         onMain(() -> {
             RecordActivity.Editor editor = fresh();
             editor.chooseFood(food(1, "g"));
-            assertEquals("100", editor.values.get("amount"));
+            assertEquals("150", editor.values.get("amount"));
             editor.values.put("amount", "120.05");
             editor.chooseFood(food(2, "g"));
-            assertEquals("", editor.values.get("amount"));
-            assertQuantityRequired(editor);
+            assertEquals("200", editor.values.get("amount"));
+            assertEquals(new BigDecimal("200"), editor.recordPayload().get("amount").getAsBigDecimal());
+            assertEquals(2, editor.recordPayload().get("foodMasterId").getAsLong());
         });
     }
 
-    @Test public void gToMlSelectionDoesNotReuseQuantityAndCreateNeverUsesEditFlag() {
+    @Test public void gToMlSelectionUsesItsOwnServingWeightAndCreateNeverUsesEditFlag() {
         onMain(() -> {
             RecordActivity.Editor editor = fresh();
             editor.chooseFood(food(1, "g"));
             editor.values.put("amount", "120.05");
             editor.chooseFood(food(2, "ml"));
             assertEquals("ml", FoodCatalogSelection.unit(editor.catalog));
-            assertEquals("", editor.values.get("amount"));
+            assertEquals("200", editor.values.get("amount"));
+            assertEquals(new BigDecimal("200"), editor.recordPayload().get("amount").getAsBigDecimal());
             editor.values.put("amount", "200.10");
             assertFalse(editor.recordPayload().has("useCurrentMaster"));
+
+            RecordActivity.Editor sameId = fresh();
+            sameId.chooseFood(food(1, "g"));
+            sameId.values.put("amount", "120.05");
+            JsonObject changedUnit = food(1, "ml");
+            changedUnit.addProperty("servingWeight", "200");
+            sameId.chooseFood(changedUnit);
+            assertEquals("ml", FoodCatalogSelection.unit(sameId.catalog));
+            assertEquals("200", sameId.values.get("amount"));
+            assertEquals(new BigDecimal("200"), sameId.recordPayload().get("amount").getAsBigDecimal());
         });
     }
 
@@ -114,6 +127,13 @@ public final class FoodEditorStateTest {
             editor.chooseFood(food(1, "g"));
             assertEquals("120.05", editor.values.get("amount"));
             assertTrue(editor.recordPayload().get("useCurrentMaster").getAsBoolean());
+
+            RecordActivity.Editor newRecord = fresh();
+            newRecord.chooseFood(food(1, "g"));
+            newRecord.values.put("amount", "120.05");
+            newRecord.chooseFood(food(1, "g"));
+            assertEquals("120.05", newRecord.values.get("amount"));
+            assertFalse(newRecord.recordPayload().has("useCurrentMaster"));
         });
     }
 
@@ -142,7 +162,31 @@ public final class FoodEditorStateTest {
             editor.chooseFood(food(1, "ml"));
             assertEquals("ml", FoodCatalogSelection.unit(editor.catalog));
             assertNotEquals("120.05", editor.values.get("amount"));
-            assertEquals("100", editor.values.get("amount"));
+            assertEquals("150", editor.values.get("amount"));
+        });
+    }
+
+    @Test public void firstCatalogSelectionUsesServingWeightRatherThanNutritionBaseAmount() {
+        onMain(() -> {
+            RecordActivity.Editor editor = fresh();
+            editor.chooseFood(food(1, "g"));
+            assertEquals("150", editor.values.get("amount"));
+            assertEquals(new BigDecimal("150"), editor.recordPayload().get("amount").getAsBigDecimal());
+            assertEquals("100", editor.catalog.get("baseAmount").getAsString());
+        });
+    }
+
+    @Test public void missingOrNonpositiveServingWeightFallsBackToNutritionBaseAmount() {
+        onMain(() -> {
+            for (String servingWeight : new String[]{null, "0", "-10"}) {
+                RecordActivity.Editor editor = fresh();
+                JsonObject chosen = food(1, "g");
+                if (servingWeight == null) chosen.remove("servingWeight");
+                else chosen.addProperty("servingWeight", servingWeight);
+                editor.chooseFood(chosen);
+                assertEquals("100", editor.values.get("amount"));
+                assertEquals(new BigDecimal("100"), editor.recordPayload().get("amount").getAsBigDecimal());
+            }
         });
     }
 
@@ -184,14 +228,10 @@ public final class FoodEditorStateTest {
         JsonObject food = new JsonObject();
         food.addProperty("id", id); food.addProperty("name", "검색 음식");
         food.addProperty("baseUnit", unit); food.addProperty("baseAmount", "100");
+        food.addProperty("servingWeight", id == 1 ? "150" : "200");
         food.addProperty("calories", "200"); food.addProperty("carbohydrate", "20");
         food.addProperty("protein", "10"); food.addProperty("fat", "5");
         return food;
-    }
-
-    private static void assertQuantityRequired(RecordActivity.Editor editor) {
-        try { editor.recordPayload(); fail("A new unit/food must require an explicit quantity"); }
-        catch (RecordPayloads.Invalid expected) { assertEquals("amount", expected.field); }
     }
 
     private static void onMain(Runnable fixture) {

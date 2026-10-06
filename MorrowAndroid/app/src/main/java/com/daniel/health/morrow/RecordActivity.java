@@ -88,8 +88,6 @@ public final class RecordActivity extends AppCompatActivity {
                                 ?FoodCatalogSelection.basis(state.catalog)+"\n"+FoodCatalogSelection.nutrients(state.catalog)+"\n입력한 양에 맞춰 서버에서 영양소를 계산해요."
                                 :"기존 기록의 단위와 영양 기준을 유지해요. 양을 바꾸면 기록된 영양정보를 비례 계산합니다.";
                         add(page,text(this,details,13,MUTED,false),10);
-                        String correction=FoodCatalogSelection.correctionNotice(state.catalog);
-                        if(!correction.isEmpty())add(page,text(this,correction,13,BLUE,false),8);
                     }
                 }
                 else add(page,text(this,"검색 결과에서 항목을 선택해주세요.",14,MUTED,false),14);

@@ -80,7 +80,10 @@ public final class FoodSearchLayoutTest {
             });
             idle();
             host.onActivity(activity -> {
-                for (TextView text : textViews(dialog[0].getWindow().getDecorView())) assertTextFits(text);
+                for (TextView text : textViews(dialog[0].getWindow().getDecorView())) {
+                    assertTextFits(text);
+                    assertNoCorrectionNotice(text);
+                }
                 TextView positive = dialog[0].findViewById(android.R.id.button1);
                 assertTrue("Long action text must wrap instead of clipping", positive.getLineCount() > 1);
                 assertTrue(positive.getHeight() >= DesignUi.dp(positive.getContext(), 52));
@@ -112,6 +115,9 @@ public final class FoodSearchLayoutTest {
                 assertNotNull(scroll);
                 assertTrue("Twenty long rows must actually scroll", scroll.canScrollVertically(1));
                 assertEquals(DesignUi.dp(activity, 320), scroll.getWidth());
+                for (TextView text : textViews(decor)) {
+                    assertTextFits(text); assertNoCorrectionNotice(text);
+                }
                 for (int i = 0; i < labels.length; i++) {
                     LinearLayout cell = decor.findViewWithTag("choice-index-" + i);
                     assertNotNull(cell);
@@ -121,8 +127,13 @@ public final class FoodSearchLayoutTest {
                     TextView name = (TextView) copy.getChildAt(0), details = (TextView) copy.getChildAt(1);
                     assertEquals(NAME, name.getText().toString());
                     assertEquals(labels[i].substring(labels[i].indexOf('\n') + 1), details.getText().toString());
+                    String visible = details.getText().toString();
+                    assertTrue(visible.contains("기준 " + (100 + i) + " g · 230.5 kcal"));
+                    assertTrue(visible.contains("탄수화물 24.25 g · 단백질 " + (10 + i) + " g · 지방 8.75 g"));
+                    assertTrue("Nutrition must remain on its own explicit line", visible.contains("\n탄수화물"));
                     assertTrue(details.getLineCount() >= 2);
                     assertTextFits(name); assertTextFits(details);
+                    assertNoCorrectionNotice(name); assertNoCorrectionNotice(details);
                     assertTrue("Copy must not overlap the row arrow", copy.getRight() <= cell.getChildAt(1).getLeft());
                     assertEquals(fontScale, name.getResources().getConfiguration().fontScale, .001f);
                 }
@@ -171,10 +182,17 @@ public final class FoodSearchLayoutTest {
         JsonObject food = new JsonObject();
         food.addProperty("id", index + 1); food.addProperty("name", NAME);
         food.addProperty("baseAmount", 100 + index); food.addProperty("baseUnit", "g");
+        food.addProperty("servingWeight", 150 + index);
         food.addProperty("calories", "230.50"); food.addProperty("carbohydrate", "24.25");
         food.addProperty("protein", 10 + index); food.addProperty("fat", "8.75");
         food.addProperty("sourceBaseUnit", "ml"); food.addProperty("unitCorrected", true);
         return food;
+    }
+
+    private static void assertNoCorrectionNotice(TextView text) {
+        String visible = text.getText().toString();
+        assertFalse("Unit policy details must not be displayed", visible.contains("보정"));
+        assertFalse("Unit policy transitions must not be displayed", visible.contains("ml → g"));
     }
 
     private static void assertTextFits(TextView text) {
