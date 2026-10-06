@@ -3,9 +3,13 @@ package com.daniel.health.morrow;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.daniel.health.morrow.data.FoodCatalogSelection;
+import com.daniel.health.morrow.data.FoodNutritionPreview.Preview;
+import com.daniel.health.morrow.data.FoodNutritionPreview.Source;
 import com.google.gson.JsonObject;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -200,6 +204,68 @@ public final class FoodEditorStateTest {
         });
     }
 
+    @Test public void snapshotPreviewKeepsRecordedBasisAndDoesNotChangeEditorOrPayload() {
+        onMain(() -> {
+            RecordActivity.Editor editor = existing("ml");
+            JsonObject original = editor.foodOriginal.deepCopy();
+            JsonObject payload = editor.recordPayload().deepCopy();
+            Integer revision = editor.changed.getValue();
+            Preview unchanged = editor.foodPreview(member());
+            assertEquals(Source.SAVED_RECORD, unchanged.source);
+            assertEquals(0, new BigDecimal("350").compareTo(unchanged.calories));
+            assertEquals(payload, editor.recordPayload());
+            editor.values.put("amount", "350.50");
+            Preview doubled = editor.foodPreview(member());
+            assertEquals(0, new BigDecimal("700").compareTo(doubled.calories));
+            assertEquals(0, new BigDecimal("70").compareTo(doubled.carbohydrate));
+            assertEquals(0, new BigDecimal("35").compareTo(doubled.protein));
+            assertEquals(0, new BigDecimal("17.5").compareTo(doubled.fat));
+            assertFalse(editor.recordPayload().has("useCurrentMaster"));
+            editor.values.put("amount", "");
+            Preview empty = editor.foodPreview(member());
+            assertFalse(empty.quantityValid); assertNull(empty.calories);
+            assertEquals(Source.SAVED_RECORD, empty.source);
+            assertEquals("", editor.values.get("amount"));
+            assertEquals(original, editor.foodOriginal);
+            assertFalse(editor.dirty); assertFalse(editor.foodCatalogReselected);
+            assertEquals(revision, editor.changed.getValue());
+        });
+    }
+
+    @Test public void approvedCatalogPreviewUsesCurrentBasisButKeepsTheOriginalRecord() {
+        onMain(() -> {
+            RecordActivity.Editor editor = existing("ml");
+            JsonObject original = editor.foodOriginal.deepCopy();
+            editor.chooseFood(food(1, "g"));
+            Preview selected = editor.foodPreview(member());
+            assertEquals(Source.CATALOG, selected.source);
+            assertEquals(0, new BigDecimal("300").compareTo(selected.calories));
+            assertEquals(0, new BigDecimal("30").compareTo(selected.carbohydrate));
+            assertEquals("150", editor.values.get("amount"));
+            assertTrue(editor.recordPayload().get("useCurrentMaster").getAsBoolean());
+            assertEquals(original, editor.foodOriginal);
+        });
+    }
+
+    @Test public void manualPreviewMatchesWholePortionPayloadAndDoesNotMutateInput() {
+        onMain(() -> {
+            RecordActivity.Editor editor = fresh(); editor.manual = true;
+            editor.values.put("name", "합성 직접 입력"); editor.values.put("amount", "150");
+            editor.values.put("calories", "400"); editor.values.put("carbohydrate", "0");
+            editor.values.put("protein", "25"); editor.values.put("fat", "5");
+            Map<String, String> before = new LinkedHashMap<>(editor.values);
+            JsonObject payload = editor.recordPayload().deepCopy();
+            Preview preview = editor.foodPreview(member());
+            assertEquals(Source.MANUAL, preview.source);
+            assertEquals(0, payload.get("calories").getAsBigDecimal().compareTo(preview.calories));
+            assertEquals(0, payload.get("carbohydrate").getAsBigDecimal().compareTo(preview.carbohydrate));
+            assertEquals(0, payload.get("protein").getAsBigDecimal().compareTo(preview.protein));
+            assertEquals(0, payload.get("fat").getAsBigDecimal().compareTo(preview.fat));
+            assertEquals(before, editor.values); assertEquals(payload, editor.recordPayload());
+            assertFalse(editor.dirty);
+        });
+    }
+
     private static RecordActivity.Editor fresh() {
         RecordActivity.Editor editor = new RecordActivity.Editor();
         editor.initialized = true; editor.kind = "FOOD"; editor.date = LocalDate.now();
@@ -232,6 +298,12 @@ public final class FoodEditorStateTest {
         food.addProperty("calories", "200"); food.addProperty("carbohydrate", "20");
         food.addProperty("protein", "10"); food.addProperty("fat", "5");
         return food;
+    }
+
+    private static JsonObject member() {
+        JsonObject member = new JsonObject();
+        member.addProperty("profileCompleted", true); member.addProperty("dailyCalorieGoal", "2000");
+        return member;
     }
 
     private static void onMain(Runnable fixture) {
