@@ -12,4 +12,9 @@ public record FoodMasterRecordRequest(
         @NotNull MealType mealType,
         @NotNull Long foodMasterId,
         @NotNull @DecimalMin(value = "0.0", inclusive = false) @Digits(integer = 6, fraction = 2)
-                BigDecimal amount) {}
+                BigDecimal amount,
+        Boolean useCurrentMaster) {
+    public FoodMasterRecordRequest(LocalDate date, MealType mealType, Long foodMasterId, BigDecimal amount) {
+        this(date, mealType, foodMasterId, amount, null);
+    }
+}

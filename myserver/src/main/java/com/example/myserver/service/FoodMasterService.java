@@ -1,6 +1,7 @@
 package com.example.myserver.service;
 
 import com.example.myserver.domain.food.FoodMaster;
+import com.example.myserver.domain.food.FoodUnit;
 import com.example.myserver.dto.food.FoodMasterSearchResponse;
 import com.example.myserver.exception.FoodMasterNotFoundException;
 import com.example.myserver.repository.FoodMasterRepository;
@@ -10,6 +11,8 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Locale;
+import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,9 +22,16 @@ public class FoodMasterService {
     private static final int MAX_RESULTS = 20;
     private static final int MAX_KEYWORD_LENGTH = 100;
     private final FoodMasterRepository masters;
+    private final FoodCatalogPolicy policy;
 
     public FoodMasterService(FoodMasterRepository masters) {
+        this(masters, FoodCatalogPolicy.disabled());
+    }
+
+    @Autowired
+    public FoodMasterService(FoodMasterRepository masters, FoodCatalogPolicy policy) {
         this.masters = masters;
+        this.policy = policy;
     }
 
     @Transactional(readOnly = true)
@@ -35,8 +45,16 @@ public class FoodMasterService {
             throw new IllegalArgumentException("검색 결과 개수는 1개 이상 20개 이하여야 합니다.");
         }
         String normalized = normalizeKeyword(keyword);
-        return masters.searchComplete(normalized, escapeLike(normalized), PageRequest.of(0, maxResults)).stream()
-                .map(FoodMasterService::response)
+        Set<Long> reviewedSourceRows = policy.enabled() ? policy.reviewedSourceRows() : Set.of();
+        Set<Long> hiddenSourceRows = reviewedSourceRows.isEmpty() ? Set.of() : policy.hiddenSourceRows(
+                masters.findAllBySourceDatasetAndSourceRowNumberIn(FoodCatalogPolicy.SOURCE_DATASET, reviewedSourceRows));
+        PageRequest page = PageRequest.of(0, maxResults);
+        List<FoodMaster> result = hiddenSourceRows.isEmpty()
+                ? masters.searchComplete(normalized, escapeLike(normalized), page)
+                : masters.searchCompleteReviewed(
+                        normalized, escapeLike(normalized), FoodCatalogPolicy.SOURCE_DATASET, hiddenSourceRows, page);
+        return result.stream()
+                .map(this::response)
                 .toList();
     }
 
@@ -65,6 +83,10 @@ public class FoodMasterService {
         return Map.copyOf(found);
     }
 
+    public FoodUnit effectiveUnit(FoodMaster master) {
+        return policy.unitFor(master);
+    }
+
     public static String normalizeKeyword(String keyword) {
         if (keyword == null || keyword.isBlank()) {
             throw new IllegalArgumentException("검색어를 입력해 주세요.");
@@ -82,17 +104,22 @@ public class FoodMasterService {
         return keyword.replace("!", "!!").replace("%", "!%").replace("_", "!_");
     }
 
-    private static FoodMasterSearchResponse response(FoodMaster master) {
+    private FoodMasterSearchResponse response(FoodMaster master) {
+        FoodUnit unit = effectiveUnit(master);
+        boolean corrected = unit != master.getBaseUnit();
         return new FoodMasterSearchResponse(
                 master.getId(),
                 master.getName(),
                 master.getBaseAmount(),
-                master.getBaseUnit(),
+                unit,
                 master.getServingWeight() == null ? master.getBaseAmount() : master.getServingWeight(),
                 master.getCalories(),
                 master.getCarbohydrate(),
                 master.getProtein(),
                 master.getFat(),
-                true);
+                true,
+                master.getBaseUnit(),
+                corrected,
+                corrected ? policy.version() : null);
     }
 }

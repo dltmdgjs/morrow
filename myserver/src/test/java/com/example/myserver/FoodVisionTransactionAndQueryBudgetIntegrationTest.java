@@ -55,7 +55,7 @@ class FoodVisionTransactionAndQueryBudgetIntegrationTest {
     }
 
     @Test
-    void providerRunsOutsideTransactionThenNDetectionsUseExactlyNReadQueriesAndNoMutations()
+    void providerRunsOutsideTransactionThenDetectionsUseTwoBoundedReadQueriesEachAndNoMutations()
             throws Exception {
         Long memberId = members.create(new MemberRequest(
                 "vision-query@example.com", "password", "쿼리회원", Gender.OTHER, 30,
@@ -92,7 +92,9 @@ class FoodVisionTransactionAndQueryBudgetIntegrationTest {
                     .andExpect(jsonPath("$.detections[0].candidates[0].name")
                             .value("사진쿼리음식A"));
 
-            assertThat(statistics.getPrepareStatementCount()).isEqualTo(3);
+            // Each search validates the fixed reviewed duplicate keys, then queries
+            // visible results with the LIMIT applied after exclusion. No per-result lookup.
+            assertThat(statistics.getPrepareStatementCount()).isEqualTo(6);
             assertThat(statistics.getEntityInsertCount()).isZero();
             assertThat(statistics.getEntityUpdateCount()).isZero();
             assertThat(statistics.getEntityDeleteCount()).isZero();
