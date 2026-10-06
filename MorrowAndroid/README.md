@@ -50,6 +50,26 @@
 
 2026-10-06 검증: 단위 검사 234개, 화면/상태 검사 23개, H2 연결 시나리오 1개가 모두 통과했습니다. 연결 검사에서 이전 날짜의 71.2kg을 시작 값으로 불러온 뒤 71.4kg으로 조절·저장하고 화면 재조회까지 확인했습니다. 320dp/큰 글씨, 드래그 취소, 세로 스크롤, 날짜별 조회 응답과 소수 둘째 자리 보존도 검사했습니다. debug/e2e APK 빌드 성공, lint 오류 0개·기존 경고 12개입니다. 실제 MySQL에는 검증 기록을 저장하지 않았습니다.
 
+## 식사 검색 · 기존 기록 보존
+
+2026-10-07 변경은 검색 결과에서 음식명만 같아 보이던 항목을 기준량·단위·kcal·탄단지로 구분합니다. 미공개 값은 `미확인`으로 표시하며 0으로 대신하지 않습니다. 서버에서 검수된 고형 음식의 ml 표기를 g로 보정한 경우 별도 안내를 표시합니다. 이 표기는 공식 자료의 정정이나 부피·질량 환산을 의미하지 않습니다. [서버 정정표·대표화 정책](../README.md#검수-단위-표기와-검색-대표화-적용-2026-10-07)을 확인하세요.
+
+음식이나 단위를 바꾸면 이전 섭취량을 새 기준에 그대로 적용하지 않고 다시 입력하도록 합니다. 기존 식사 기록을 열면 원래 단위와 영양 기준을 유지합니다. 검색 항목을 다시 선택하면 기존 기록과 현재 기준을 비교하는 확인창을 표시하고, 승인한 뒤 양을 다시 입력받아 `useCurrentMaster=true`로 저장합니다. 취소하면 기존 기준을 유지합니다. 단순 날짜·식사 시간 변경은 기존 영양값을 바꾸지 않습니다. 같은 기록의 양 변경은 저장된 영양값을 비례 계산하므로 현재 카탈로그에서 새로 계산한 값과 반올림 차이가 있을 수 있습니다.
+
+검색/직접 입력 전환 때 이전 양과 수동 영양값을 무조건 이어 쓰지 않으며, 취소한 검색의 늦은 응답으로 선택 화면이 바뀌지 않습니다. 긴 영양 설명은 커스텀 선택창에서 줄바꿈하고 스크롤해 확인할 수 있습니다. 기존 API 주소·인증·식사 시간 계약은 유지합니다.
+
+적용에는 **새 Spring 코드로 재시작과 최신 Android 실행이 모두 필요**합니다. 이번 작업에서 실제 debug 앱의 데이터·로그인·사용자 DB는 변경하지 않았습니다. 자동 화면 검사는 별도 `.e2e` 앱과 합성 자료만 사용합니다. `FoodEditorStateTest`, `FoodSearchLayoutTest`, `WeightEditorStateTest`는 서버·실제 계정 없이 편집 상태와 선택창을 검사합니다.
+
+```sh
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+./gradlew :app:connectedE2eAndroidTest -PmorrowTestBuildType=e2e \
+  -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true \
+  -Pandroid.injected.androidTest.uninstallIncompatibleApks=false \
+  -Pandroid.testInstrumentationRunnerArguments.class=com.daniel.health.morrow.FoodEditorStateTest,com.daniel.health.morrow.FoodSearchLayoutTest,com.daniel.health.morrow.WeightEditorStateTest
+```
+
+2026-10-07 최종 검증: Android 단위 250개·격리 기기 24개(식사 편집 10·음식 선택창 3·체중 편집 11) 통과, 실패·오류·건너뜀 0개입니다. 320dp·1.8배 글씨에서 긴 음식명·기준량·탄단지의 줄바꿈, 20개 검색 항목 전체 스크롤·마지막 항목 선택, 긴 확인/취소 버튼을 검사했습니다. 큰 글씨는 검사 전용 화면 문맥에만 적용했고 기기의 전역 설정을 바꾸지 않았습니다. 시스템 내비게이션 영역·실제 사용자 계정 전체 시나리오 검증을 뜻하지 않습니다. debug/e2e/검사 APK 빌드와 lint 성공(오류 0·기존 경고 12개), 새 debug APK는 자동 설치하지 않았습니다.
+
 ## 실행
 
 Android Studio에서 **이 MorrowAndroid 디렉터리**를 열고 app의 debug를 실행하세요.
