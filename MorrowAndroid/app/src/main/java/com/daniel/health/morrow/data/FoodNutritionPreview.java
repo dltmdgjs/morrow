@@ -24,10 +24,10 @@ public final class FoodNutritionPreview {
         public final boolean hasGoals, quantityValid;
         public final Source source;
 
-        private Preview(BigDecimal[] nutrients, BigDecimal[] goals, boolean quantityValid, Source source) {
+        private Preview(BigDecimal[] nutrients, DailyNutritionTargets.Targets goals, boolean quantityValid, Source source) {
             calories = nutrients[0]; carbohydrate = nutrients[1]; protein = nutrients[2]; fat = nutrients[3];
-            calorieGoal = goals[0]; carbohydrateGoal = goals[1]; proteinGoal = goals[2]; fatGoal = goals[3];
-            hasGoals = calorieGoal != null;
+            calorieGoal = goals.calories; carbohydrateGoal = goals.carbohydrate; proteinGoal = goals.protein; fatGoal = goals.fat;
+            hasGoals = goals.available;
             this.quantityValid = quantityValid;
             this.source = source;
         }
@@ -37,7 +37,7 @@ public final class FoodNutritionPreview {
                                     boolean originalSnapshot, Map<String, String> values, JsonObject member) {
         BigDecimal amount = inputDecimal(values, "amount", true, 6);
         BigDecimal[] nutrients = new BigDecimal[4];
-        BigDecimal[] goals = goals(member);
+        DailyNutritionTargets.Targets goals = DailyNutritionTargets.forMember(member);
         Source source = manual ? Source.MANUAL : originalSnapshot ? Source.SAVED_RECORD
                 : catalog != null ? Source.CATALOG : Source.NONE;
         if (amount != null) {
@@ -83,21 +83,6 @@ public final class FoodNutritionPreview {
     public static BigDecimal percentage(BigDecimal amount, BigDecimal goal) {
         if (!boundedForRatio(amount) || !boundedForRatio(goal) || amount.signum() < 0 || goal.signum() <= 0) return null;
         return amount.multiply(HUNDRED).divide(goal, 1, RoundingMode.HALF_UP);
-    }
-
-    private static BigDecimal[] goals(JsonObject member) {
-        BigDecimal[] result = new BigDecimal[4];
-        JsonElement completed = member == null ? null : member.get("profileCompleted");
-        if (completed == null || !completed.isJsonPrimitive()
-                || !completed.getAsJsonPrimitive().isBoolean() || !completed.getAsBoolean()) return result;
-        BigDecimal calories = jsonDecimal(member, "dailyCalorieGoal", true, 10);
-        if (calories == null || calories.compareTo(MAX_INTEGER) > 0) return result;
-        result[0] = calories;
-        // Same 50/20/30 allocation and rounding as GoalPlanningService; no default or daily accumulation.
-        result[1] = calories.multiply(new BigDecimal("0.50")).divide(new BigDecimal("4"), 1, RoundingMode.HALF_UP);
-        result[2] = calories.multiply(new BigDecimal("0.20")).divide(new BigDecimal("4"), 1, RoundingMode.HALF_UP);
-        result[3] = calories.multiply(new BigDecimal("0.30")).divide(new BigDecimal("9"), 1, RoundingMode.HALF_UP);
-        return result;
     }
 
     private static BigDecimal scale(BigDecimal nutrient, BigDecimal amount, BigDecimal basis, int scale) {
