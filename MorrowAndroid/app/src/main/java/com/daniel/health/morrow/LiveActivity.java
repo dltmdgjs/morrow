@@ -13,6 +13,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.*;
 import androidx.lifecycle.ViewModelProvider;
+import com.daniel.health.morrow.data.DailyCalorieBalance;
 import com.daniel.health.morrow.data.DailyMacroIntake;
 import com.daniel.health.morrow.remote.*;
 import com.daniel.health.morrow.ui.*;
@@ -118,8 +119,8 @@ public final class LiveActivity extends AppCompatActivity {
         if(state.todayRecord==null)add(calories,t(state.loading?"기록을 불러오는 중입니다.":"기록을 확인하지 못했습니다. 연결되면 자동 갱신합니다.",14,MUTED,false),30);
         else{
             calories.addView(new IntakeGaugeView(this,num(nutrition,"totalCalories"),num(state.member,"dailyCalorieGoal")),new LinearLayout.LayoutParams(-1,d(178)));
-            double gap=num(state.member,"dailyCalorieGoal")-num(nutrition,"totalCalories");
-            TextView balance=t((gap<0?"목표보다 "+integer(-gap)+" kcal 높음":"목표까지 "+integer(gap)+" kcal"),12,MUTED,false);balance.setGravity(Gravity.CENTER);add(calories,balance,6);
+            CalorieBalanceView balance=new CalorieBalanceView(this);
+            balance.update(DailyCalorieBalance.calculate(nutrition,exercise,state.member));add(calories,balance,6);
             DailyMacroIntakeView macros=new DailyMacroIntakeView(this);
             macros.update(DailyMacroIntake.calculate(nutrition,state.member));add(calories,macros,16);
         }add(page,calories,12);
