@@ -17,6 +17,7 @@ import com.daniel.health.morrow.data.DailyCalorieBalance;
 import com.daniel.health.morrow.data.DailyMacroIntake;
 import com.daniel.health.morrow.data.CalendarRecordState;
 import com.daniel.health.morrow.data.CalendarRecordSummary;
+import com.daniel.health.morrow.data.StatisticsChartData;
 import com.daniel.health.morrow.remote.*;
 import com.daniel.health.morrow.ui.*;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
@@ -181,11 +182,11 @@ public final class LiveActivity extends AppCompatActivity {
         section(page,"통계","",()->{});
         add(page,segmented(this,new String[]{"최근 7일","최근 30일"},state.period==7?0:1,i->state.period(i==0?7:30)),8);
         if(state.statistics!=null){
-            LinearLayout chart=card(WHITE,18);chart.addView(t("체중 변화",14,INK,true));double[] values=new double[state.period];Arrays.fill(values,Double.NaN);
-            for(JsonElement p:array(state.statistics,"weights")){JsonObject v=p.getAsJsonObject();try{long index=java.time.temporal.ChronoUnit.DAYS.between(state.today.minusDays(state.period-1L),LocalDate.parse(str(v,"date")));if(index>=0 && index<values.length)values[(int)index]=num(v,"weight");}catch(RuntimeException ignored){}}
-            double last=Double.NaN;int count=0;for(double v:values)if(Double.isFinite(v)){last=v;count++;}
-            add(chart,t(count==0?"기록 없음":decimal(last)+" kg",25,INK,true),10);TrendView trend=new TrendView(this);trend.setValues(values);chart.addView(trend,new LinearLayout.LayoutParams(-1,d(115)));add(chart,t(count+"일 기록 · 빈 날짜는 표시하지 않습니다.",11,MUTED,false),6);add(page,chart,12);
-        }
+            StatisticsChartsView charts=new StatisticsChartsView(this);
+            try{charts.update(StatisticsChartData.parse(state.today.minusDays(state.period-1L),state.today,state.statistics));}
+            catch(IllegalArgumentException invalid){charts.update(null);}
+            add(page,charts,12);
+        }else add(page,t(state.loading?"통계 기록을 불러오는 중입니다.":"통계 기록을 확인하지 못했어요.",13,MUTED,false),12);
         if(state.summary!=null){JsonObject coverage=object(state.summary,"record"),nutrition=object(state.summary,"nutrition"),exercise=object(state.summary,"exercise");int foodDays=(int)num(coverage,"foodRecordedDays"),activeDays=(int)num(coverage,"exerciseRecordedDays");
             LinearLayout average=card(WHITE,18);average.addView(t("기록일 평균",14,INK,true));add(average,t(foodDays==0?"식사 기록 없음":integer(num(nutrition,"averageCaloriesPerRecordedDay"))+" kcal 섭취 · "+foodDays+"일 기록",17,INK,true),10);
             add(average,t(activeDays==0?"운동 기록 없음":integer(num(exercise,"totalCaloriesBurned")/activeDays)+" kcal 소모 · "+activeDays+"일 기록",14,MUTED,false),8);add(average,t("기록하지 않은 날은 평균에서 제외됩니다.",11,MUTED,false),10);add(page,average,12);}
