@@ -23,6 +23,7 @@
 - 7일·30일 체중 추세, 기록한 날의 평균 칼로리, 날짜별 빈 기록.
 - 오늘의 실천 요청·상세·종류별 기록 진입·완료 확인·지연 시 복구.
 - 목표 대비 실제 열량·탄단지 섭취 게이지, 기록된 운동 소모량을 반영한 남은 섭취 칼로리, 상단 기록 연속 일수, 커스텀 달력·선택·토글·하단 탐색.
+- 기록 화면의 최근 7일 날짜줄·월간 달력에 식사·운동·체중 기록 점과 색상 범례 표시.
 - 코치 채팅방 생성·목록·삭제, 방별 대화 조회·전송·진행 상태 확인·실패 재시도. 이전 기본 대화는 별도 진입.
 - 답변의 제목·목록·표를 선택 가능한 텍스트 카드로 표시. 음식·운동·영양소 질문 바로가기.
 - 명시적 위치 동의 → 주변 식당 검색 → 한 화면에서 Google 지도·좌우 카드 탐색. **실제 지도 사용은 별도 Google 키 설정이 필요합니다.**
@@ -128,6 +129,24 @@
 ```bash
 adb shell am instrument -w -r \
   -e class com.daniel.health.morrow.HomeCalorieBalanceLayoutTest,com.daniel.health.morrow.HomeMacroIntakeLayoutTest,com.daniel.health.morrow.LiveStateGuardTest \
+  com.daniel.health.morrow.e2e.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### 기록 달력 · 날짜별 기록 표시
+
+최근 7일 날짜줄과 `날짜 선택` 월간 달력에서 날짜 아래의 작은 점으로 **식사(갈색)·운동(청록)·체중(파랑)** 기록 여부를 보여줍니다. 점의 자리는 항상 식사→운동→체중 순서로 고정하고, 선택 날짜의 파란 배경에서는 밝은 점을 사용합니다. 범례를 함께 표시하며, 화면 읽기에는 해당 날짜의 실제 기록 종류와 선택 상태를 설명합니다. 점은 별도 버튼이 아니며 날짜 전체가 하나의 48dp 이상 선택 영역입니다.
+
+기존 `GET /api/members/{memberId}/records/calendar?startDate=...&endDate=...`의 `hasFood`·`hasExercise`·`hasWeight`를 사용합니다. 음식·운동의 열량이 0이어도 기록이 존재하면 점을 표시하고, 수치로 기록 여부를 추측하지 않습니다. 최근 7일은 월·연도 경계를 포함한 범위 한 번, 월간 달력은 각 월의 처음~마지막 날짜 범위 한 번으로 조회합니다. 월 안의 날짜 선택은 추가 조회 없이 표시를 유지하며 적용 버튼에서만 기록 화면의 날짜가 변경됩니다. 미래 날짜는 선택할 수 없고 기록 점도 표시하지 않습니다.
+
+저장·수정·삭제 및 화면 새로고침·앱 복귀 후 최근 표시를 새로 조회합니다. 월간 달력도 열 때마다 새로 읽으며, 월 이동·닫기·화면 종료 시 이전 요청을 취소하고 늦은 응답을 무시합니다. 조회 실패·잘못된 응답은 `기록 표시 미확인`으로 구분하고 다시 확인할 수 있습니다. `기록 없음`은 해당 범위를 정상 조회한 경우에만 사용합니다. 기록 편집 화면의 날짜 전용 선택은 기존대로 네트워크 요청 없이 동작합니다. 서버 API·MySQL·실행 중 서버는 변경하지 않습니다.
+
+2026-10-08 검증: 전체 Android 단위 **339개 통과**, 격리 에뮬레이터 **17개 통과**(달력 6·화살표 2·상태 가드 2·칼로리 잔여량 3·가로 영양소 4), `lintDebug` 오류 0개·기존 경고 12개, debug/e2e/AndroidTest APK 빌드 성공. 기록 종류 8조합·선택 색상·화면 읽기·월/연도/윤년 경계·늦은 응답·실패/재시도·닫기·미래 날짜·320dp 및 글꼴 배율 1.8을 확인했습니다. 달력은 기존 336dp 최소 너비를 유지하므로 좁은 화면에서는 날짜 영역을 좌우로 이동할 수 있습니다. 일반/큰 글씨 합성 캡처도 확인했습니다. 기존 서버 `CalendarSummaryIntegrationTest` **6개 통과**: 테스트 JVM에 H2 메모리 DB를 명시하고 음식·운동 마스터 데이터 가져오기 및 외부 AI를 비활성화했습니다. 실제 계정·HTTP·MySQL End-to-End 검증은 아니며, 본 앱 재설치·데이터 삭제·운영 서버 재시작은 하지 않았습니다.
+
+앞 절과 동일하게 debug 검사와 e2e 빌드를 분리한 뒤, 격리 패키지에서 아래 선택 검사를 실행할 수 있습니다.
+
+```bash
+adb shell am instrument -w -r \
+  -e class com.daniel.health.morrow.ui.CalendarRecordDotsLayoutTest,com.daniel.health.morrow.CalendarNavigationIconTest,com.daniel.health.morrow.LiveStateGuardTest,com.daniel.health.morrow.HomeCalorieBalanceLayoutTest,com.daniel.health.morrow.HomeMacroIntakeLayoutTest \
   com.daniel.health.morrow.e2e.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
