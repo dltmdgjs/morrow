@@ -398,6 +398,140 @@ public final class HealthGatewayTest {
         assertEquals(404, absent.failure().status); assertEquals("GET", take().getMethod());
     }
 
+    @Test public void collectionReadAndEnsureUseTheirOwnMemberScopedEndpoint() throws Exception {
+        seed(); SessionSnapshot sessionBefore = store.current();
+        JsonObject active = missionCollectionFixture("ACTIVE");
+        server.enqueue(json(active.toString()));
+        Result<JsonObject> read = new Result<>(); gateway.missionCollection(false, read);
+        assertEquals(active, read.success());
+        RecordedRequest get = take();
+        assertEquals("GET", get.getMethod());
+        assertEquals("/api/members/17/daily-missions/today/collection", get.getPath());
+        assertEquals("Bearer fixture-access", get.getHeader("Authorization"));
+        assertEquals(0, get.getBodySize());
+
+        JsonObject pending = missionCollectionFixture("PENDING");
+        server.enqueue(json(pending.toString()).setResponseCode(202));
+        Result<JsonObject> ensure = new Result<>(); gateway.missionCollection(true, ensure);
+        assertEquals(pending, ensure.success());
+        RecordedRequest post = take();
+        assertEquals("POST", post.getMethod());
+        assertEquals("/api/members/17/daily-missions/today/collection", post.getPath());
+        assertEquals("Bearer fixture-access", post.getHeader("Authorization"));
+        assertEquals(0, post.getBodySize());
+        assertEquals(2, server.getRequestCount());
+        assertSame(sessionBefore, store.current());
+        assertEquals(sessionBefore.member, gateway.currentMember());
+    }
+
+    @Test public void pendingCollection202RemainsAFullSuccessfulResponseForGetAndPost() throws Exception {
+        seed(); JsonObject pending = missionCollectionFixture("PENDING");
+        for (boolean ensure : new boolean[]{false, true}) {
+            server.enqueue(json(pending.toString()).setResponseCode(202));
+            Result<JsonObject> result = new Result<>(); gateway.missionCollection(ensure, result);
+            JsonObject response = result.success();
+            assertEquals(pending, response);
+            assertEquals("PENDING", response.get("status").getAsString());
+            assertEquals(0, response.getAsJsonArray("items").size());
+            assertEquals(0, response.get("totalCount").getAsInt());
+            assertEquals(DAY.toString(), response.get("missionDate").getAsString());
+            RecordedRequest request = take();
+            assertEquals(ensure ? "POST" : "GET", request.getMethod());
+            assertEquals("/api/members/17/daily-missions/today/collection", request.getPath());
+            assertEquals("Bearer fixture-access", request.getHeader("Authorization"));
+        }
+        assertEquals(2, server.getRequestCount());
+    }
+
+    @Test public void itemCompletionUsesTheItemNamespaceAndReturnsTheEntireCollection() throws Exception {
+        seed(); SessionSnapshot sessionBefore = store.current();
+        JsonObject completed = missionCollectionFixture("COMPLETED");
+        server.enqueue(json(completed.toString()));
+        Result<JsonObject> result = new Result<>(); gateway.completeMissionItem(123, result);
+        JsonObject response = result.success();
+        assertEquals(completed, response);
+        assertEquals(3, response.getAsJsonArray("items").size());
+        assertEquals(123, response.getAsJsonArray("items").get(0).getAsJsonObject().get("id").getAsLong());
+        assertEquals(3, response.get("completedCount").getAsInt());
+        assertTrue(response.get("dailyRewardAwarded").getAsBoolean());
+        RecordedRequest request = take();
+        assertEquals("POST", request.getMethod());
+        assertEquals("/api/members/17/daily-missions/items/123/complete", request.getPath());
+        assertEquals("Bearer fixture-access", request.getHeader("Authorization"));
+        assertEquals(0, request.getBodySize());
+        assertEquals(1, server.getRequestCount());
+        assertSame(sessionBefore, store.current());
+    }
+
+    @Test public void invalidItemCompletionIdsAreRejectedWithoutSendingAnyRequest() throws Exception {
+        seed(); SessionSnapshot sessionBefore = store.current();
+        for (long id : new long[]{0, -1}) {
+            Result<JsonObject> result = new Result<>(); gateway.completeMissionItem(id, result);
+            ApiError failure = result.failure();
+            assertEquals(400, failure.status);
+            assertEquals("INVALID_INPUT", failure.code);
+        }
+        assertEquals(0, server.getRequestCount());
+        assertSame(sessionBefore, store.current());
+    }
+
+    @Test public void missingCollectionRemains404WithoutLegacyFallbackOrAutomaticEnsure() throws Exception {
+        seed(); SessionSnapshot sessionBefore = store.current();
+        server.setDispatcher(new Dispatcher() {
+            @Override public MockResponse dispatch(RecordedRequest request) {
+                if ("/api/members/17/daily-missions/today/collection".equals(request.getPath()))
+                    return json("{\"message\":\"여러 실천을 아직 생성하지 않았어요\"}").setResponseCode(404);
+                // An accidental legacy fallback gets a response so this test fails promptly.
+                return json("{\"id\":999,\"status\":\"ACTIVE\",\"title\":\"합성 단일 실천\"}");
+            }
+        });
+        for (boolean ensure : new boolean[]{false, true}) {
+            Result<JsonObject> result = new Result<>(); gateway.missionCollection(ensure, result);
+            ApiError failure = result.failure();
+            assertEquals(404, failure.status);
+            assertEquals("여러 실천을 아직 생성하지 않았어요", failure.message);
+            RecordedRequest request = take();
+            assertEquals(ensure ? "POST" : "GET", request.getMethod());
+            assertEquals("/api/members/17/daily-missions/today/collection", request.getPath());
+            assertEquals("Bearer fixture-access", request.getHeader("Authorization"));
+        }
+        assertEquals(2, server.getRequestCount());
+        assertSame(sessionBefore, store.current());
+    }
+
+    @Test public void collectionOperationsRequireASessionBeforeAnyHttpRequest() throws Exception {
+        Result<JsonObject> read = new Result<>(); gateway.missionCollection(false, read);
+        assertTrue(read.failure().isUnauthorized());
+        Result<JsonObject> ensure = new Result<>(); gateway.missionCollection(true, ensure);
+        assertTrue(ensure.failure().isUnauthorized());
+        Result<JsonObject> complete = new Result<>(); gateway.completeMissionItem(123, complete);
+        assertTrue(complete.failure().isUnauthorized());
+        assertEquals(0, server.getRequestCount());
+        assertFalse(gateway.hasSession());
+    }
+
+    @Test public void legacySingularMissionEndpointsRemainSeparateFromCollectionsAndItems() throws Exception {
+        seed(); JsonObject singular = object("{\"id\":123,\"status\":\"ACTIVE\",\"title\":\"합성 단일 실천\"}");
+        for (boolean ensure : new boolean[]{false, true}) {
+            server.enqueue(json(singular.toString()));
+            Result<JsonObject> result = new Result<>(); gateway.mission(ensure, result);
+            assertEquals(singular, result.success());
+            RecordedRequest request = take();
+            assertEquals(ensure ? "POST" : "GET", request.getMethod());
+            assertEquals("/api/members/17/daily-missions/today", request.getPath());
+            assertEquals("Bearer fixture-access", request.getHeader("Authorization"));
+        }
+        singular.addProperty("status", "COMPLETED");
+        server.enqueue(json(singular.toString()));
+        Result<JsonObject> result = new Result<>(); gateway.completeMission(123, result);
+        assertEquals(singular, result.success());
+        RecordedRequest complete = take();
+        assertEquals("POST", complete.getMethod());
+        assertEquals("/api/members/17/daily-missions/123/complete", complete.getPath());
+        assertEquals("Bearer fixture-access", complete.getHeader("Authorization"));
+        assertEquals(3, server.getRequestCount());
+    }
+
     @Test public void chatKeepsIdempotencyIdAndServerRetryMetadata() throws Exception {
         seed(); String requestId = UUID.randomUUID().toString();
         server.enqueue(json("{\"message\":\"다시 시도할 수 있어요\",\"retryable\":true,\"userMessage\":{\"id\":9,\"responseStatus\":\"FAILED\"}}").setResponseCode(503));
@@ -743,6 +877,38 @@ public final class HealthGatewayTest {
     private static JsonObject object(String value) { return JsonParser.parseString(value).getAsJsonObject(); }
     private static JsonObject body(RecordedRequest request) { return object(request.getBody().readUtf8()); }
     private static MockResponse json(String value) { return new MockResponse().addHeader("Content-Type", "application/json").setBody(value); }
+    private static JsonObject missionCollectionFixture(String status) {
+        boolean pending = "PENDING".equals(status), completed = "COMPLETED".equals(status);
+        JsonObject collection = new JsonObject();
+        collection.addProperty("id", 9001);
+        collection.addProperty("missionDate", DAY.toString());
+        collection.addProperty("status", status);
+        collection.addProperty("generationSource", pending ? null : "POLICY");
+        collection.addProperty("completedCount", completed ? 3 : 0);
+        collection.addProperty("totalCount", pending ? 0 : 3);
+        collection.addProperty("basicCount", pending ? 0 : 2);
+        collection.addProperty("personalCount", pending ? 0 : 1);
+        collection.addProperty("dailyRewardXp", 10);
+        collection.addProperty("dailyRewardAwarded", completed);
+        JsonArray items = new JsonArray();
+        for (int index = 0; !pending && index < 3; index++) {
+            JsonObject item = new JsonObject();
+            item.addProperty("id", index + 123);
+            item.addProperty("kind", index < 2 ? "BASIC" : "PERSONAL");
+            item.addProperty("category", new String[]{"ACTIVITY", "HYDRATION", "RECOVERY"}[index]);
+            item.addProperty("actionCode", "SYNTHETIC_ACTION_" + (index + 1));
+            item.addProperty("targetValue", index + 1);
+            item.addProperty("targetUnit", "synthetic-unit");
+            item.addProperty("title", "합성 실천 " + (index + 1));
+            item.addProperty("description", "검사 자료의 행동을 실천하세요.");
+            item.addProperty("reason", "");
+            item.addProperty("status", completed ? "COMPLETED" : "ACTIVE");
+            item.addProperty("completedAt", completed ? DAY + "T03:10:00Z" : null);
+            items.add(item);
+        }
+        collection.add("items", items);
+        return collection;
+    }
     private static JsonObject member(long id) {
         JsonObject member = new JsonObject(); member.addProperty("id", id);
         member.addProperty("name", "테스트 회원"); member.addProperty("email", "test@example.invalid");
