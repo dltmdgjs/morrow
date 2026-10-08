@@ -169,6 +169,24 @@ adb shell am instrument -w -r \
   com.daniel.health.morrow.e2e.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+### 운동 · 활동 시간 입력 시 자동 소모 칼로리 표시
+
+운동 검색 결과를 선택하고 활동 시간(1~1,440분의 정수)을 입력하면 별도 계산 버튼 없이 `예상 소모 칼로리` 카드가 갱신됩니다. 빠른 연속 입력은 250ms 동안 합쳐 마지막 유효 입력만 계산합니다. 날짜·운동·시간·입력 방식 변경은 이전 요청을 취소하고 늦은 응답을 무시합니다. 빈 값·잘못된 시간·미확인 응답은 `— kcal`로 표시하며 0으로 대신하지 않습니다. 실제 서버가 반환한 0은 `0 kcal`로 표시합니다. 직접 입력은 기존 수동 칼로리 입력을 유지합니다.
+
+기존 `POST /api/members/{memberId}/exercises/estimate`를 그대로 사용합니다. 요청은 `date`·`exerciseMasterId`·`durationMinutes`만 포함하며 서버의 해당 날짜 당일 또는 이전 최신 체중 기준을 유지합니다. 현재 회원 체중으로 임의 대체하지 않습니다. 서버·DB 변경은 없으며 미리보기는 기록을 저장하지 않습니다. 실제 저장은 기존 from-master API가 다시 계산합니다.
+
+미리보기 상태와 저장 상태를 분리하고 결과 카드만 갱신하여 입력칸·포커스·커서를 유지합니다. 계산 중에도 입력·저장이 가능하며, 저장/삭제 시작·화면 중단/종료 시 미리보기만 취소합니다. 저장 실패 후에는 미리보기를 자동으로 재개합니다. 회전 후 입력값을 유지하며 다시 계산합니다. 체중 기록 없음·네트워크 오류는 미리보기 안내로 표시하고, 인증 만료/교체 세션은 기존 로그인 전환을 따릅니다.
+
+2026-10-08 검증: 전체 단위 **402개 통과**(자동 미리보기 30개·estimate API 계약 3개 포함), 격리 기기 **35개 통과**(운동 실제 편집 화면 5·식사 실제 편집 화면 4·식사 상태 15·체중 상태 11), debug/e2e/AndroidTest 빌드 성공, lint 오류 0개·기존 경고 12개입니다. 입력 자동 갱신·커서/입력칸 객체 유지·연속 입력 합치기·빈/잘못된 시간·회전·미리보기 실패·저장 실패 후 재개를 검사했고 합성 화면 캡처도 확인했습니다. 단위 계약은 로컬 mock 서버, 기기 검사는 메모리 세션/합성 계산 응답만 사용하므로 실제 계정·HTTP·MySQL End-to-End 검증과는 구분합니다. 실제 사용자 앱 재설치·사용자 데이터 삭제·실행 중 서버 재시작은 하지 않았습니다. 기존 연결 여정 테스트도 계산 버튼 클릭 없이 자동 결과를 기다리도록 수정했지만 이번 작업에서는 해당 전체 연결 여정을 실행하지 않았습니다.
+
+격리 빌드 후 `.e2e` 및 검사 APK만 설치하고 아래 검사를 실행할 수 있습니다. 선택적 `-e exercisePreviewScreenshots true`는 합성 캡처를 `.e2e` 앱의 임시 파일에 저장하며 저장소에 포함하지 않습니다.
+
+```bash
+adb shell am instrument -w -r \
+  -e class com.daniel.health.morrow.remote.ExerciseEditorPreviewJourneyTest,com.daniel.health.morrow.remote.FoodEditorPreviewJourneyTest,com.daniel.health.morrow.FoodEditorStateTest,com.daniel.health.morrow.WeightEditorStateTest \
+  com.daniel.health.morrow.e2e.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ## 실행
 
 Android Studio에서 **이 MorrowAndroid 디렉터리**를 열고 app의 debug를 실행하세요.
