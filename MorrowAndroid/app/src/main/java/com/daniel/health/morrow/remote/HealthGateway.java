@@ -453,6 +453,16 @@ public final class HealthGateway {
         return withSession(callback, scope -> api.completeMission(scope.memberId, id(id), scope));
     }
 
+    /** Collection IDs and legacy single-mission IDs are separate namespaces. */
+    public Call<?> missionCollection(boolean ensure, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> ensure ? api.ensureMissionCollection(scope.memberId, scope)
+                : api.missionCollection(scope.memberId, scope));
+    }
+
+    public Call<?> completeMissionItem(long itemId, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.completeMissionItem(scope.memberId, id(itemId), scope));
+    }
+
     public Call<?> progress(Callback<JsonObject> callback) {
         return withSession(callback, scope -> api.progress(scope.memberId, scope));
     }

@@ -18,6 +18,7 @@ import com.daniel.health.morrow.data.DailyMacroIntake;
 import com.daniel.health.morrow.data.CalendarRecordState;
 import com.daniel.health.morrow.data.CalendarRecordSummary;
 import com.daniel.health.morrow.data.StatisticsChartData;
+import com.daniel.health.morrow.data.MissionCollection;
 import com.daniel.health.morrow.remote.*;
 import com.daniel.health.morrow.ui.*;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
@@ -139,20 +140,20 @@ public final class LiveActivity extends AppCompatActivity {
         for(JsonElement e:foods){JsonObject food=e.getAsJsonObject();recordRow(page,"FOOD",food,str(food,"foodName"),mealLabel(str(food,"mealType"))+" · "+integer(num(food,"calories"))+" kcal",state.today);}
     }
     private void mission(LinearLayout page){
-        String status=str(state.mission,"status");boolean ready=id(state.mission)>0 && !"PENDING".equals(status),done="COMPLETED".equals(status),pending=state.missionBusy || "PENDING".equals(status);
-        LinearLayout card=card(INK,18);LinearLayout label=row(this);label.addView(t("오늘의 실천",12,0xffC9D8EE,true),weighted());
-        label.addView(t(done?"완료":ready?category(str(state.mission,"category")):"하루 한 가지",11,0xffCBD6EA,false));card.addView(label);
-        TextView title=t(ready?str(state.mission,"title"):"오늘 할 일을 정해보세요",19,WHITE,true);title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);add(card,title,10);
-        TextView desc=t(ready?str(state.mission,"description"):"최근 기록과 목표에 맞는 실천을 추천합니다.",13,0xffD6DFED,false);desc.setMaxLines(2);desc.setEllipsize(TextUtils.TruncateAt.END);add(card,desc,7);
-        LinearLayout controls=row(this);
-        TextView details=t(ready?"자세히 보기":"",12,0xffD6DFED,false);details.setMinHeight(d(48));details.setGravity(Gravity.CENTER_VERTICAL);if(ready)click(details,"실천 상세",()->missionDetails());controls.addView(details,weighted());
-        boolean recover=!state.missionBusy && (state.missionPaused || !state.missionError.isEmpty());
-        ActionButton action=button(this,recover?"다시 확인":pending?"준비 중":done?"완료됨":ready?"완료하기":"실천 추천",true,()->{if(recover || !ready)state.retryMission();else ConfirmSheet.show(this,"실천을 완료했나요?",str(state.mission,"title"),"완료","아직이에요",false,()->state.mission(true));});
-        action.setEnabled((!pending || recover) && !done);controls.addView(action,new LinearLayout.LayoutParams(-2,d(48)));add(card,controls,10);
-        if(!state.missionError.isEmpty())add(card,t(state.missionError,12,0xffFFDDC7,false),8);
-        add(page,card,16);
+        MissionCollectionView view=new MissionCollectionView(this);
+        view.update(state.missionCollection,state.missionBusy,state.missionBusyItemId,state.missionError,state.missionPaused,new MissionCollectionView.Listener(){
+            public void onDetails(MissionCollection.Item item){missionDetails(item);}
+            public void onComplete(MissionCollection.Item item){ConfirmSheet.show(LiveActivity.this,getString(R.string.mission_confirm_title),item.title,
+                    getString(R.string.mission_confirm_action),getString(R.string.mission_confirm_cancel),false,()->state.completeMission(item.id));}
+            public void onRetry(){state.retryMission();}
+        });add(page,view,16);
     }
-    private void missionDetails(){String type=str(state.mission,"category");String action="ACTIVITY".equals(type)?"운동 기록":"NUTRITION".equals(type)?"식사 기록":"기록 추가";ConfirmSheet.show(this,"오늘의 실천",str(state.mission,"title")+"\n\n"+str(state.mission,"description")+"\n\n"+str(state.mission,"reason"),action,"닫기",false,()->{if("ACTIVITY".equals(type))openRecord("EXERCISE",state.today,null);else if("NUTRITION".equals(type))openRecord("FOOD",state.today,null);else recordChooser(state.today);});}
+    private void missionDetails(MissionCollection.Item item){
+        String message=MissionCollectionView.category(this,item.category)+"\n\n"+item.description;
+        if(!item.reason.trim().isEmpty())message+="\n\n"+getString(R.string.mission_details_reason,item.reason);
+        if(item.isCompleted() || state.missionBusy)ConfirmSheet.info(this,item.title,message,getString(R.string.mission_close));
+        else ConfirmSheet.show(this,item.title,message,getString(R.string.mission_confirm_action),getString(R.string.mission_close),false,()->state.completeMission(item.id));
+    }
     private void chooseRecordDate(){
         if(recordCalendar!=null)recordCalendar.dismiss();
         recordCalendar=CalendarSheet.show(this,state.selected,state.calendar,state::select);
@@ -252,5 +253,4 @@ public final class LiveActivity extends AppCompatActivity {
     private int d(float value){return dp(this,value);}
     private LinearLayout.LayoutParams weighted(){return new LinearLayout.LayoutParams(0,-2,1);}
     private static String mealLabel(String meal){switch(meal){case "BREAKFAST":return "아침";case "LUNCH":return "점심";case "DINNER":return "저녁";default:return "간식";}}
-    private static String category(String category){switch(category){case "ACTIVITY":case "EXERCISE":return "운동";case "NUTRITION":case "FOOD":return "식사";case "RECORD":return "기록";case "WEIGHT":return "체중";default:return "건강 습관";}}
 }
