@@ -247,7 +247,6 @@ public final class ConnectedJourneyTest {
         awaitView(withText("검색 결과 · 선택해주세요"));
         onView(withTagValue(is("choice-index-0"))).inRoot(isDialog()).perform(click());
         fill("활동 시간 (분)", "20");
-        clickText("소모 칼로리 미리 계산");
         awaitView(withText(containsString("계산에 사용한 체중")));
         clickText("기록 저장"); awaitActivity(LiveActivity.class);
         awaitLive(state -> !state.loading);
