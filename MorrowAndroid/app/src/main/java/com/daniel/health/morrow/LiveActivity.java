@@ -38,6 +38,8 @@ public final class LiveActivity extends AppCompatActivity {
     private ScrollView scroll;
     private EditText composer;
     private BottomSheetDialog recordCalendar;
+    private BottomSheetDialog chatRoomsDialog;
+    private ChatRoomsSheet chatRoomsView;
     private int renderedTab=-1,renderedMessages;
     private boolean started,networkRegistered;
     private ConnectivityManager connectivity;
@@ -76,9 +78,9 @@ public final class LiveActivity extends AppCompatActivity {
         super.onResume();if(state==null)return;state.setVisible(true);
         if(started && !state.loading)state.reload();started=true;
     }
-    @Override protected void onStop(){if(recordCalendar!=null){recordCalendar.dismiss();recordCalendar=null;}if(state!=null)state.setVisible(false);if(networkRegistered){try{connectivity.unregisterNetworkCallback(network);}catch(RuntimeException ignored){}networkRegistered=false;}super.onStop();}
-    private void auth(){startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();}
-    private void tab(int value){if(scroll!=null)state.scroll[state.tab]=scroll.getScrollY();state.tab=value;renderedTab=-1;render();if(value==2 && !state.chatOpen)state.loadRooms(false);}
+    @Override protected void onStop(){dismissChatRooms();if(recordCalendar!=null){recordCalendar.dismiss();recordCalendar=null;}if(state!=null)state.setVisible(false);if(networkRegistered){try{connectivity.unregisterNetworkCallback(network);}catch(RuntimeException ignored){}networkRegistered=false;}super.onStop();}
+    private void auth(){dismissChatRooms();startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();}
+    private void tab(int value){if(scroll!=null)state.scroll[state.tab]=scroll.getScrollY();state.tab=value;renderedTab=-1;render();}
     private void render(){
         if(isFinishing() || state==null)return;
         boolean focused=composer!=null && composer.hasFocus();
@@ -102,6 +104,8 @@ public final class LiveActivity extends AppCompatActivity {
         if(state.tab==0)today(page);else if(state.tab==1)records(page);else if(chat)conversation(page);else coachHome(page);
         if(chat)composer(shell,reusableComposer);
         nav.setVisibility(chat?View.GONE:View.VISIBLE);if(!chat)navigation();
+        if(state.tab!=2 || state.chatOpen)dismissChatRooms();
+        else if(chatRoomsDialog!=null && chatRoomsDialog.isShowing())updateChatRooms();
         ScrollView current=scroll;int y=state.scroll[state.tab];
         current.post(()->{if(scroll!=current)return;if(chat && newMessage && atEnd)current.fullScroll(View.FOCUS_DOWN);else current.scrollTo(0,y);});
         if(focused && composer!=null){composer.requestFocus();composer.setSelection(Math.max(0,Math.min(selection,composer.length())));}
@@ -117,7 +121,6 @@ public final class LiveActivity extends AppCompatActivity {
     }
     private void today(LinearLayout page){
         LinearLayout title=row(this);title.addView(t("오늘",26,INK,true),weighted());title.addView(t(state.today.format(DateTimeFormatter.ofPattern("M월 d일 E요일",Locale.KOREAN)),12,MUTED,false));add(page,title,16);
-        mission(page);
         section(page,"오늘의 기록","＋ 기록 추가",()->recordChooser(state.today));
         JsonObject nutrition=object(state.todayRecord,"nutritionSummary"),exercise=object(state.todayRecord,"exerciseSummary"),weight=object(state.todayRecord,"weight");
         LinearLayout calories=card(WHITE,20);calories.setTag("home-intake-card");
@@ -193,22 +196,38 @@ public final class LiveActivity extends AppCompatActivity {
             add(average,t(activeDays==0?"운동 기록 없음":integer(num(exercise,"totalCaloriesBurned")/activeDays)+" kcal 소모 · "+activeDays+"일 기록",14,MUTED,false),8);add(average,t("기록하지 않은 날은 평균에서 제외됩니다.",11,MUTED,false),10);add(page,average,12);}
     }
     private void coachHome(LinearLayout page){
-        section(page,"코치","새 채팅",state::newChat);
+        page.setTag("coach-home");
+        LinearLayout heading=row(this);TextView title=t("코치",20,INK,true);ViewCompat.setAccessibilityHeading(title,true);heading.addView(title,weighted());
+        View list=iconButton("list","채팅 목록",this::showChatRooms);list.setTag("coach-chat-list-button");
+        list.setEnabled(!state.creatingRoom);heading.addView(list,new LinearLayout.LayoutParams(d(48),d(48)));
+        TextView create=link("새 채팅",state::newChat);create.setTag("coach-new-chat-button");create.setEnabled(!state.creatingRoom);heading.addView(create);add(page,heading,22);
         add(page,t("식사·운동·건강 기록에 대해 질문하세요.",14,MUTED,false),4);
+        LinearLayout shortcuts=column(this);shortcuts.setTag("coach-quick-actions");
         LinearLayout grid=row(this);quick(grid,"activity","운동 추천","오늘 할 운동","오늘 기록과 건강 목표를 참고해서 할 수 있는 운동을 추천해줘.",false);
-        quick(grid,"meal","식단 추천","다음 식사 메뉴","오늘 섭취 기록을 참고해서 다음 식사 메뉴를 추천해줘.",true);add(page,grid,18);
+        quick(grid,"meal","식단 추천","다음 식사 메뉴","오늘 섭취 기록을 참고해서 다음 식사 메뉴를 추천해줘.",true);shortcuts.addView(grid);
         LinearLayout grid2=row(this);quick(grid2,"trend","영양소 분석","오늘 섭취량 확인","오늘 영양소 섭취를 분석해줘. 기록된 수치와 권장 사항을 구분해줘.",false);
-        LinearLayout nearby=quickCard("pin","주변 식당","지도에서 찾기",()->startActivity(new Intent(this,NearbyRestaurantsActivity.class)));LinearLayout.LayoutParams p=weighted();p.leftMargin=d(10);grid2.addView(nearby,p);add(page,grid2,10);
-        section(page,"최근 채팅",state.roomsLoading?"불러오는 중":"새로고침",()->state.loadRooms(false));
-        if(!state.roomsError.isEmpty())add(page,t(state.roomsError,13,0xffA44837,false),8);
-        if(state.rooms.isEmpty() && !state.roomsLoading)empty(page,"아직 채팅이 없습니다.","추천 항목을 선택하거나 새 채팅을 시작하세요.");
-        for(JsonObject room:state.rooms){LinearLayout item=card(WHITE,16);LinearLayout row=row(this);LinearLayout words=column(this);TextView title=t(str(room,"title","채팅"),15,INK,true);title.setMaxLines(2);words.addView(title);add(words,t(str(room,"updatedAt").replace("T"," ").split("\\.")[0],11,MUTED,false),6);click(words,"채팅 열기 "+str(room,"title"),()->state.openChat(id(room),str(room,"title")));row.addView(words,weighted());row.addView(iconButton("trash","채팅 삭제 "+str(room,"title"),()->ConfirmSheet.show(this,"채팅을 삭제할까요?","이 채팅의 대화가 모두 삭제되며 되돌릴 수 없습니다.","삭제","취소",true,()->state.deleteRoom(id(room)))),new LinearLayout.LayoutParams(d(48),d(48)));item.addView(row);add(page,item,8);}
-        if(state.roomsHaveMore)add(page,link("이전 채팅 더 보기",()->state.loadRooms(true)),8);
-        add(page,link("이전 버전 대화 보기",()->state.openChat(0L,"이전 대화")),12);
+        LinearLayout nearby=quickCard("pin","주변 식당","지도에서 찾기",()->startActivity(new Intent(this,NearbyRestaurantsActivity.class)));LinearLayout.LayoutParams p=weighted();p.leftMargin=d(10);grid2.addView(nearby,p);add(shortcuts,grid2,10);add(page,shortcuts,18);
+        mission(page);
     }
+    private void showChatRooms(){
+        if(state==null || state.tab!=2 || state.chatOpen || state.creatingRoom)return;
+        if(chatRoomsDialog!=null && chatRoomsDialog.isShowing())return;
+        chatRoomsView=new ChatRoomsSheet(this,new ChatRoomsSheet.Listener(){
+            public void onOpen(long roomId,String title){if(state.creatingRoom || state.roomsLoading)return;dismissChatRooms();state.openChat(roomId,title);}
+            public void onDelete(long roomId){if(state.roomsLoading || state.creatingRoom)return;ConfirmSheet.show(LiveActivity.this,"채팅을 삭제할까요?","이 채팅의 대화가 모두 삭제되며 되돌릴 수 없습니다.","삭제","취소",true,()->{if(chatRoomsDialog!=null && chatRoomsDialog.isShowing() && !state.roomsLoading)state.deleteRoom(roomId);});}
+            public void onRefresh(){if(!state.roomsLoading)state.loadRooms(false);}
+            public void onMore(){if(!state.roomsLoading && state.roomsHaveMore)state.loadRooms(true);}
+        });
+        updateChatRooms();
+        BottomSheetDialog opened=chatRoomsView.open();chatRoomsDialog=opened;
+        opened.setOnDismissListener(ignored->{if(chatRoomsDialog==opened){chatRoomsDialog=null;chatRoomsView=null;}});
+        if(!state.roomsLoading)state.loadRooms(false);
+    }
+    private void updateChatRooms(){if(chatRoomsView!=null)chatRoomsView.update(state.rooms,state.roomsLoading,state.roomsHaveMore,state.roomsError,state.creatingRoom);}
+    private void dismissChatRooms(){BottomSheetDialog old=chatRoomsDialog;chatRoomsDialog=null;chatRoomsView=null;if(old!=null)old.dismiss();}
     private void quick(LinearLayout parent,String icon,String title,String sub,String prompt,boolean margin){LinearLayout card=quickCard(icon,title,sub,()->{state.newChat();state.sendChat(prompt);});LinearLayout.LayoutParams p=weighted();p.leftMargin=margin?d(10):0;parent.addView(card,p);}
     private LinearLayout quickCard(String icon,String title,String sub,Runnable action){LinearLayout card=card(WHITE,16);card.addView(new IconView(this,icon,BLUE),new LinearLayout.LayoutParams(d(22),d(22)));add(card,t(title,15,INK,true),12);add(card,t(sub,11,MUTED,false),6);click(card,title,action);return card;}
-    private void chatHeader(LinearLayout shell){LinearLayout bar=row(this);bar.setPadding(d(12),d(4),d(12),d(4));bar.setBackgroundColor(BG);bar.addView(iconButton("back","채팅 목록",this::leaveChat),new LinearLayout.LayoutParams(d(48),d(48)));TextView title=t(state.roomTitle,16,INK,true);title.setMaxLines(1);title.setEllipsize(TextUtils.TruncateAt.END);bar.addView(title,weighted());bar.addView(iconButton("plus","새 채팅",()->{if(!state.draft.isEmpty())ConfirmSheet.show(this,"새 채팅을 시작할까요?","입력 중인 내용은 지워집니다.","새 채팅","취소",false,state::newChat);else state.newChat();}),new LinearLayout.LayoutParams(d(48),d(48)));shell.addView(bar);}
+    private void chatHeader(LinearLayout shell){LinearLayout bar=row(this);bar.setPadding(d(12),d(4),d(12),d(4));bar.setBackgroundColor(BG);bar.addView(iconButton("back","코치로 돌아가기",this::leaveChat),new LinearLayout.LayoutParams(d(48),d(48)));TextView title=t(state.roomTitle,16,INK,true);title.setMaxLines(1);title.setEllipsize(TextUtils.TruncateAt.END);bar.addView(title,weighted());bar.addView(iconButton("plus","새 채팅",()->{if(!state.draft.isEmpty())ConfirmSheet.show(this,"새 채팅을 시작할까요?","입력 중인 내용은 지워집니다.","새 채팅","취소",false,state::newChat);else state.newChat();}),new LinearLayout.LayoutParams(d(48),d(48)));shell.addView(bar);}
     private void conversation(LinearLayout page){
         if(state.hasMore)add(page,link("이전 메시지",()->state.loadChat(true)),0);
         if(state.messages.isEmpty() && !state.chatLoading){add(page,t("무엇을 도와드릴까요?",24,INK,true),24);add(page,t("질문마다 채팅이 저장됩니다.\n건강 기록은 이 계정의 데이터만 참고합니다.",13,MUTED,false),12);add(page,link("오늘 운동 추천",()->state.sendChat("오늘 할 운동을 추천해줘.")),20);add(page,link("오늘 식단 추천",()->state.sendChat("오늘 기록을 참고해서 식단을 추천해줘.")),4);add(page,link("주변 식당 찾기",()->startActivity(new Intent(this,NearbyRestaurantsActivity.class))),4);}
@@ -227,7 +246,7 @@ public final class LiveActivity extends AppCompatActivity {
         if(!composer.getText().toString().equals(state.draft))composer.setText(state.draft);bar.addView(composer,weighted());
         View send=iconButton("send","메시지 보내기",()->{if(state.draft.trim().isEmpty()){composer.setError("메시지를 입력하세요.");return;}state.sendChat(state.draft.trim());});send.setBackground(round(this,BLUE,24,0));((IconView)((FrameLayout)send).getChildAt(0)).setIconColor(WHITE);send.setEnabled(!state.chatSending && !state.chatLoading && state.pendingUserId==null);send.setAlpha(send.isEnabled()?1:.4f);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(d(48),d(48));p.leftMargin=d(8);bar.addView(send,p);shell.addView(bar);
     }
-    private void leaveChat(){if(state.creatingRoom){Toast.makeText(this,"채팅 준비 중입니다. 잠시만 기다려주세요.",Toast.LENGTH_SHORT).show();return;}if(!state.draft.isEmpty() && !state.chatSending)ConfirmSheet.show(this,"채팅 목록으로 이동할까요?","입력 중인 내용은 지워집니다.","이동","계속 작성",false,state::closeChat);else state.closeChat();}
+    private void leaveChat(){if(state.creatingRoom){Toast.makeText(this,"채팅 준비 중입니다. 잠시만 기다려주세요.",Toast.LENGTH_SHORT).show();return;}if(!state.draft.isEmpty() && !state.chatSending)ConfirmSheet.show(this,"코치로 돌아갈까요?","입력 중인 내용은 지워집니다.","이동","계속 작성",false,state::closeChat);else state.closeChat();}
     private void recordChooser(LocalDate date){ChoiceSheet.show(this,"기록 추가",date.format(DAY),new String[]{"식사","운동","체중"},-1,i->openRecord(new String[]{"FOOD","EXERCISE","WEIGHT"}[i],date,null));}
     private void openRecord(String type,LocalDate date,JsonObject record){Intent i=new Intent(this,RecordActivity.class).putExtra("type",type).putExtra("date",date.toString());if(record!=null)i.putExtra("record",record.toString());editor.launch(i);}
     private void profile(){ChoiceSheet.show(this,str(state.member,"name","내 계정"),str(state.member,"email"),new String[]{"건강 정보와 목표","앱 안내","로그아웃"},-1,i->{
@@ -239,7 +258,7 @@ public final class LiveActivity extends AppCompatActivity {
         nav.removeAllViews();nav.setPadding(d(5),d(6),d(5),d(6));nav.setBackground(round(this,0xfAFFFFFF,24,LINE));nav.setElevation(d(5));
         LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,-2);layout.setMargins(d(20),d(3),d(20),d(10));nav.setLayoutParams(layout);
         String[] names={"오늘","기록","코치"},icons={"sun","calendar","chat"};
-        for(int i=0;i<3;i++){final int index=i;boolean active=state.tab==i;LinearLayout item=column(this);item.setGravity(Gravity.CENTER);item.setPadding(d(4),d(5),d(4),d(5));item.setBackground(round(this,active?SOFT:Color.TRANSPARENT,18,0));item.addView(new IconView(this,icons[i],active?BLUE:MUTED),new LinearLayout.LayoutParams(d(21),d(21)));TextView label=t(names[i],11,active?BLUE:MUTED,active);label.setGravity(Gravity.CENTER);add(item,label,5);item.setSelected(active);click(item,names[i]+(active?", 선택됨":" 탭"),()->tab(index));nav.addView(item,weighted());}
+        for(int i=0;i<3;i++){final int index=i;boolean active=state.tab==i;LinearLayout item=column(this);item.setTag(new String[]{"nav-today","nav-records","nav-coach"}[i]);item.setGravity(Gravity.CENTER);item.setPadding(d(4),d(5),d(4),d(5));item.setBackground(round(this,active?SOFT:Color.TRANSPARENT,18,0));item.addView(new IconView(this,icons[i],active?BLUE:MUTED),new LinearLayout.LayoutParams(d(21),d(21)));TextView label=t(names[i],11,active?BLUE:MUTED,active);label.setGravity(Gravity.CENTER);add(item,label,5);item.setSelected(active);click(item,names[i]+(active?", 선택됨":" 탭"),()->tab(index));nav.addView(item,weighted());}
     }
     private void metric(LinearLayout parent,String label,String value,String sub,String icon,Runnable action,boolean margin){LinearLayout box=card(WHITE,16);LinearLayout top=row(this);top.addView(t(label,12,MUTED,false),weighted());top.addView(new IconView(this,icon,BLUE),new LinearLayout.LayoutParams(d(17),d(17)));box.addView(top);add(box,t(value,21,INK,true),12);add(box,t(sub,11,MUTED,false),7);click(box,label+" 기록 수정",action);LinearLayout.LayoutParams p=weighted();p.leftMargin=margin?d(10):0;parent.addView(box,p);}
     private void recordRow(LinearLayout page,String type,JsonObject record,String title,String subtitle,LocalDate date){LinearLayout box=card(WHITE,16);LinearLayout row=row(this);row.addView(new IconView(this,"FOOD".equals(type)?"meal":"WEIGHT".equals(type)?"weight":"activity",BLUE),new LinearLayout.LayoutParams(d(21),d(21)));LinearLayout text=column(this);TextView heading=t(title,15,INK,true);heading.setMaxLines(2);text.addView(heading);add(text,t(subtitle,12,MUTED,false),5);LinearLayout.LayoutParams p=weighted();p.leftMargin=d(13);row.addView(text,p);row.addView(new IconView(this,"arrow",MUTED),new LinearLayout.LayoutParams(d(17),d(17)));box.addView(row);click(box,title+", "+subtitle+", 수정 또는 삭제",()->openRecord(type,date,record));add(page,box,8);}

@@ -175,7 +175,7 @@ public final class LiveState extends ViewModel {
         requestMissions(true,itemId);
     }
     /** Compatibility entry point; collection completion always requires an explicit item ID. */
-    @Deprecated public void mission(boolean complete){if(complete){missionError="완료할 실천을 선택해 주세요.";emit();}else ensureMissions();}
+    @Deprecated public void mission(boolean complete){if(complete){missionError="완료할 미션을 선택해 주세요.";emit();}else ensureMissions();}
     public void retryMission(){missionPolls=0;missionPaused=false;ensureMissions();}
     private void ensureMissingMissions(){
         if(visible && missionAbsent && !missionBusy && !today.equals(automaticMissionAttemptDate)){
@@ -209,7 +209,7 @@ public final class LiveState extends ViewModel {
                     mission=value.deepCopy();missionCollection=parsed;missionAbsent=false;missionPaused=false;
                     if(!parsed.isPending())missionPolls=0;
                     if(itemId>0)reload();
-                }catch(IllegalArgumentException invalid){missionError="오늘의 실천 정보를 확인하지 못했어요. 서버 업데이트 후 다시 확인해 주세요.";}
+                }catch(IllegalArgumentException invalid){missionError="오늘의 미션 정보를 확인하지 못했어요. 서버 업데이트 후 다시 확인해 주세요.";}
                 scheduleMission();emit();
             }
             public void onError(ApiError e){
@@ -219,7 +219,7 @@ public final class LiveState extends ViewModel {
                     missionAbsent=missionCollection==null;
                     if(missionAbsent && !today.equals(automaticMissionAttemptDate)){ensureMissingMissions();emit();return;}
                 }
-                missionError=e.status==404?"여러 실천을 사용하려면 서버 업데이트가 필요합니다.":e.message;
+                missionError=e.status==404?"여러 미션을 사용하려면 서버 업데이트가 필요합니다.":e.message;
                 // Automatic retries are GET only. Reclaiming a delayed generation needs an explicit tap.
                 scheduleMission();emit();
             }
