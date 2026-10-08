@@ -8,11 +8,17 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import java.time.LocalDateTime;
 import java.util.*;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+ @ExceptionHandler(GoogleAuthException.class)
+ ResponseEntity<GoogleAuthErrorResponse> googleAuth(GoogleAuthException e){
+  return ResponseEntity.status(e.getStatus()).body(new GoogleAuthErrorResponse(
+          e.getStatus().value(),e.getMessage(),Map.of(),LocalDateTime.now(),e.code()));
+ }
  @ExceptionHandler(AiChatReplyException.class)
  ResponseEntity<AiChatErrorResponse> aiChat(AiChatReplyException e){
   return ResponseEntity.status(e.getStatus()).body(new AiChatErrorResponse(
@@ -29,6 +35,7 @@ public class GlobalExceptionHandler {
   return response(HttpStatus.BAD_REQUEST,"요청 값이 올바르지 않습니다.",errors);
  }
  @ExceptionHandler({MethodArgumentTypeMismatchException.class,IllegalArgumentException.class}) ResponseEntity<ErrorResponse> badRequest(Exception e){return response(HttpStatus.BAD_REQUEST,e.getMessage(),Map.of());}
+ @ExceptionHandler(HttpMessageNotReadableException.class) ResponseEntity<ErrorResponse> unreadableRequest(HttpMessageNotReadableException e){return response(HttpStatus.BAD_REQUEST,"요청 형식이 올바르지 않습니다.",Map.of());}
  @ExceptionHandler(DataIntegrityViolationException.class) ResponseEntity<ErrorResponse> conflict(DataIntegrityViolationException e){return response(HttpStatus.CONFLICT,"이미 존재하는 데이터와 충돌합니다.",Map.of());}
  @ExceptionHandler(MaxUploadSizeExceededException.class) ResponseEntity<ErrorResponse> uploadTooLarge(MaxUploadSizeExceededException e){return response(HttpStatus.PAYLOAD_TOO_LARGE,"음식 사진은 10MB 이하여야 합니다.",Map.of());}
  @ExceptionHandler(MissingServletRequestPartException.class) ResponseEntity<ErrorResponse> missingPart(MissingServletRequestPartException e){return response(HttpStatus.BAD_REQUEST,"음식 사진 파일이 필요합니다.",Map.of());}

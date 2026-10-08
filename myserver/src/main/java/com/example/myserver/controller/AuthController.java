@@ -5,7 +5,10 @@ import com.example.myserver.dto.auth.AuthLogoutRequest;
 import com.example.myserver.dto.auth.AuthRefreshRequest;
 import com.example.myserver.dto.auth.AuthSessionResponse;
 import com.example.myserver.dto.auth.AuthSignupRequest;
+import com.example.myserver.dto.auth.AuthGoogleChallengeResponse;
+import com.example.myserver.dto.auth.AuthGoogleRequest;
 import com.example.myserver.service.AuthService;
+import com.example.myserver.service.GoogleAuthService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -18,10 +21,18 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/auth")
 public class AuthController {
     private final AuthService auth;
+    private final GoogleAuthService googleAuth;
 
-    public AuthController(AuthService auth) {
+    public AuthController(AuthService auth, GoogleAuthService googleAuth) {
         this.auth = auth;
+        this.googleAuth = googleAuth;
     }
+
+    @PostMapping("/google/challenge")
+    public AuthGoogleChallengeResponse googleChallenge() { return googleAuth.challenge(); }
+
+    @PostMapping("/google")
+    public AuthSessionResponse google(@RequestBody AuthGoogleRequest request) { return googleAuth.login(request); }
 
     @PostMapping("/signup")
     public ResponseEntity<AuthSessionResponse> signup(
