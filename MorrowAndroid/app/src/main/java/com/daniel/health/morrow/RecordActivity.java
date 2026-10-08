@@ -9,6 +9,8 @@ import android.view.View;
 import android.widget.*;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.lifecycle.*;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import com.daniel.health.morrow.data.RecordPayloads;
 import com.daniel.health.morrow.data.FoodCatalogSelection;
 import com.daniel.health.morrow.data.FoodNutritionPreview;
@@ -39,6 +41,12 @@ public final class RecordActivity extends AppCompatActivity {
     private Screen screen;
     private FoodNutritionCard foodNutritionCard;
     private TextView exerciseEstimateValue,exerciseEstimateDetail;
+    private ActionButton exerciseRecordWeight;
+    private final ActivityResultLauncher<Intent> exerciseWeightEditor=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
+        if(state==null||!"EXERCISE".equals(state.kind))return;
+        if(result.getResultCode()==RESULT_OK){state.stopExercisePreview();state.error="";state.exerciseSaveWeightRequired=false;state.refreshExercisePreview();state.emit();}
+        // onResume refreshes the preview after either save or cancellation; typed time stays intact.
+    });
     private final String[] meals={"BREAKFAST","LUNCH","DINNER","SNACK"};
     @Override protected void onCreate(Bundle saved){
         super.onCreate(saved);api=HealthGateway.get(this);
@@ -83,21 +91,21 @@ public final class RecordActivity extends AppCompatActivity {
     @Override protected void onResume(){
         super.onResume();
         if(state==null)return;
-        if("EXERCISE".equals(state.kind)){state.refreshExercisePreview();return;}
+        if("EXERCISE".equals(state.kind)){state.exercisePreviewActive=true;state.refreshExercisePreview();return;}
         if(!"FOOD".equals(state.kind))return;
         if(state.foodSessionValidity!=null&&!state.foodSessionValidity.getAsBoolean()){leaveExpiredFoodEditor();return;}
         // Read the latest same-session profile without making a request on every keystroke.
         updateFoodPreview();
     }
     @Override protected void onStop(){
-        if(state!=null)state.stopExercisePreview();
+        if(state!=null){state.exercisePreviewActive=false;state.stopExercisePreview();}
         super.onStop();
     }
     private void leaveExpiredFoodEditor(){
         startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();
     }
     private void render(){
-        int y=screen==null?0:screen.scroll.getScrollY();screen=DesignUi.screen(this);fields.clear();foodNutritionCard=null;exerciseEstimateValue=null;exerciseEstimateDetail=null;LinearLayout page=screen.content;
+        int y=screen==null?0:screen.scroll.getScrollY();screen=DesignUi.screen(this);fields.clear();foodNutritionCard=null;exerciseEstimateValue=null;exerciseEstimateDetail=null;exerciseRecordWeight=null;LinearLayout page=screen.content;
         LinearLayout header=row(this);IconButton backButton=new IconButton(this,"back","기록 화면 나가기",this::back);backButton.setTag("record-back");header.addView(backButton,new LinearLayout.LayoutParams(dp(this,48),dp(this,48)));page.addView(header);
         String title=state.kind.equals("FOOD")?"식사":state.kind.equals("EXERCISE")?"활동":"체중";
         add(page,text(this,title+(state.id>0?" 수정":state.kind.equals("WEIGHT")?" 기록":" 남기기"),26,INK,true),18);
@@ -165,6 +173,10 @@ public final class RecordActivity extends AppCompatActivity {
         add(card,text(this,"예상 소모 칼로리",13,INK,true),0);
         exerciseEstimateValue=text(this,"— kcal",26,BLUE,true);exerciseEstimateValue.setTag("exercise-calorie-value");add(card,exerciseEstimateValue,8);
         exerciseEstimateDetail=text(this,"활동 시간을 입력해주세요.",12,MUTED,false);exerciseEstimateDetail.setTag("exercise-calorie-detail");add(card,exerciseEstimateDetail,8);
+        exerciseRecordWeight=button(this,"체중 기록하기",false,()->{
+            if(state.busy)return;
+            exerciseWeightEditor.launch(new Intent(this,RecordActivity.class).putExtra("type","WEIGHT").putExtra("date",state.date.toString()));
+        });exerciseRecordWeight.setTag("exercise-record-weight");add(card,exerciseRecordWeight,12);
         androidx.core.view.ViewCompat.setAccessibilityLiveRegion(exerciseEstimateValue,androidx.core.view.ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(page,card,14);updateExercisePreviewCard();
     }
@@ -172,8 +184,9 @@ public final class RecordActivity extends AppCompatActivity {
         if(exerciseEstimateValue==null||state==null)return;
         ExerciseCaloriePreview.Snapshot preview=state.exercisePreview.getValue();
         exerciseEstimateValue.setText(preview!=null&&preview.status==ExerciseCaloriePreview.Status.READY?preview.calories+" kcal":"— kcal");
-        exerciseEstimateDetail.setText(preview==null?"활동 시간을 입력해주세요.":preview.status==ExerciseCaloriePreview.Status.READY
-                ?"계산에 사용한 체중 "+preview.bodyWeight.stripTrailingZeros().toPlainString()+" kg · 실제 소모량과 다를 수 있어요.":preview.message);
+        exerciseEstimateDetail.setText(preview==null?"활동 시간을 입력해주세요.":preview.description());
+        exerciseRecordWeight.setVisibility((preview!=null&&preview.weightRequired||state.exerciseSaveWeightRequired)?View.VISIBLE:View.GONE);
+        exerciseRecordWeight.setEnabled(!state.busy);
     }
     private void weightInput(LinearLayout page){
         BigDecimal selected=state.selectedWeight();
@@ -222,7 +235,7 @@ public final class RecordActivity extends AppCompatActivity {
             ConfirmSheet.show(this,WeightScaleSeed.display(state.selectedWeight())+" kg을 기록할까요?","이전 기록이 없어 시작 눈금을 표시했습니다. 실제로 측정한 체중인지 확인해주세요.","이 체중으로 저장","다시 조절",false,()->{state.weightConfirmed=true;save();});return;
         }
         JsonObject body;try{body=payload();}catch(RecordPayloads.Invalid e){invalid(e);return;}
-        cancelSearch();state.stopExercisePreview();state.busy=true;state.error="";state.emit();
+        cancelSearch();state.stopExercisePreview();state.exerciseSaveWeightRequired=false;state.busy=true;state.error="";state.emit();
         HealthGateway.Callback<JsonObject> callback=state.saveCallback();
         boolean catalog=!state.manual&&state.catalog!=null;
         if(catalog&&state.kind.equals("FOOD"))state.call=state.id>0?api.updateFoodFromMaster(state.id,body,callback):api.createFoodFromMaster(body,callback);
@@ -261,6 +274,7 @@ public final class RecordActivity extends AppCompatActivity {
         BooleanSupplier foodSessionValidity;
         final MutableLiveData<ExerciseCaloriePreview.Snapshot> exercisePreview=new MutableLiveData<>();
         ExerciseCaloriePreview exercisePreviewController;
+        boolean exerciseSaveWeightRequired,exercisePreviewActive;
         JsonObject weightOriginal,weightDay,weightPrevious,weightCachedMember;
         WeightScaleSeed.Seed weightSeed;
         boolean loadingWeight,weightLoaded,weightTouched,weightConfirmed;
@@ -309,7 +323,7 @@ public final class RecordActivity extends AppCompatActivity {
             });
         }
         void refreshExercisePreview(){
-            if(exercisePreviewController==null||busy||done)return;
+            if(exercisePreviewController==null||!exercisePreviewActive||busy||done)return;
             exercisePreviewController.update(manual,catalog==null?null:id(catalog),date,values.get("duration"));
         }
         void stopExercisePreview(){if(exercisePreviewController!=null)exercisePreviewController.stop();}
@@ -351,7 +365,7 @@ public final class RecordActivity extends AppCompatActivity {
         }
         void emit(){changed.setValue(changed.getValue()+1);}
         HealthGateway.Callback<JsonObject> saveCallback(){return new HealthGateway.Callback<JsonObject>(){public void onSuccess(JsonObject v){busy=false;done=true;emit();}public void onError(ApiError e){failure(e);}};}
-        void failure(ApiError e){busy=false;error=e.message;unauthorized=e.isUnauthorized();for(Map.Entry<String,String> field:e.fieldErrors.entrySet()){String key=field.getKey();if(key.equals("foodName")||key.equals("exerciseName"))key="name";if(key.equals("durationMinutes"))key="duration";if(key.equals("caloriesBurned"))key="calories";fieldErrors.put(key,field.getValue());}if(e.status==0)error+="\n저장 여부가 확실하지 않으면 목록을 확인한 후 다시 시도해주세요.";if(!unauthorized)refreshExercisePreview();emit();}
+        void failure(ApiError e){busy=false;error=e.message;unauthorized=e.isUnauthorized();exerciseSaveWeightRequired="EXERCISE".equals(kind)&&e.isExerciseWeightRequired();for(Map.Entry<String,String> field:e.fieldErrors.entrySet()){String key=field.getKey();if(key.equals("foodName")||key.equals("exerciseName"))key="name";if(key.equals("durationMinutes"))key="duration";if(key.equals("caloriesBurned"))key="calories";fieldErrors.put(key,field.getValue());}if(e.status==0)error+="\n저장 여부가 확실하지 않으면 목록을 확인한 후 다시 시도해주세요.";if(!unauthorized)refreshExercisePreview();emit();}
         @Override protected void onCleared(){stopExercisePreview();weightReadEpoch++;for(Call<?> read:weightReads)read.cancel();if(call!=null)call.cancel();if(searchCall!=null)searchCall.cancel();}
     }
 }

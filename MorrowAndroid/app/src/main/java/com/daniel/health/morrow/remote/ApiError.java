@@ -10,6 +10,7 @@ import retrofit2.Response;
 
 /** Safe UI-facing failure; never contains credentials, request bodies or stack traces. */
 public final class ApiError {
+    public static final String EXERCISE_WEIGHT_REQUIRED = "EXERCISE_WEIGHT_REQUIRED";
     public final int status;
     public final String code;
     public final String message;
@@ -32,6 +33,7 @@ public final class ApiError {
     }
 
     public boolean isUnauthorized() { return status == 401 || "SESSION_CHANGED".equals(code); }
+    public boolean isExerciseWeightRequired() { return status == 422 && EXERCISE_WEIGHT_REQUIRED.equals(code); }
 
     static ApiError from(Response<?> response) {
         SessionTransport.FailureHint hint = response.raw().request().tag(SessionTransport.FailureHint.class);
@@ -61,7 +63,11 @@ public final class ApiError {
                     ? body.getAsJsonObject("userMessage").deepCopy() : null;
             boolean retryable = body.has("retryable") && body.get("retryable").isJsonPrimitive()
                     && body.get("retryable").getAsBoolean();
-            return new ApiError(response.code(), "HTTP_ERROR", message, retryable, userMessage, fields);
+            // Only this explicitly supported recovery action is enabled by a server error code.
+            String code = response.code() == 422 && body.has("code") && body.get("code").isJsonPrimitive()
+                    && EXERCISE_WEIGHT_REQUIRED.equals(body.get("code").getAsString())
+                    ? EXERCISE_WEIGHT_REQUIRED : "HTTP_ERROR";
+            return new ApiError(response.code(), code, message, retryable, userMessage, fields);
         } catch (Exception ignored) {
             return new ApiError(response.code(), "HTTP_ERROR", message);
         } finally {

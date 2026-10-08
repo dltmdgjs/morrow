@@ -8,6 +8,8 @@ public interface WeightRecordRepository extends JpaRepository<WeightRecord,Long>
  Optional<WeightRecord> findByMemberIdAndDate(Long memberId, LocalDate date);
  Optional<WeightRecord> findFirstByMemberIdAndDateBeforeOrderByDateDesc(Long memberId, LocalDate date);
  Optional<WeightRecord> findFirstByMemberIdAndDateLessThanEqualOrderByDateDesc(Long memberId, LocalDate date);
+ Optional<WeightRecord> findFirstByMemberIdAndDateAfterAndDateLessThanEqualOrderByDateAsc(
+         Long memberId, LocalDate afterDate, LocalDate throughDate);
  List<WeightRecord> findByMemberIdAndDateBetweenOrderByDateAsc(Long memberId, LocalDate start, LocalDate end);
  List<WeightRecord> findByMemberIdAndDateBetweenOrderByDateAsc(
          Long memberId, LocalDate start, LocalDate end, Pageable pageable);
