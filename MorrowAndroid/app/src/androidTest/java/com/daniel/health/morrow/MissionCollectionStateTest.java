@@ -108,12 +108,12 @@ public final class MissionCollectionStateTest {
     }
     @Test public void malformedSuccessNeverReplacesTheLastValidCollection() {
         onMain(state::loadMissions);awaitReady();fixture.malformed=true;onMain(state::loadMissions);
-        await(()->!state.missionBusy && state.missionError.contains("실천 정보"));
+        await(()->!state.missionBusy && state.missionError.contains("미션 정보"));
         onMain(()->{assertEquals(4,state.missionCollection.totalCount);assertEquals(0,state.missionCollection.completedCount);});
     }
     @Test public void aCompletionReplyCannotSilentlyDropAnotherItem() {
         onMain(state::loadMissions);awaitReady();fixture.partialCompleteResponse=true;onMain(()->state.completeMission(101));
-        await(()->!state.missionBusy && state.missionError.contains("실천 정보"));
+        await(()->!state.missionBusy && state.missionError.contains("미션 정보"));
         onMain(()->{assertEquals(4,state.missionCollection.totalCount);assertNotNull(state.missionCollection.item(104));assertEquals(0,state.missionCollection.completedCount);});
         assertEquals(1,fixture.completes.get());
     }
