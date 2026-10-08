@@ -4,6 +4,7 @@ import android.os.Handler;
 import android.os.Looper;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
+import com.daniel.health.morrow.data.CalendarRecordState;
 import com.daniel.health.morrow.remote.*;
 import com.google.gson.*;
 import java.time.LocalDate;
@@ -14,6 +15,7 @@ import static com.daniel.health.morrow.data.Jsons.*;
 /** Reads can be superseded. Successful writes always start a new read generation. */
 public final class LiveState extends ViewModel {
     public final MutableLiveData<Integer> changed=new MutableLiveData<>(0);
+    public final CalendarRecordState calendar=calendarState(),recentCalendar=calendarState();
     public LocalDate today=LocalDate.now(), selected=today;
     public int tab=0,period=7;
     public final int[] scroll=new int[3];
@@ -33,22 +35,35 @@ public final class LiveState extends ViewModel {
     private final Runnable retryRead=()->reloadInternal();
     private final Runnable poll=this::checkChat;
     private final Runnable missionPoll=()->{if(visible && "PENDING".equals(str(mission,"status")))mission(false);};
-    public void init(HealthGateway value){gateway=value;}
+    public void init(HealthGateway value){gateway=value;recentCalendar.setListener(this::emit);}
+    private CalendarRecordState calendarState(){return new CalendarRecordState((start,end,callback)->{
+        if(gateway==null){callback.onError("기록 표시를 불러오지 못했어요. 다시 시도해 주세요.");return null;}
+        Call<?> request=gateway.calendar(start,end,new HealthGateway.Callback<JsonObject>(){
+            public void onSuccess(JsonObject value){callback.onSuccess(value);}
+            public void onError(ApiError e){boolean current=callback.isCurrent();callback.onError(e.message);if(current && e.isUnauthorized()){unauthorized=true;emit();}}
+        });return request==null?null:request::cancel;
+    });}
     private void emit(){changed.setValue(changed.getValue()==null?1:changed.getValue()+1);}
     public void setVisible(boolean value){
         visible=value;timer.removeCallbacks(poll);timer.removeCallbacks(retryRead);timer.removeCallbacks(missionPoll);
+        if(!value)calendar.close();
         if(value){schedulePoll();scheduleMission();if(readFailed && !loading)reload();}
     }
-    public void connectivityAvailable(){if(visible && readFailed && !loading)reload();}
-    public void recordChanged(){recordSaved=true;reload();}
-    public void reload(){retries=0;reloadInternal();}
-    private void reloadInternal(){
+    public void connectivityAvailable(){if(!visible)return;if(readFailed && !loading)reload();else if(recentCalendar.status==CalendarRecordState.Status.ERROR)recentCalendar.retry();}
+    public void recordChanged(){recordSaved=true;calendar.invalidate();reload();}
+    public void reload(){retries=0;reloadInternal(true);}
+    private void reloadInternal(){reloadInternal(false);}
+    private void reloadInternal(boolean refreshRecent){
         if(gateway==null || !gateway.hasSession()){unauthorized=true;emit();return;}
         final int epoch=++generation;
         for(Call<?> call:reads)if(call!=null)call.cancel();reads.clear();timer.removeCallbacks(retryRead);
         LocalDate now=LocalDate.now();
         if(!now.equals(today)){todayRecord=null;statistics=null;summary=null;mission=null;missionPolls=0;missionPaused=false;timer.removeCallbacks(missionPoll);if(selected.equals(today)){selected=now;dayRecord=null;}}
         today=now;loading=true;error="";missionError="";readFailed=false;retryableRead=false;remaining=selected.equals(today)?6:7;unauthorized=false;emit();
+        LocalDate recentStart=today.minusDays(6);
+        // Resume/manual refresh reads fresh flags once; date/period navigation reuses this range.
+        if(refreshRecent && recentStart.equals(recentCalendar.start) && today.equals(recentCalendar.end))recentCalendar.invalidate();
+        else recentCalendar.showRange(recentStart,today);
         reads.add(gateway.member(read(epoch,v->{member=v;profileRequired=!bool(v,"profileCompleted");},false)));
         reads.add(gateway.daily(today,read(epoch,v->{todayRecord=v;if(selected.equals(today))dayRecord=v;recordSaved=false;},false)));
         reads.add(gateway.statistics(today.minusDays(period-1),today,read(epoch,v->statistics=v,false)));
@@ -77,8 +92,8 @@ public final class LiveState extends ViewModel {
             }
         };
     }
-    public void select(LocalDate date){selected=date;dayRecord=date.equals(today)?todayRecord:null;scroll[1]=0;reload();}
-    public void period(int days){period=days;statistics=null;summary=null;reload();}
+    public void select(LocalDate date){selected=date;dayRecord=date.equals(today)?todayRecord:null;scroll[1]=0;retries=0;reloadInternal();}
+    public void period(int days){period=days;statistics=null;summary=null;retries=0;reloadInternal();}
     public void loadRooms(boolean older){
         if(roomsLoading && older)return;int epoch=++roomGeneration;if(roomListCall!=null)roomListCall.cancel();roomsLoading=true;roomsError="";emit();
         roomListCall=gateway.rooms(older?nextRoomId:null,30,new HealthGateway.Callback<JsonObject>(){
@@ -153,5 +168,5 @@ public final class LiveState extends ViewModel {
     }
     public void retryMission(){missionPolls=0;missionPaused=false;mission(false);}
     private void scheduleMission(){timer.removeCallbacks(missionPoll);if(visible && "PENDING".equals(str(mission,"status"))){if(missionPolls++<45)timer.postDelayed(missionPoll,3000);else missionPaused=true;}}
-    @Override protected void onCleared(){timer.removeCallbacksAndMessages(null);for(Call<?> c:reads)if(c!=null)c.cancel();for(Call<?> c:actions)if(c!=null)c.cancel();}
+    @Override protected void onCleared(){calendar.close();recentCalendar.close();timer.removeCallbacksAndMessages(null);for(Call<?> c:reads)if(c!=null)c.cancel();for(Call<?> c:actions)if(c!=null)c.cancel();}
 }
