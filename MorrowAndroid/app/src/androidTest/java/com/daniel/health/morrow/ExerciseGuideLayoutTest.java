@@ -1,6 +1,5 @@
 package com.daniel.health.morrow;
 
-import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
@@ -31,14 +30,16 @@ import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.ViewMatchers.*;
 import static org.junit.Assert.*;
 
-/** Labeled local rendering only. External intents are captured; no provider, account or browser is used. */
+/** Local rendering only. Navigation is captured; no media provider, account or browser is used. */
 @RunWith(AndroidJUnit4.class)
 public final class ExerciseGuideLayoutTest {
     private static final String TITLE = "운동 영상 카드 · 화면 검증용 예시";
     private static final String VIDEO = "https://media.kspo.or.kr/fixture/squat.mp4";
-    private static final String FIXTURE = "{\"status\":\"READY\",\"exercises\":[{\"exerciseName\":\"스쿼트\",\"title\":\"스쿼트 기본 자세\",\"description\":\"무릎과 발끝 방향을 맞추고 천천히 움직이세요.\",\"videoUrl\":\"" + VIDEO + "\",\"imageUrl\":\"https://media.kspo.or.kr/fixture/scene.jpg\",\"duration\":\"00:42\",\"bodyPart\":\"하체\",\"equipment\":\"맨몸\",\"sets\":\"3세트\",\"repetitions\":\"10회\"}]}";
+    // Missing image metadata intentionally exercises the play-ready thumbnail fallback without
+    // contacting an external thumbnail host during a deterministic screen test.
+    private static final String FIXTURE = "{\"status\":\"READY\",\"exercises\":[{\"exerciseName\":\"스쿼트\",\"title\":\"스쿼트 기본 자세\",\"description\":\"무릎과 발끝 방향을 맞추고 천천히 움직이세요.\",\"videoUrl\":\"" + VIDEO + "\",\"duration\":\"00:42\",\"bodyPart\":\"하체\",\"equipment\":\"맨몸\",\"sets\":\"3세트\",\"repetitions\":\"10회\"}]}";
 
-    @Test public void fullCardDisplaysOptionalMetadataSourceAndCapturesOnlyReturnedUrls() throws Exception {
+    @Test public void thumbnailOpensOnlyInAppPlayerAndSourceStillOpensBrowser() throws Exception {
         try (ActivityScenario<MainActivity> host = ActivityScenario.launch(MainActivity.class)) {
             List<Intent> opened = new ArrayList<>();
             AtomicReference<DesignUi.Screen> fixtureScreen = new AtomicReference<>();
@@ -55,18 +56,33 @@ public final class ExerciseGuideLayoutTest {
                 DesignUi.add(screen.content, answer, 16);
                 assertNotNull(answer.findViewWithTag("exercise-guide-card-0"));
                 assertTrue(ViewCompat.isAccessibilityHeading(answer.findViewWithTag("exercise-guide-title-0")));
-                answer.findViewWithTag("exercise-guide-video-0").performClick();
+                View preview = answer.findViewWithTag("exercise-guide-video-0");
+                assertNotNull(preview); assertTrue(preview.isClickable());
+                assertTrue(preview.isFocusable());
+                assertEquals("android.widget.Button", preview.createAccessibilityNodeInfo().getClassName().toString());
+                assertTrue(preview.getMinimumHeight() >= DesignUi.dp(context, 48));
+                assertTrue(preview.getContentDescription().toString().contains("스쿼트 기본 자세"));
+                assertFalse(preview.getContentDescription().toString().contains("외부"));
+                assertNotNull(answer.findViewWithTag("exercise-guide-thumbnail-0"));
+                preview.performClick();
                 answer.findViewWithTag("exercise-guide-source-0").performClick();
             });
-            assertEquals(2, opened.size()); assertEquals(Intent.ACTION_VIEW, opened.get(0).getAction());
-            assertTrue(opened.get(0).hasCategory(Intent.CATEGORY_BROWSABLE));
-            assertEquals(VIDEO, opened.get(0).getDataString());
+            assertEquals(2, opened.size());
+            assertEquals(ExerciseVideoActivity.class.getName(), opened.get(0).getComponent().getClassName());
+            assertNotEquals(Intent.ACTION_VIEW, opened.get(0).getAction());
+            assertFalse(opened.get(0).hasCategory(Intent.CATEGORY_BROWSABLE));
+            assertEquals(VIDEO, opened.get(0).getStringExtra(ExerciseVideoActivity.EXTRA_VIDEO_URL));
+            assertEquals("스쿼트 기본 자세", opened.get(0).getStringExtra(ExerciseVideoActivity.EXTRA_TITLE));
+            assertNull(opened.get(0).getData());
+            assertEquals(Intent.ACTION_VIEW, opened.get(1).getAction());
+            assertTrue(opened.get(1).hasCategory(Intent.CATEGORY_BROWSABLE));
             assertEquals(ExerciseGuides.SOURCE_URL, opened.get(1).getDataString());
             onView(withText(TITLE)).check(matches(isDisplayed()));
             onView(withText("스쿼트 기본 자세")).perform(scrollTo()).check(matches(isDisplayed()));
             onView(withText("운동 부위 · 하체")).perform(scrollTo()).check(matches(isDisplayed()));
             onView(withText("기구 · 맨몸")).perform(scrollTo()).check(matches(isDisplayed()));
-            onView(withText("세트 · 3세트\n반복 · 10회\n재생시간 · 00:42")).perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText("세트 · 3세트\n반복 · 10회")).perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText("00:42")).perform(scrollTo()).check(matches(isDisplayed()));
             onView(withText("자세 영상 보기")).perform(scrollTo()).check(matches(isDisplayed()));
             onView(withText("출처 · 국민체력100 ↗")).perform(scrollTo()).check(matches(isDisplayed()));
             if ("true".equalsIgnoreCase(InstrumentationRegistry.getArguments().getString("capture", "false"))) {
@@ -93,23 +109,26 @@ public final class ExerciseGuideLayoutTest {
         });
     }
 
-    @Test public void noBrowserHandlerFallsBackToSystemVideoIntentAndMissingMetadataStaysAbsent() {
+    @Test public void missingThumbnailAndMetadataStillAllowOneExplicitPlayerLaunch() {
         try (ActivityScenario<MainActivity> host = ActivityScenario.launch(MainActivity.class)) {
             List<Intent> attempts = new ArrayList<>();
             host.onActivity(activity -> {
                 Context context = new ContextWrapper(activity) {
                     @Override public void startActivity(Intent intent) {
                         attempts.add(intent);
-                        if (intent.hasCategory(Intent.CATEGORY_BROWSABLE)) throw new ActivityNotFoundException("Fixture has no browser");
                     }
                 };
                 ExerciseGuides value = ExerciseGuides.parse(json("{\"status\":\"READY\",\"exercises\":[{\"exerciseName\":\"플랭크\",\"videoUrl\":\"" + VIDEO + "\"}]}"));
                 ExerciseGuidesView view = new ExerciseGuidesView(context, value, null);
                 assertEquals("플랭크", ((TextView) view.findViewWithTag("exercise-guide-title-0")).getText().toString());
+                assertNotNull(view.findViewWithTag("exercise-guide-thumbnail-0"));
                 view.findViewWithTag("exercise-guide-video-0").performClick();
             });
-            assertEquals(2, attempts.size()); assertEquals("video/*", attempts.get(1).getType());
-            assertEquals(VIDEO, attempts.get(1).getDataString());
+            assertEquals(1, attempts.size());
+            assertEquals(ExerciseVideoActivity.class.getName(), attempts.get(0).getComponent().getClassName());
+            assertEquals(VIDEO, attempts.get(0).getStringExtra(ExerciseVideoActivity.EXTRA_VIDEO_URL));
+            assertFalse(attempts.get(0).hasCategory(Intent.CATEGORY_BROWSABLE));
+            assertNull(attempts.get(0).getData());
         }
     }
 
