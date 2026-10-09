@@ -99,7 +99,7 @@ public final class LiveActivity extends AppCompatActivity {
                 if("USER".equals(str(message,"role")))newestUser=Math.max(newestUser,messageId);
                 else if("ASSISTANT".equals(str(message,"role")))newestAssistant=Math.max(newestAssistant,messageId);
             }
-            chatAction=chatScrollPolicy.update(state.chatSession(),newestUser,newestAssistant,first);
+            chatAction=chatScrollPolicy.update(state.chatSession(),newestUser,newestAssistant,first,state.chatSending || state.pendingUserId!=null);
         }else chatScrollPolicy.reset();
         renderedTab=state.tab;composer=null;chatScroll=null;
         host.removeAllViews();LinearLayout shell=column(this);host.addView(shell,new FrameLayout.LayoutParams(-1,-1));
@@ -125,21 +125,37 @@ public final class LiveActivity extends AppCompatActivity {
         if(focused && composer!=null){composer.requestFocus();composer.setSelection(Math.max(0,Math.min(selection,composer.length())));}
     }
     private static final class ChatViewport {
-        final int y,offset;final String anchor;final boolean atBottom;
-        ChatViewport(int y,String anchor,int offset,boolean atBottom){this.y=y;this.anchor=anchor;this.offset=offset;this.atBottom=atBottom;}
+        final int y,offset;final String anchor,answerQuestion;final boolean atBottom;
+        ChatViewport(int y,String anchor,int offset,boolean atBottom,String answerQuestion){this.y=y;this.anchor=anchor;this.offset=offset;this.atBottom=atBottom;this.answerQuestion=answerQuestion;}
+    }
+    private String newestAnswerQuestion(){
+        long precedingUser=0,latestAssistant=0,question=0;
+        for(JsonObject message:state.messages){
+            if("USER".equals(str(message,"role")))precedingUser=id(message);
+            else if("ASSISTANT".equals(str(message,"role")) && id(message)>latestAssistant){
+                latestAssistant=id(message);long replyTo=(long)num(message,"replyToUserMessageId");question=replyTo>0?replyTo:precedingUser;
+            }
+        }
+        return question>0?"chat-message-"+question:null;
     }
     /** Keeps a visible message anchored through re-renders/prepends without moving input focus. */
     private final class ChatScrollBinding {
-        final ScrollView viewport;final LinearLayout page;final View jump;final int session;
+        final ScrollView viewport;final LinearLayout page;final View jump,tail;final int session;
         final ChatViewport restore;
+        final String answerQuestion;
         boolean followBottom,positioned,positioning;
         ChatScrollBinding(ScrollView viewport,LinearLayout page,FrameLayout area,int session,ChatViewport previous,ChatScrollPolicy.Action action){
             this.viewport=viewport;this.page=page;this.session=session;
-            restore=previous==null?new ChatViewport(0,null,0,true):previous;
-            followBottom=action==ChatScrollPolicy.Action.BOTTOM || restore.atBottom;
+            String question=action==ChatScrollPolicy.Action.QUESTION?newestAnswerQuestion():null;
+            answerQuestion=action==ChatScrollPolicy.Action.BOTTOM?null:question!=null?question:previous==null?null:previous.answerQuestion;
+            restore=question!=null?new ChatViewport(0,question,d(12),false,question):previous==null?new ChatViewport(0,null,0,true,null):previous;
+            followBottom=question==null && (action==ChatScrollPolicy.Action.BOTTOM || restore.atBottom);
+            // A short answer otherwise has too little scroll range to put its question at the top.
+            tail=new View(LiveActivity.this);tail.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);tail.setTag("chat-answer-space");page.addView(tail,new LinearLayout.LayoutParams(-1,0));
             jump=iconButton("arrow-down","최신 메시지로 이동",this::toBottom);jump.setTag("chat-jump-bottom");
             jump.setBackground(round(LiveActivity.this,WHITE,24,LINE));jump.setElevation(d(3));
-            ((IconView)((FrameLayout)jump).getChildAt(0)).setIconColor(BLUE);jump.setVisibility(View.GONE);
+            // Keep the overlay measured even when hidden: it may appear during the first layout.
+            ((IconView)((FrameLayout)jump).getChildAt(0)).setIconColor(BLUE);jump.setVisibility(View.INVISIBLE);
             FrameLayout.LayoutParams button=new FrameLayout.LayoutParams(d(48),d(48),Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);button.bottomMargin=d(12);area.addView(jump,button);
             viewport.setOnScrollChangeListener((View.OnScrollChangeListener)(view,x,y,oldX,oldY)->{
                 if(!current())return;
@@ -153,23 +169,29 @@ public final class LiveActivity extends AppCompatActivity {
         int bottom(){return Math.max(0,page.getHeight()-viewport.getHeight()+viewport.getPaddingTop()+viewport.getPaddingBottom());}
         ChatViewport snapshot(){
             // Several data callbacks can render before the replacement viewport is laid out.
-            if(!positioned || viewport.getHeight()==0)return new ChatViewport(restore.y,restore.anchor,restore.offset,followBottom);
+            if(!positioned || viewport.getHeight()==0)return new ChatViewport(restore.y,restore.anchor,restore.offset,followBottom,answerQuestion);
             int y=viewport.getScrollY();
             for(int i=0;i<page.getChildCount();i++){View child=page.getChildAt(i);Object tag=child.getTag();
                 if(tag instanceof String && ((String)tag).startsWith("chat-message-") && child.getBottom()>y)
-                    return new ChatViewport(y,(String)tag,child.getTop()-y,bottom()-y<=d(48));
+                    return new ChatViewport(y,(String)tag,child.getTop()-y,followBottom && bottom()-y<=d(48),answerQuestion);
             }
-            return new ChatViewport(y,null,0,bottom()-y<=d(48));
+            return new ChatViewport(y,null,0,followBottom && bottom()-y<=d(48),answerQuestion);
         }
         void position(){
             if(!current() || viewport.getHeight()==0 || page.getHeight()==0)return;
+            View question=answerQuestion==null?null:page.findViewWithTag(answerQuestion);
+            int questionY=question==null?0:Math.max(0,question.getTop()-d(12));
+            int space=question==null?0:Math.max(0,viewport.getHeight()+questionY-tail.getTop()-page.getPaddingBottom());
+            if(tail.getLayoutParams().height!=space){tail.getLayoutParams().height=space;tail.requestLayout();return;}
+            // Wait for the spacer measurement before scrolling, not merely its requested size.
+            if(tail.getHeight()!=space)return;
             positioning=true;
             if(followBottom)viewport.scrollTo(0,bottom());
             else if(!positioned){View anchor=restore.anchor==null?null:page.findViewWithTag(restore.anchor);viewport.scrollTo(0,anchor==null?restore.y:anchor.getTop()-restore.offset);}
             positioned=true;positioning=false;state.scroll[2]=viewport.getScrollY();updateJump();
         }
         void toBottom(){if(!current())return;followBottom=true;position();}
-        void updateJump(){jump.setVisibility(bottom()-viewport.getScrollY()>d(48)?View.VISIBLE:View.GONE);}
+        void updateJump(){jump.setVisibility(bottom()-viewport.getScrollY()>d(48)?View.VISIBLE:View.INVISIBLE);}
     }
     private void header(LinearLayout page){
         LinearLayout row=row(this);row.setMinimumHeight(d(52));
