@@ -70,9 +70,15 @@ class ChatRoomHttpIntegrationTest {
         send(owner, a, "방 A 운동 질문", UUID.randomUUID().toString(), 201);
         send(owner, b, "방 B 식사 질문", UUID.randomUUID().toString(), 201);
         chat.send(owner.getId(), new ChatMessageRequest("이전 대화 질문", UUID.randomUUID().toString()));
-        assertThat(contexts).containsExactly(List.of("방 A 운동 질문"), List.of("방 B 식사 질문"), List.of("이전 대화 질문"));
+        Member other = member();
+        long otherRoom = create(other, null);
+        send(other, otherRoom, "다른 회원의 운동 질문", UUID.randomUUID().toString(), 201);
+        send(owner, a, "그럼 일주일에는 얼마나?", UUID.randomUUID().toString(), 201);
+        assertThat(contexts).containsExactly(List.of("방 A 운동 질문"), List.of("방 B 식사 질문"),
+                List.of("이전 대화 질문"), List.of("다른 회원의 운동 질문"),
+                List.of("방 A 운동 질문", "확인했습니다.", "그럼 일주일에는 얼마나?"));
         mvc.perform(get(path(owner) + "/" + a + "/messages").with(asMember(owner.getId())))
-                .andExpect(jsonPath("$.messages.length()").value(2)).andExpect(jsonPath("$.messages[0].content").value("방 A 운동 질문"));
+                .andExpect(jsonPath("$.messages.length()").value(4)).andExpect(jsonPath("$.messages[0].content").value("방 A 운동 질문"));
         mvc.perform(get(path(owner)).with(asMember(owner.getId())))
                 .andExpect(jsonPath("$.rooms[0].title").value("방 B 식사 질문"));
     }

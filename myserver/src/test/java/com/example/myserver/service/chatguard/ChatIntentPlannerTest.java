@@ -81,6 +81,31 @@ class ChatIntentPlannerTest {
         assertThat(knowledge.planForChat(result).publicConcept()).containsIgnoringCase("muscle");
     }
 
+    @Test void chainedQuantityFollowupsRetainTheOriginalKnowledgeTopic() {
+        var result = plan(ChatScope.HEALTH_GENERAL, "근력 운동은 얼마나 해야 해?",
+                "그럼 일주일에 몇 번?", "그럼 하루에 몇 분?", "그럼 얼마나?");
+        assertThat(result.intent()).isEqualTo(ChatIntent.KNOWLEDGE_QUESTION);
+        assertThat(result.recordType()).isEqualTo(ChatIntentDecision.RecordType.EXERCISE);
+        assertThat(result.continuation()).isTrue();
+        assertThat(result.resolvedQuestion()).contains("근력", "일주일", "하루");
+        assertThat(knowledge.planForChat(result).publicConcept()).containsIgnoringCase("muscle");
+    }
+
+    @Test void chainedPersonalCoachingKeepsItsRecordTypeAndTools() {
+        var result = plan(ChatScope.PERSONAL_HEALTH, "이번 주 식단 기록 보고 저녁 메뉴 추천해줘",
+                "그럼 다른 거 추천해줘", "그럼 다른 거 추천해줘");
+        assertThat(result.intent()).isEqualTo(ChatIntent.PERSONAL_COACHING);
+        assertThat(result.recordType()).isEqualTo(ChatIntentDecision.RecordType.FOOD);
+        assertThat(result.needsHealthTools()).isTrue();
+        assertThat(result.requiresKnowledge()).isFalse();
+    }
+
+    @Test void aNewTopicBreaksTheChainBeforeAHealthLookingFollowup() {
+        var result = plan(ChatScope.HEALTH_GENERAL, "근력 운동 공식 권장 기준을 알려줘", "다익스트라 알려줘", "그럼 몇 번?");
+        assertThat(result.continuation()).isFalse();
+        assertThat(result.requiresKnowledge()).isFalse();
+    }
+
     @Test void sourceNameWithKoreanParticleStillRequiresKnowledgeAndExactUnsupportedClaimAbstains() {
         var result = plan(ChatScope.HEALTH_GENERAL, "HHS에서 성인 수영 1km 완주 시간 기준을 알려줘");
         assertThat(result.requiresKnowledge()).isTrue();

@@ -60,6 +60,44 @@ class AiCoachGuardedGeneratorTest {
         verifyNoInteractions(factory, draft);
     }
 
+    @Test void primaryConversationalRoutePassesTheSameRoleOrderedFollowupHistory() {
+        var history = List.of(new ChatMessageContext(ChatMessageRole.USER, "오늘 저녁 메뉴 추천해줘"),
+                new ChatMessageContext(ChatMessageRole.ASSISTANT, "두부 덮밥은 어때요?"),
+                new ChatMessageContext(ChatMessageRole.USER, "그럼 다른 거 추천해줘"),
+                new ChatMessageContext(ChatMessageRole.ASSISTANT, "채소 비빔밥도 좋아요."),
+                new ChatMessageContext(ChatMessageRole.USER, "그럼 다른 거 추천해줘"));
+        var prepared = generator.prepare(history);
+        when(conversation.generate(eq(""), same(history), eq(List.of()), eq(prepared.chat()), same(prepared.audit())))
+                .thenReturn("앞서 제안한 메뉴 외에는 채소 달걀 샌드위치도 있어요.");
+
+        assertThat(generator.generate(1L, "", history, prepared)).contains("채소 달걀 샌드위치");
+
+        assertThat(prepared.chat().intent()).isEqualTo(ChatIntent.CASUAL_COACHING);
+        assertThat(prepared.chat().recordType()).isEqualTo(ChatIntentDecision.RecordType.FOOD);
+        assertThat(prepared.chat().continuation()).isTrue();
+        verify(conversation).generate(eq(""), same(history), eq(List.of()), eq(prepared.chat()), same(prepared.audit()));
+        verifyNoInteractions(factory, draft, classifier);
+    }
+
+    @Test void primaryPreflightRetainsChainedPersonalAndKnowledgePurposes() {
+        var personal = generator.prepare(List.of(new ChatMessageContext(ChatMessageRole.USER,
+                        "이번 주 식단 기록 보고 저녁 메뉴 추천해줘"),
+                new ChatMessageContext(ChatMessageRole.USER, "그럼 다른 거 추천해줘"),
+                new ChatMessageContext(ChatMessageRole.USER, "그럼 다른 거 추천해줘")));
+        assertThat(personal.fixedResponse()).isFalse();
+        assertThat(personal.skipsHealthContext()).isFalse();
+        assertThat(personal.chat().recordType()).isEqualTo(ChatIntentDecision.RecordType.FOOD);
+        assertThat(personal.chat().needsHealthTools()).isTrue();
+        assertThat(personal.chat().requiresKnowledge()).isFalse();
+        var grounded = generator.prepare(List.of(new ChatMessageContext(ChatMessageRole.USER, "근력 운동은 얼마나 해야 해?"),
+                new ChatMessageContext(ChatMessageRole.USER, "그럼 일주일에 몇 번?"),
+                new ChatMessageContext(ChatMessageRole.USER, "그럼 하루에 몇 분?")));
+        assertThat(grounded.fixedResponse()).isFalse();
+        assertThat(grounded.chat().requiresKnowledge()).isTrue();
+        assertThat(grounded.intent().publicConcept()).containsIgnoringCase("muscle");
+        verifyNoInteractions(factory, draft, classifier, conversation);
+    }
+
     @Test void mixedFailureStillCallsActualMemberToolAndPreservesNoAppRecordsMeaning() throws Exception {
         ToolCallback search = tool("searchHealthKnowledge", mapper.writeValueAsString(new HealthKnowledgeToolResult(KnowledgeRetrievalStatus.NO_RELEVANT_KNOWLEDGE, List.of())));
         ToolCallback exercise = tool("getExerciseRecords", "{\"startDate\":\"2026-09-14\",\"endDate\":\"2026-09-20\",\"recordCount\":0}");

@@ -74,19 +74,80 @@ class AiChatPersistenceIntegrationTest {
         for (int index = 1; index <= 100; index++) {
             latest = persistence.prepareSend(
                     member.getId(), "질문 " + index, requestId(index));
+            if (index < 100) persistence.completeAttempt(member.getId(), latest.conversationId(),
+                    latest.userMessage().id(), latest.attemptToken(), "답변 " + index);
         }
 
         assertThat(latest).isNotNull();
-        assertThat(messages.countByConversationId(latest.conversationId())).isEqualTo(100);
+        assertThat(messages.countByConversationId(latest.conversationId())).isEqualTo(199);
         assertThat(latest.history()).hasSize(12);
         assertThat(latest.history())
                 .extracting(context -> context.content())
                 .containsExactly(
-                        "질문 89", "질문 90", "질문 91", "질문 92", "질문 93", "질문 94",
-                        "질문 95", "질문 96", "질문 97", "질문 98", "질문 99", "질문 100");
+                        "답변 94", "질문 95", "답변 95", "질문 96", "답변 96", "질문 97",
+                        "답변 97", "질문 98", "답변 98", "질문 99", "답변 99", "질문 100");
         assertThat(latest.history())
                 .filteredOn(context -> context.content().equals("질문 100"))
                 .hasSize(1);
+    }
+
+    @Test
+    void onlyAnsweredPriorTurnsEnterContextAndUnansweredRowsDoNotConsumeTheBound() {
+        Member member = members.save(member("chat-usable-history@example.com"));
+        var answered = persistence.prepareSend(member.getId(), "오늘 저녁 메뉴 추천해줘", requestId(701));
+        persistence.completeAttempt(member.getId(), answered.conversationId(), answered.userMessage().id(),
+                answered.attemptToken(), "두부 채소 덮밥은 어때요?");
+        ChatConversation conversation = conversations.findById(answered.conversationId()).orElseThrow();
+        LocalDateTime now = LocalDateTime.now(clock);
+        ChatMessage legacy = messages.save(ChatMessage.user(conversation, "답변 있는 이전 질문", now));
+        messages.save(ChatMessage.assistant(conversation, legacy, "이전 답변", now));
+        messages.save(ChatMessage.user(conversation, "답변 없는 이전 질문", now));
+        for (int index = 0; index < 20; index++) {
+            var unanswered = persistence.prepareSend(member.getId(), "응답 실패 질문 " + index, requestId(710 + index));
+            if (index % 2 == 0) persistence.failAttempt(member.getId(), unanswered.conversationId(),
+                    unanswered.userMessage().id(), unanswered.attemptToken());
+        }
+
+        var followup = persistence.prepareSend(member.getId(), "그럼 다른 거 추천해줘", requestId(750));
+
+        assertThat(followup.history()).extracting(context -> context.content()).containsExactly(
+                "오늘 저녁 메뉴 추천해줘", "두부 채소 덮밥은 어때요?", "답변 있는 이전 질문", "이전 답변", "그럼 다른 거 추천해줘");
+        assertThat(followup.history()).extracting(context -> context.role()).containsExactly(
+                ChatMessageRole.USER, ChatMessageRole.ASSISTANT, ChatMessageRole.USER,
+                ChatMessageRole.ASSISTANT, ChatMessageRole.USER);
+        assertThat(persistence.getOrCreateHistory(member.getId(), null, 50).messages()).hasSize(26);
+    }
+
+    @Test
+    void configuredHistoryBoundIsAppliedBeforeTheProviderWithoutAHardcodedSecondLimit() {
+        var configured = new AiChatPersistenceService(members, conversations, messages, clock,
+                20, 30, 50, java.time.Duration.ofMinutes(2));
+        Member member = members.save(member("chat-configured-history@example.com"));
+        for (int index = 1; index <= 12; index++) {
+            var turn = configured.prepareSend(member.getId(), "질문 " + index, requestId(800 + index));
+            configured.completeAttempt(member.getId(), turn.conversationId(), turn.userMessage().id(),
+                    turn.attemptToken(), "답변 " + index);
+        }
+
+        var current = configured.prepareSend(member.getId(), "현재 질문", requestId(850));
+
+        assertThat(current.history()).hasSize(20);
+        assertThat(current.history().get(0).content()).isEqualTo("답변 3");
+        assertThat(current.history().get(19).content()).isEqualTo("현재 질문");
+    }
+
+    @Test
+    void retryCannotIncludeALateReplyToAnEarlierStillPendingTurn() {
+        Member member = members.save(member("chat-late-history@example.com"));
+        var earlier = persistence.prepareSend(member.getId(), "앞서 처리 중인 질문", requestId(760));
+        var target = persistence.prepareSend(member.getId(), "재시도할 질문", requestId(761));
+        persistence.failAttempt(member.getId(), target.conversationId(), target.userMessage().id(), target.attemptToken());
+        persistence.completeAttempt(member.getId(), earlier.conversationId(), earlier.userMessage().id(),
+                earlier.attemptToken(), "나중에 완료된 앞선 질문의 답변");
+
+        var retry = persistence.prepareRetry(member.getId(), target.userMessage().id());
+
+        assertThat(retry.history()).extracting(context -> context.content()).containsExactly("재시도할 질문");
     }
 
     @Test
