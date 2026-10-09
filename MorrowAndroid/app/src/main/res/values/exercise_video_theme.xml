@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.Morrow.ExerciseVideo" parent="Theme.Morrow">
+        <item name="android:windowBackground">#0B1220</item>
+        <item name="android:statusBarColor">#0B1220</item>
+        <item name="android:navigationBarColor">#0B1220</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="colorControlHighlight">#33FFFFFF</item>
+        <item name="android:colorAccent">#7995FF</item>
+    </style>
+</resources>

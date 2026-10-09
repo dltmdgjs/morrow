@@ -15,6 +15,8 @@
         android:theme="@style/Theme.Morrow">
         <meta-data android:name="com.google.android.geo.API_KEY" android:value="${MAPS_API_KEY}" />
         <activity android:name=".NearbyRestaurantsActivity" android:exported="false" />
+        <activity android:name=".ExerciseVideoActivity" android:exported="false"
+            android:theme="@style/Theme.Morrow.ExerciseVideo" />
         <activity android:name=".MainActivity" android:exported="false" />
         <activity android:name=".LiveActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".RecordActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />

@@ -1,0 +1,5 @@
+<resources>
+    <string name="exercise_video_seek_back">10초 뒤로</string>
+    <string name="exercise_video_play_pause">재생 또는 일시정지</string>
+    <string name="exercise_video_seek_forward">10초 앞으로</string>
+</resources>
