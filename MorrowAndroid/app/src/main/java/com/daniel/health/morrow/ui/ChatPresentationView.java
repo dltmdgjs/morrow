@@ -1,0 +1,229 @@
+package com.daniel.health.morrow.ui;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.text.Layout;
+import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import com.daniel.health.morrow.data.ChatPresentation;
+import com.daniel.health.morrow.data.ChatPresentation.Block;
+import com.daniel.health.morrow.data.ChatPresentation.Meal;
+import com.daniel.health.morrow.data.ChatPresentation.Nutrition;
+import com.daniel.health.morrow.data.ChatPresentation.Point;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.Locale;
+import java.util.function.Consumer;
+import static com.daniel.health.morrow.ui.DesignUi.*;
+
+/** Compact, native-drawn cards backed solely by the persisted numeric presentation. */
+// A programmatic message component: data and explicit record callbacks are mandatory inputs.
+@SuppressLint("ViewConstructor")
+public final class ChatPresentationView extends LinearLayout {
+    public static final String TAG = "chat-presentation";
+    private static final String[] MACROS = {"탄수화물", "단백질", "지방"};
+    private static final int[] COLORS = {BLUE, 0xFF538F88, 0xFFC88F5B};
+    public ChatPresentationView(Context context, ChatPresentation presentation, Consumer<Meal> recordMeal) {
+        super(context); setTag(TAG); setOrientation(VERTICAL);
+        if (presentation == null) return;
+        for (Block block : presentation.blocks) {
+            LinearLayout card = column(context);
+            card.setTag("chat-block-" + block.type.name());
+            card.setPadding(dp(context, 14), dp(context, 14), dp(context, 14), dp(context, 14));
+            card.setBackground(round(context, WHITE, 18, LINE));
+            String title = block.title.isEmpty() ? block.type == ChatPresentation.Type.MEAL_OPTIONS ? "다음 식사 후보"
+                    : block.type == ChatPresentation.Type.ENERGY_TREND ? "기록 비교" : "섭취 기록" : block.title;
+            add(card, text(context, title, 15, INK, true), 0);
+            add(card, text(context, dates(block), 11, MUTED, false), 6);
+            if (block.type == ChatPresentation.Type.NUTRIENT_PROGRESS) daily(card, block);
+            else if (block.type == ChatPresentation.Type.ENERGY_TREND) trend(card, block);
+            else meals(card, block, recordMeal);
+            add(this, card, getChildCount() == 0 ? 0 : 10);
+        }
+    }
+    private void daily(LinearLayout card, Block block) {
+        calorie(card, block.consumed.calories, block.targets.calories, "섭취", null, null, false);
+        add(card, macros(block.consumed, block.targets, null), 18);
+        add(card, text(getContext(), "하루 목표 대비 · 답변 시점의 기록", 10, MUTED, false), 13);
+    }
+    private void calorie(LinearLayout card, BigDecimal amount, BigDecimal target, String label,
+                         BigDecimal actual, BigDecimal added, boolean projected) {
+        TextView value = text(getContext(), number(amount) + " kcal", 24, INK, true);
+        value.setTag("chat-calories");
+        TextView goal = text(getContext(), positive(target) ? "/ " + number(target) + " kcal" : "목표 미설정", 10, MUTED, false);
+        goal.setTag("chat-calorie-target");
+        LinearLayout line = new ValueLine(getContext(), value, goal, 8);
+        add(card, line, 16);
+        SegmentedBar bar = new SegmentedBar(getContext(), BLUE, projected ? actual : amount, projected ? added : null, target);
+        bar.setTag("chat-calorie-bar"); add(card, bar, 8);
+        add(card, text(getContext(), label + (positive(target) && amount != null ? " · 목표의 " + percentage(amount, target) + "%" : ""), 11, MUTED, false), 7);
+    }
+    private LinearLayout macros(Nutrition amount, Nutrition targets, Nutrition actual) {
+        LinearLayout macros = row(getContext()); macros.setTag("chat-macros"); macros.setBaselineAligned(false);
+        for (int i = 0; i < 3; i++) {
+            BigDecimal portion = amount.at(i + 1), goal = targets.at(i + 1);
+            BigDecimal existing = actual == null ? null : actual.at(i + 1);
+            BigDecimal combined = actual == null ? null : addKnown(existing, portion);
+            BigDecimal value = actual == null ? portion : combined != null ? combined : existing == null ? portion : null;
+            LinearLayout cell = column(getContext()); cell.setTag("chat-macro-" + i);
+            add(cell, text(getContext(), MACROS[i], 10, MUTED, false), 0);
+            TextView current = text(getContext(), number(value), 13, INK, true);
+            String description = MACROS[i] + " " + (value == null ? "미확인" : number(value) + " g");
+            if (actual != null) description += ", 기록된 섭취 "
+                    + (existing == null ? "미확인" : number(existing) + " g") + ", 이 식사 "
+                    + (portion == null ? "미확인" : number(portion) + " g") + ", 식사 후 "
+                    + (combined == null ? "미확인" : number(combined) + " g");
+            current.setContentDescription(description);
+            TextView denominator = text(getContext(), positive(goal) ? " / " + number(goal) + " g" : " g", 9, MUTED, false);
+            add(cell, new ValueLine(getContext(), current, denominator, 1), 5);
+            SegmentedBar bar = new SegmentedBar(getContext(), COLORS[i], actual == null ? value : existing,
+                    actual == null ? null : portion, goal);
+            bar.setTag("chat-macro-bar-" + i); add(cell, bar, 8);
+            if (actual != null) add(cell, text(getContext(), portion == null ? "이 식사 미확인"
+                    : combined != null ? "이 식사 " + number(portion) + " g" : "이 식사만", 9, MUTED, false), 5);
+            LayoutParams layout = new LayoutParams(0, -2, 1); layout.leftMargin = i == 0 ? 0 : dp(getContext(), 9);
+            macros.addView(cell, layout);
+        }
+        return macros;
+    }
+    private void meals(LinearLayout card, Block block, Consumer<Meal> recordMeal) {
+        Context context = getContext();
+        SwipeCardDeck deck = new SwipeCardDeck(context); deck.setTag("chat-meal-deck");
+        LinearLayout controls = row(context); TextView count = text(context, String.format(Locale.KOREA, "%d / %d", 1, block.meals.size()), 11, MUTED, false);
+        count.setTag("chat-meal-count"); controls.addView(count, new LayoutParams(0, -2, 1));
+        ActionButton previous = button(context, "‹", false, () -> deck.select(deck.selectedIndex() - 1, true));
+        ActionButton next = button(context, "›", false, () -> deck.select(deck.selectedIndex() + 1, true));
+        previous.setContentDescription("이전 식사 후보"); next.setContentDescription("다음 식사 후보");
+        previous.setTag("chat-meal-previous"); next.setTag("chat-meal-next");
+        controls.addView(previous, new LayoutParams(dp(context, 48), -2));
+        controls.addView(next, new LayoutParams(dp(context, 48), -2));
+        previous.setEnabled(false); next.setEnabled(block.meals.size() > 1);
+        add(card, controls, 9);
+        deck.bind(block.meals.size(), 0, index -> meal(block, block.meals.get(index), recordMeal), view -> {}, index -> {
+            count.setText(String.format(Locale.KOREA, "%d / %d", index + 1, block.meals.size()));
+            previous.setEnabled(index > 0); next.setEnabled(index + 1 < block.meals.size());
+        });
+        add(card, deck, 6);
+        add(card, text(context, "진한 막대: 기록된 섭취 · 옅은 막대: 선택한 식사", 10, MUTED, false), 12);
+        if (block.consumed.calories == null || block.consumed.carbohydrate == null
+                || block.consumed.protein == null || block.consumed.fat == null)
+            add(card, text(context, "기존 섭취가 미확인인 항목은 이 식사만 표시합니다.", 10, MUTED, false), 5);
+    }
+    private View meal(Block block, Meal meal, Consumer<Meal> recordMeal) {
+        Context context = getContext(); LinearLayout content = column(context);
+        content.setPadding(dp(context, 12), dp(context, 12), dp(context, 12), dp(context, 12));
+        content.setBackground(round(context, BG, 14, 0));
+        add(content, text(context, meal.name, 18, INK, true), 0);
+        add(content, text(context, number(meal.amount) + " " + meal.unit + " · 이 식사 "
+                + (meal.nutrition.calories == null ? "열량 미확인" : number(meal.nutrition.calories) + " kcal"), 11, MUTED, false), 6);
+        BigDecimal total = addKnown(block.consumed.calories, meal.nutrition.calories);
+        BigDecimal shown = total != null ? total : block.consumed.calories == null ? meal.nutrition.calories : null;
+        calorie(content, shown, block.targets.calories, total != null ? "식사 후 예상" : block.consumed.calories == null ? "이 식사만" : "식사 후 예상 미확인",
+                block.consumed.calories, meal.nutrition.calories, true);
+        add(content, macros(meal.nutrition, block.targets, block.consumed), 15);
+        if (total == null) add(content, text(context, "식사 후 총 섭취량 미확인", 11, MUTED, false), 12);
+        if (!meal.reason.isEmpty()) add(content, text(context, meal.reason, 12, INK, false), 12);
+        if (!meal.sourceLabel.isEmpty()) add(content, text(context, meal.sourceLabel, 10, MUTED, false), 10);
+        if (recordMeal != null) {
+            ActionButton button = button(context, "섭취량 확인하고 기록", false, () -> recordMeal.accept(meal));
+            button.setTag("chat-record-meal"); add(content, button, 12);
+        }
+        return content;
+    }
+    private void trend(LinearLayout card, Block block) {
+        Context context = getContext(); TextView details = text(context, "", 11, INK, false);
+        TextView legend = text(context, "파랑: 섭취 · 초록: 운동 소모 · 점선: 하루 목표", 10, MUTED, false);
+        details.setTag("chat-trend-details"); final ChatTrendChartView[] chart = new ChatTrendChartView[1];
+        chart[0] = new ChatTrendChartView(context, block, day -> details.setText(dayDetails(block.points.get(day), chart[0].nutrient())));
+        SegmentControl selector = segmented(context, new String[]{"열량", "탄수", "단백질", "지방"}, 0, nutrient -> {
+            chart[0].setNutrient(nutrient); details.setText(dayDetails(block.points.get(chart[0].selectedDay()), nutrient));
+            legend.setText(nutrient == 0 ? "파랑: 섭취 · 초록: 운동 소모 · 점선: 하루 목표"
+                    : "막대: " + MACROS[nutrient - 1] + " 섭취 · 점선: 하루 목표");
+        });
+        selector.setTag("chat-trend-selector"); add(card, selector, 12); add(card, chart[0], 8);
+        details.setText(dayDetails(block.points.get(chart[0].selectedDay()), 0)); add(card, details, 9);
+        add(card, legend, 9);
+        add(card, text(context, "기록이 없거나 확인되지 않은 값은 빈칸으로 표시합니다.", 10, MUTED, false), 5);
+    }
+    private static String dayDetails(Point point, int nutrient) {
+        String intake = !point.foodRecorded ? "식사 미확인" : number(point.at(nutrient)) + (nutrient == 0 ? " kcal" : " g");
+        return point.date.getMonthValue() + "/" + point.date.getDayOfMonth() + " · " + intake
+                + (nutrient == 0 ? " · 운동 " + (!point.exerciseRecorded ? "미확인" : number(point.burnedCalories) + " kcal") : "");
+    }
+    private static String dates(Block block) {
+        String start = block.startDate.getYear() + "년 " + block.startDate.getMonthValue() + "월 " + block.startDate.getDayOfMonth() + "일";
+        return block.startDate.equals(block.endDate) ? start : start + " – "
+                + (block.startDate.getYear() == block.endDate.getYear() ? "" : block.endDate.getYear() + "년 ")
+                + block.endDate.getMonthValue() + "월 " + block.endDate.getDayOfMonth() + "일";
+    }
+    private static String number(BigDecimal value) {
+        return value == null ? "—" : String.format(Locale.KOREA, value.stripTrailingZeros().scale() > 0 ? "%,.1f" : "%,.0f", value);
+    }
+    private static boolean positive(BigDecimal value) { return value != null && value.signum() > 0; }
+    private static BigDecimal addKnown(BigDecimal first, BigDecimal second) { return first == null || second == null ? null : first.add(second); }
+    private static String percentage(BigDecimal value, BigDecimal target) {
+        return value.multiply(BigDecimal.valueOf(100)).divide(target, 0, RoundingMode.HALF_UP).toPlainString();
+    }
+    /** Keep nutrients horizontal, but allow each value/goal pair to reflow at large font sizes. */
+    private static final class ValueLine extends LinearLayout {
+        private final TextView value, target;
+        private final int gap;
+        private int previousOrientation = -1;
+        ValueLine(Context context, TextView value, TextView target, int gap) {
+            super(context); this.value = value; this.target = target; this.gap = gap;
+            addView(value); addView(target);
+        }
+        @Override protected void onMeasure(int width, int height) {
+            int available = MeasureSpec.getSize(width);
+            int wanted = (int)Math.ceil(Layout.getDesiredWidth(value.getText(), value.getPaint())
+                    + Layout.getDesiredWidth(target.getText(), target.getPaint())) + dp(getContext(), gap);
+            int orientation = MeasureSpec.getMode(width) != MeasureSpec.UNSPECIFIED && wanted > available ? VERTICAL : HORIZONTAL;
+            if (orientation != previousOrientation) {
+                previousOrientation = orientation; setOrientation(orientation);
+                int childWidth = orientation == HORIZONTAL ? LayoutParams.WRAP_CONTENT : LayoutParams.MATCH_PARENT;
+                value.setLayoutParams(new LayoutParams(childWidth, -2));
+                LayoutParams second = new LayoutParams(childWidth, -2);
+                second.leftMargin = orientation == HORIZONTAL ? dp(getContext(), gap) : 0;
+                second.topMargin = orientation == VERTICAL ? dp(getContext(), 3) : 0;
+                target.setLayoutParams(second);
+            }
+            super.onMeasure(width, height);
+        }
+    }
+    /** Decoration only: adjacent labels carry the full, unclamped accessible values. */
+    private static final class SegmentedBar extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF bounds = new RectF();
+        private final int color;
+        private final float consumed, projected;
+        SegmentedBar(Context context, int color, BigDecimal actual, BigDecimal added, BigDecimal goal) {
+            super(context); this.color = color;
+            consumed = fraction(actual, goal);
+            projected = added == null ? consumed : Math.max(consumed, fraction(actual == null ? added : actual.add(added), goal));
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+        @Override protected void onMeasure(int width, int height) {
+            setMeasuredDimension(resolveSize(dp(getContext(), 120), width), resolveSize(dp(getContext(), 7), height));
+        }
+        @Override protected void onDraw(Canvas canvas) {
+            paint.setColor(NutrientBarView.TRACK_COLOR); bounds.set(0, 0, getWidth(), getHeight());
+            canvas.drawRoundRect(bounds, getHeight() / 2f, getHeight() / 2f, paint);
+            if (projected > consumed) {
+                paint.setColor((color & 0x00FFFFFF) | 0x55000000); bounds.right = getWidth() * projected;
+                canvas.drawRoundRect(bounds, getHeight() / 2f, getHeight() / 2f, paint);
+            }
+            if (consumed > 0) {
+                paint.setColor(color); bounds.right = getWidth() * consumed;
+                canvas.drawRoundRect(bounds, getHeight() / 2f, getHeight() / 2f, paint);
+            }
+        }
+        private static float fraction(BigDecimal amount, BigDecimal goal) {
+            return amount == null || !positive(goal) ? 0
+                    : Math.max(0, Math.min(1, amount.divide(goal, 6, RoundingMode.HALF_UP).floatValue()));
+        }
+    }
+}

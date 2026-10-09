@@ -1,0 +1,96 @@
+package com.example.myserver.dto.chat;
+
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Set;
+
+/** Versioned, server-grounded visual snapshot stored with an assistant message. */
+public record ChatPresentationResponse(int version, List<Block> blocks) {
+    private static final Set<String> TYPES = Set.of("NUTRIENT_PROGRESS", "ENERGY_TREND", "MEAL_OPTIONS");
+
+    public ChatPresentationResponse {
+        blocks = blocks == null ? List.of() : List.copyOf(blocks);
+    }
+
+    public record Block(String type, String title, String startDate, String endDate,
+            Nutrition consumed, Nutrition targets, List<EnergyPoint> points, List<MealOption> meals) {
+        public Block {
+            points = points == null ? List.of() : List.copyOf(points);
+            meals = meals == null ? List.of() : List.copyOf(meals);
+        }
+    }
+
+    /** null is unknown or not recorded, never a fabricated zero. Units are kcal and g. */
+    public record Nutrition(Double calories, Double carbohydrate, Double protein, Double fat) {}
+
+    public record EnergyPoint(String date, Double consumedCalories, Double burnedCalories,
+            Double carbohydrate, Double protein, Double fat,
+            boolean foodRecorded, boolean exerciseRecorded) {}
+
+    public record MealOption(Long foodMasterId, String name, Double amount, String unit,
+            Nutrition nutrition, String reason, String sourceLabel) {}
+
+    /** Reject invalid/unsupported snapshots rather than breaking the existing text response. */
+    @JsonIgnore
+    public boolean isValid() {
+        if (version != 1 || blocks.isEmpty() || blocks.size() > 3) return false;
+        for (Block block : blocks) {
+            if (block == null || block.type() == null || !TYPES.contains(block.type()) || !text(block.title(), 100)) return false;
+            LocalDate start = date(block.startDate()), end = date(block.endDate());
+            if (start == null || end == null || end.isBefore(start) || ChronoUnit.DAYS.between(start, end) >= 31) return false;
+            if (!nutrition(block.consumed()) || !nutrition(block.targets())) return false;
+            if (block.points().size() > 31 || block.meals().size() > 3) return false;
+            LocalDate previous = null;
+            for (EnergyPoint point : block.points()) {
+                if (point == null) return false;
+                LocalDate day = date(point.date());
+                if (day == null || day.isBefore(start) || day.isAfter(end)
+                        || (previous != null && !day.isAfter(previous))) return false;
+                if (!value(point.consumedCalories()) || !value(point.burnedCalories())
+                        || !value(point.carbohydrate()) || !value(point.protein()) || !value(point.fat())) return false;
+                if (!point.foodRecorded() && (point.consumedCalories() != null
+                        || point.carbohydrate() != null || point.protein() != null || point.fat() != null)) return false;
+                if (!point.exerciseRecorded() && point.burnedCalories() != null) return false;
+                previous = day;
+            }
+            for (MealOption meal : block.meals()) {
+                if (meal == null || meal.foodMasterId() == null || meal.foodMasterId() <= 0
+                        || !text(meal.name(), 150) || meal.amount() == null || !value(meal.amount())
+                        || meal.amount() <= 0 || meal.amount() > 2_000
+                        || java.math.BigDecimal.valueOf(meal.amount()).stripTrailingZeros().scale() > 2
+                        || !("g".equals(meal.unit()) || "ml".equals(meal.unit()))
+                        || !nutrition(meal.nutrition()) || !text(meal.reason(), 200)
+                        || !text(meal.sourceLabel(), 100)) return false;
+            }
+            if ("NUTRIENT_PROGRESS".equals(block.type()) && block.consumed() == null) return false;
+            if ("ENERGY_TREND".equals(block.type()) && block.points().isEmpty()) return false;
+            if ("MEAL_OPTIONS".equals(block.type()) && block.meals().isEmpty()) return false;
+            if (!"ENERGY_TREND".equals(block.type()) && !block.points().isEmpty()) return false;
+            if (!"MEAL_OPTIONS".equals(block.type()) && !block.meals().isEmpty()) return false;
+        }
+        return true;
+    }
+
+    private static boolean nutrition(Nutrition nutrition) {
+        return nutrition == null || value(nutrition.calories()) && value(nutrition.carbohydrate())
+                && value(nutrition.protein()) && value(nutrition.fat());
+    }
+
+    private static boolean value(Double value) {
+        return value == null || Double.isFinite(value) && value >= 0 && value <= 10_000_000;
+    }
+
+    private static boolean text(String text, int maximum) {
+        return text != null && !text.isBlank() && text.length() <= maximum
+                && text.codePoints().noneMatch(Character::isISOControl);
+    }
+
+    private static LocalDate date(String value) {
+        if (value == null || value.length() != 10) return null;
+        try { return LocalDate.parse(value); }
+        catch (DateTimeParseException invalid) { return null; }
+    }
+}

@@ -74,6 +74,13 @@ public final class RecordActivity extends AppCompatActivity {
         if(state.kind.equals("FOOD")){
             if(state.foodSessionValidity==null)state.foodSessionValidity=api.sessionValidity();
             if(!state.foodSessionValidity.getAsBoolean()){leaveExpiredFoodEditor();return;}
+            if(!state.suggestionChecked){
+                state.suggestionChecked=true;
+                long suggestedId=getIntent().getLongExtra("suggestedFoodMasterId",0);
+                double suggestedAmount=getIntent().getDoubleExtra("suggestedAmount",Double.NaN);
+                if(state.id==0 && suggestedId>0 && Double.isFinite(suggestedAmount) && suggestedAmount>0 && suggestedAmount<=2000)
+                    state.loadSuggestedFood(api,suggestedId,suggestedAmount,getIntent().getStringExtra("suggestedUnit"));
+            }
         }
         if(state.kind.equals("WEIGHT"))state.startWeight(api,false);
         if(state.kind.equals("EXERCISE")){
@@ -264,13 +271,13 @@ public final class RecordActivity extends AppCompatActivity {
             state.catalog=chosen;state.values.put("name",str(chosen,"name"));state.dirty=true;state.refreshExercisePreview();state.emit();
         });
     }
-    private void back(){if(state.busy){Toast.makeText(this,"서버 처리 결과를 기다려주세요.",Toast.LENGTH_SHORT).show();return;}if(state.dirty)ConfirmSheet.show(this,"입력을 그만둘까요?","저장하지 않은 입력은 사라집니다.","나가기","계속 입력",false,this::finish);else finish();}
+    private void back(){if(state.loadingSuggestedFood){if(state.call!=null)state.call.cancel();finish();return;}if(state.busy){Toast.makeText(this,"서버 처리 결과를 기다려주세요.",Toast.LENGTH_SHORT).show();return;}if(state.dirty)ConfirmSheet.show(this,"입력을 그만둘까요?","저장하지 않은 입력은 사라집니다.","나가기","계속 입력",false,this::finish);else finish();}
     public static final class Editor extends ViewModel {
         final MutableLiveData<Integer> changed=new MutableLiveData<>(0);
         boolean initialized,manual,busy,searching,resultsReady,done,unauthorized,dirty;
         String kind,meal="BREAKFAST",error="",foodSelectionNotice="";LocalDate date;long id;int searchEpoch;
         final Map<String,String> values=new LinkedHashMap<>(),fieldErrors=new LinkedHashMap<>();JsonObject catalog;JsonArray results;Call<?> call,searchCall;
-        JsonObject foodOriginal;boolean foodCatalogReselected;
+        JsonObject foodOriginal;boolean foodCatalogReselected,suggestionChecked,loadingSuggestedFood;
         BooleanSupplier foodSessionValidity;
         final MutableLiveData<ExerciseCaloriePreview.Snapshot> exercisePreview=new MutableLiveData<>();
         ExerciseCaloriePreview exercisePreviewController;
@@ -299,6 +306,26 @@ public final class RecordActivity extends AppCompatActivity {
             FoodCatalogSelection.Selection selection=foodSelection(chosen);
             catalog=chosen.deepCopy();values.put("name",str(chosen,"name"));values.put("amount",selection.amount);
             foodSelectionNotice=selection.notice;foodCatalogReselected=id>0;dirty=true;error="";fieldErrors.remove("amount");emit();
+        }
+        void loadSuggestedFood(HealthGateway gateway,long suggestedId,double suggestedAmount,String suggestedUnit){
+            busy=true;loadingSuggestedFood=true;error="추천한 음식 정보를 확인하고 있어요.";
+            call=gateway.foodMaster(suggestedId,new HealthGateway.Callback<JsonObject>(){
+                public void onSuccess(JsonObject chosen){
+                    busy=false;loadingSuggestedFood=false;
+                    if(id(chosen)!=suggestedId || !chosen.has("baseAmount") || num(chosen,"baseAmount")<=0
+                            || !bool(chosen,"nutritionComplete")){
+                        error="이 음식의 최신 정보를 확인할 수 없어요. 검색에서 다시 선택해주세요.";emit();return;
+                    }
+                    catalog=chosen.deepCopy();manual=false;values.put("name",str(chosen,"name"));
+                    boolean sameUnit=FoodCatalogSelection.unit(chosen).equals(suggestedUnit);
+                    values.put("amount",sameUnit?BigDecimal.valueOf(suggestedAmount).stripTrailingZeros().toPlainString()
+                            :FoodCatalogSelection.selection(null,chosen,"",false).amount);
+                    foodSelectionNotice=sameUnit?"추천한 분량입니다. 실제 먹은 양과 식사 시간을 확인한 뒤 저장해주세요."
+                            :"음식의 단위가 바뀌어 최신 기본 분량을 표시했어요. 실제 먹은 양을 확인해주세요.";
+                    error="";dirty=false;emit();
+                }
+                public void onError(ApiError e){busy=false;loadingSuggestedFood=false;error=e.message;unauthorized=e.isUnauthorized();emit();}
+            });
         }
         FoodNutritionPreview.Preview foodPreview(JsonObject member){
             boolean snapshot=!manual&&foodOriginal!=null&&num(foodOriginal,"foodMasterId")>0&&!foodCatalogReselected;

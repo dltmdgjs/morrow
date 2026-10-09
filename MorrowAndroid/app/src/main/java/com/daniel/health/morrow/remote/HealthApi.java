@@ -50,6 +50,7 @@ interface HealthApi {
             @Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope);
     @GET("api/{resource}/search") Call<JsonArray> search(@Path("resource") String resource,
             @Query("keyword") String keyword, @Tag SessionSnapshot scope);
+    @GET("api/foods/{id}") Call<JsonObject> foodMaster(@Path("id") long id, @Tag SessionSnapshot scope);
     @GET("api/members/{member}/daily-missions/today") Call<JsonObject> mission(
             @Path("member") long member, @Tag SessionSnapshot scope);
     @POST("api/members/{member}/daily-missions/today") Call<JsonObject> ensureMission(

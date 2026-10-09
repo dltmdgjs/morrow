@@ -408,6 +408,9 @@ public final class HealthGateway {
     }
 
     public Call<?> searchFoods(String query, Callback<JsonArray> callback) { return search("foods", query, callback); }
+    public Call<?> foodMaster(long foodMasterId, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.foodMaster(id(foodMasterId), scope));
+    }
     public Call<?> searchExercises(String query, Callback<JsonArray> callback) { return search("exercises", query, callback); }
 
     private Call<?> search(String resource, String query, Callback<JsonArray> callback) {
