@@ -40,6 +40,8 @@ public class KspoExerciseVideoClient implements ExerciseVideoProvider {
     static final String SOURCE_URL = "https://www.data.go.kr/data/15108846/openapi.do";
     private static final int MAX_INPUT_LENGTH = 100;
     private static final int MAX_ITEMS_INSPECTED = 100;
+    private static final Set<String> VIDEO_EXTENSIONS = Set.of("mp4", "m4v", "webm", "mov", "avi", "mpeg", "mpg");
+    private static final Set<String> IMAGE_EXTENSIONS = Set.of("jpg", "jpeg", "png", "webp", "gif");
     private static final Pattern XML_CODE = Pattern.compile(
             "<(?:[\\w]+:)?(?:returnReasonCode|resultCode)\\b[^>]*>\\s*([0-9]{1,3})\\s*</", Pattern.CASE_INSENSITIVE);
 
@@ -200,11 +202,14 @@ public class KspoExerciseVideoClient implements ExerciseVideoProvider {
             if (item == null || !item.isObject()) continue;
             String exerciseName = scalar(item, "trng_nm", 300);
             String title = scalar(item, "vdo_ttl_nm", 300);
-            String videoUrl = safeMediaUrl(scalar(item, "file_url", 4096));
+            // The official API usually splits the media directory and filename into separate fields.
+            String videoUrl = mediaFileUrl(scalar(item, "file_url", 4096),
+                    scalar(item, "file_nm", 512), VIDEO_EXTENSIONS);
             if (videoUrl == null || !seen.add(videoUrl) || exerciseName == null && title == null) continue;
             videos.add(new ExerciseGuideVideo(exerciseName == null ? title : exerciseName,
                     title == null ? exerciseName : title, scalar(item, "vdo_desc", 4000), videoUrl,
-                    safeMediaUrl(scalar(item, "img_file_url", 4096)), scalar(item, "vdo_len", 100),
+                    mediaFileUrl(scalar(item, "img_file_url", 4096),
+                            scalar(item, "img_file_nm", 512), IMAGE_EXTENSIONS), scalar(item, "vdo_len", 100),
                     scalar(item, "trng_mscl_part", 300), scalar(item, "tool_nm", 300),
                     scalar(item, "set_cnt_nm", 100), scalar(item, "rptt_tcnt_nm", 100), SOURCE, SOURCE_URL));
         }
@@ -228,7 +233,8 @@ public class KspoExerciseVideoClient implements ExerciseVideoProvider {
         String text = value.asText().strip();
         if (text.isEmpty() || text.length() > maxLength || text.codePoints().anyMatch(codePoint ->
                 Character.isISOControl(codePoint) && codePoint != '\n' && codePoint != '\r' && codePoint != '\t')
-                || !key.isEmpty() && (text.contains(key) || text.contains(encodedKey))) return null;
+                || !key.isEmpty() && (text.contains(key)
+                || text.toLowerCase(Locale.ROOT).contains(encodedKey.toLowerCase(Locale.ROOT)))) return null;
         return text;
     }
 
@@ -250,6 +256,37 @@ public class KspoExerciseVideoClient implements ExerciseVideoProvider {
             // Preserve the provider's original media URL; HTTPS playback is not assumed for legacy hosts.
             return uri.toASCIIString();
         } catch (Exception ignored) { return null; }
+    }
+
+    private static String mediaFileUrl(String base, String filename, Set<String> extensions) {
+        String safeBase = safeMediaUrl(base);
+        if (safeBase == null) return null;
+        try {
+            URI directory = URI.create(safeBase);
+            // Do not append a second filename to a complete (possibly signed) media URL.
+            if (hasExtension(directory.getPath(), extensions)) return safeBase;
+            String path = directory.getPath();
+            String leaf = path == null ? "" : path.substring(path.lastIndexOf('/') + 1);
+            // A query endpoint or HTML file is not a directory or a playable media resource.
+            if (directory.getRawQuery() != null || leaf.contains(".") || filename == null) return null;
+            // Filenames must remain one path segment, never redirect or escape the supplied directory.
+            if (filename.codePoints().anyMatch(Character::isISOControl)
+                    || filename.indexOf('/') >= 0 || filename.indexOf('\\') >= 0
+                    || filename.indexOf(':') >= 0 || filename.indexOf('?') >= 0 || filename.indexOf('#') >= 0) return null;
+            URI file = URI.create(filename.replace(" ", "%20"));
+            String decoded = file.getPath();
+            if (decoded == null || decoded.indexOf('/') >= 0 || decoded.indexOf('\\') >= 0
+                    || decoded.codePoints().anyMatch(Character::isISOControl)
+                    || !hasExtension(decoded, extensions)) return null;
+            String resolved = safeBase + (safeBase.endsWith("/") ? "" : "/") + file.toASCIIString();
+            return resolved.length() > 4096 ? null : safeMediaUrl(resolved);
+        } catch (IllegalArgumentException ignored) { return null; }
+    }
+
+    private static boolean hasExtension(String path, Set<String> extensions) {
+        if (path == null || path.endsWith("/")) return false;
+        int dot = path.lastIndexOf('.');
+        return dot > path.lastIndexOf('/') && extensions.contains(path.substring(dot + 1).toLowerCase(Locale.ROOT));
     }
 
     private static ExerciseVideoProviderException.Code errorCode(String code) {
