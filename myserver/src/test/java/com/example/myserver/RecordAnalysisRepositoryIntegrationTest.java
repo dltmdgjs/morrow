@@ -1,0 +1,121 @@
+package com.example.myserver;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import com.example.myserver.domain.exercise.ExerciseRecord;
+import com.example.myserver.domain.food.FoodRecord;
+import com.example.myserver.domain.food.MealType;
+import com.example.myserver.domain.member.ActivityLevel;
+import com.example.myserver.domain.member.Gender;
+import com.example.myserver.domain.member.Member;
+import com.example.myserver.repository.ExerciseRecordRepository;
+import com.example.myserver.repository.FoodRecordRepository;
+import com.example.myserver.repository.MemberRepository;
+import com.example.myserver.service.MemberService;
+import com.example.myserver.service.RecordAnalysisService;
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+
+/** Local H2 only: verifies full SQL aggregation rather than mocked limited record lists. */
+@DataJpaTest(showSql = false)
+class RecordAnalysisRepositoryIntegrationTest {
+    private static final LocalDate START = LocalDate.of(2026, 10, 1);
+    private static final LocalDate END = START.plusDays(30);
+    @Autowired MemberRepository members;
+    @Autowired FoodRecordRepository foods;
+    @Autowired ExerciseRecordRepository exercises;
+
+    @Test void aFullMonthIncludesMoreThanTwoHundredRowsAndExcludesOtherMembersAndOutsideDates() {
+        Member member = members.save(new Member("month-analysis@example.com", "unused", "회원",
+                Gender.FEMALE, 30, new BigDecimal("165"), new BigDecimal("60"), 1800, ActivityLevel.MODERATE));
+        Member other = members.save(new Member("other-analysis@example.com", "unused", "다른회원"));
+        for (LocalDate date = START; !date.isAfter(END); date = date.plusDays(1)) {
+            for (int row = 0; row < 10; row++) food(member, date, 100, "1.25", "2.50", "0.75");
+            for (int row = 0; row < 8; row++) exercise(member, date, 3, 4);
+        }
+        food(other, START, 999999, "999", "999", "999");
+        exercise(other, END, 999999, 999999);
+        food(member, START.minusDays(1), 999999, "999", "999", "999");
+        food(member, END.plusDays(1), 999999, "999", "999", "999");
+        exercise(member, START.minusDays(1), 999999, 999999);
+        exercise(member, END.plusDays(1), 999999, 999999);
+
+        var result = service(member).get(member.getId(), START, END);
+        assertThat(result.startDate()).isEqualTo(START);
+        assertThat(result.endDate()).isEqualTo(END);
+        assertThat(result.totalDays()).isEqualTo(31);
+        assertThat(result.days()).hasSize(31).allSatisfy(day -> {
+            assertThat(day.foodRecordCount()).isEqualTo(10);
+            assertThat(day.exerciseRecordCount()).isEqualTo(8);
+            assertThat(day.consumedCalories()).isEqualTo(1000L);
+            assertThat(day.carbohydrate()).isEqualByComparingTo("12.50");
+            assertThat(day.protein()).isEqualByComparingTo("25.00");
+            assertThat(day.fat()).isEqualByComparingTo("7.50");
+            assertThat(day.exerciseMinutes()).isEqualTo(24L);
+            assertThat(day.burnedCalories()).isEqualTo(32L);
+        });
+        assertThat(result.days().get(0).date()).isEqualTo(START);
+        assertThat(result.days().get(30).date()).isEqualTo(END);
+        assertThat(result.totals().foodRecordCount()).isEqualTo(310);
+        assertThat(result.totals().exerciseRecordCount()).isEqualTo(248);
+        assertThat(result.totals().consumedCalories()).isEqualTo(31000L);
+        assertThat(result.totals().carbohydrate()).isEqualByComparingTo("387.50");
+        assertThat(result.totals().protein()).isEqualByComparingTo("775.00");
+        assertThat(result.totals().fat()).isEqualByComparingTo("232.50");
+        assertThat(result.totals().exerciseMinutes()).isEqualTo(744L);
+        assertThat(result.totals().burnedCalories()).isEqualTo(992L);
+        assertThat(result.totals().foodRecordedDays()).isEqualTo(31);
+        assertThat(result.totals().exerciseRecordedDays()).isEqualTo(31);
+        assertThat(result.profile().profileCompleted()).isTrue();
+        assertThat(result.profile().dailyCalorieGoal()).isEqualTo(1800);
+        assertThat(result.profile().goalWeight()).isEqualByComparingTo("60");
+        assertThat(result.profile().currentPeriodLatestWeight()).isNull();
+    }
+
+    @Test void independentFoodAndExerciseDaysPreserveUnknownValuesAndObservedZero() {
+        Member member = members.save(new Member("gaps-analysis@example.com", "unused", "회원"));
+        food(member, START, 0, "0", "0", "0");
+        exercise(member, END, 0, 0);
+        var result = service(member).get(member.getId(), START, END);
+        assertThat(result.days().get(0).foodRecordCount()).isEqualTo(1);
+        assertThat(result.days().get(0).consumedCalories()).isZero();
+        assertThat(result.days().get(0).burnedCalories()).isNull();
+        assertThat(result.days().get(1).consumedCalories()).isNull();
+        assertThat(result.days().get(1).exerciseMinutes()).isNull();
+        assertThat(result.days().get(30).consumedCalories()).isNull();
+        assertThat(result.days().get(30).exerciseRecordCount()).isEqualTo(1);
+        assertThat(result.days().get(30).exerciseMinutes()).isZero();
+        assertThat(result.days().get(30).burnedCalories()).isZero();
+        assertThat(result.totals().foodRecordedDays()).isEqualTo(1);
+        assertThat(result.totals().exerciseRecordedDays()).isEqualTo(1);
+        assertThat(result.totals().foodRecordCount()).isEqualTo(1);
+        assertThat(result.totals().exerciseRecordCount()).isEqualTo(1);
+        assertThat(result.totals().consumedCalories()).isZero();
+        assertThat(result.totals().exerciseMinutes()).isZero();
+        assertThat(result.totals().burnedCalories()).isZero();
+    }
+
+    private RecordAnalysisService service(Member member) {
+        MemberService service = mock(MemberService.class);
+        when(service.require(member.getId())).thenReturn(member);
+        return new RecordAnalysisService(service, foods, exercises,
+                Clock.fixed(Instant.parse("2026-10-31T00:00:00Z"), ZoneOffset.UTC));
+    }
+
+    private void food(Member member, LocalDate date, int calories, String carb, String protein, String fat) {
+        foods.save(new FoodRecord(member, date, MealType.LUNCH, "기록", BigDecimal.ONE,
+                calories, new BigDecimal(carb), new BigDecimal(protein), new BigDecimal(fat)));
+    }
+
+    private void exercise(Member member, LocalDate date, int minutes, int calories) {
+        exercises.save(new ExerciseRecord(member, date, "운동", minutes, calories));
+    }
+}

@@ -55,6 +55,39 @@ class SpringAiConversationalGeneratorTest {
 
     @AfterEach void clearTransaction() { TransactionSynchronizationManager.clear(); }
 
+    @Test void fixedPeriodAnalysisUsesOneModelCallWithoutAnyToolOrRollingContextAndKeepsServerDataBounded() {
+        setupModel(); respond("2026-10-01~2026-10-31 기록에서 섭취 24,800 kcal와 운동 소모 4,960 kcal를 확인했어요.");
+        String data = "{\"startDate\":\"2026-10-01\",\"endDate\":\"2026-10-31\",\"totals\":{\"consumedCalories\":24800,\"burnedCalories\":4960}}";
+        var audit = new ChatAttemptAudit(); audit.increment("healthToolCalls");
+        assertThat(generator.generateRecordAnalysis(data, history("월간 기록 분석해줘"), decision(ChatIntent.PERSONAL_RECORD_QUERY), audit))
+                .contains("2026-10-01~2026-10-31", "4,960");
+        var options = ArgumentCaptor.forClass(OpenAiChatOptions.class); verify(builder).defaultOptions(options.capture());
+        assertThat(options.getValue().getModel()).isEqualTo("gpt-5.4-mini");
+        assertThat(options.getValue().getToolCallbacks()).isEmpty();
+        assertThat(options.getValue().getToolChoice()).isEqualTo("none");
+        assertThat(options.getValue().getInternalToolExecutionEnabled()).isFalse();
+        assertThat(options.getValue().getResponseFormat()).isNull();
+        var prompt = capturePrompt();
+        assertThat(prompt.getInstructions().get(1)).isInstanceOf(SystemMessage.class);
+        assertThat(prompt.getInstructions().get(1).getText()).contains("food AND exercise", "ALL matching rows", "No tool or write");
+        assertThat(prompt.getInstructions().get(prompt.getInstructions().size() - 1).getText()).contains(data, "데이터");
+        verify(isolated, times(1)).call(any(Prompt.class));
+        assertThat(audit.count("mainProviderCalls")).isOne();
+    }
+
+    @Test void fixedPeriodAnalysisRejectsMissingReadOversizedDataOrProviderToolCalls() {
+        assertThatThrownBy(() -> generator.generateRecordAnalysis("{}", history("월간 기록 분석"), decision(ChatIntent.PERSONAL_RECORD_QUERY), new ChatAttemptAudit()))
+                .isInstanceOf(AiChatGenerationException.class);
+        verifyNoInteractions(models);
+        setupModel();
+        when(isolated.call(any(Prompt.class))).thenAnswer(invocation -> observe(invocation.getArgument(0), () -> toolSelection("saveExerciseRecord")));
+        var audit = new ChatAttemptAudit(); audit.increment("healthToolCalls");
+        assertThatThrownBy(() -> generator.generateRecordAnalysis("{}", history("월간 기록 분석"), decision(ChatIntent.PERSONAL_RECORD_QUERY), audit))
+                .isInstanceOf(AiChatGenerationException.class);
+        assertThatThrownBy(() -> generator.generateRecordAnalysis("x".repeat(32_001), history("월간 기록 분석"), decision(ChatIntent.PERSONAL_RECORD_QUERY), audit))
+                .isInstanceOf(AiChatGenerationException.class);
+    }
+
     @Test void priorCardsAreAvailableForPersonalFollowupsButNeverTreatedAsCurrentFactsOrSystemPolicy() throws Exception {
         String cardData="[{\"type\":\"MEAL_OPTIONS\",\"meals\":[{\"name\":\"두부덮밥\"}]}]";
         var history=List.of(new ChatMessageContext(ChatMessageRole.USER,"내 기록으로 식단 추천"),
