@@ -129,6 +129,11 @@ public final class IconView extends View {
                 path.moveTo(10, 6); path.lineTo(4, 12); path.lineTo(10, 18);
                 canvas.drawPath(path, paint);
                 break;
+            case "arrow-down":
+                line(canvas, 12, 4, 12, 20);
+                path.moveTo(6, 14); path.lineTo(12, 20); path.lineTo(18, 14);
+                canvas.drawPath(path, paint);
+                break;
             case "refresh":
                 bounds.set(4, 4, 20, 20);
                 canvas.drawArc(bounds, 35, 290, false, paint);

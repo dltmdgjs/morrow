@@ -19,6 +19,7 @@ import com.daniel.health.morrow.data.CalendarRecordState;
 import com.daniel.health.morrow.data.CalendarRecordSummary;
 import com.daniel.health.morrow.data.StatisticsChartData;
 import com.daniel.health.morrow.data.MissionCollection;
+import com.daniel.health.morrow.data.ChatScrollPolicy;
 import com.daniel.health.morrow.remote.*;
 import com.daniel.health.morrow.ui.*;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
@@ -40,7 +41,9 @@ public final class LiveActivity extends AppCompatActivity {
     private BottomSheetDialog recordCalendar;
     private BottomSheetDialog chatRoomsDialog;
     private ChatRoomsSheet chatRoomsView;
-    private int renderedTab=-1,renderedMessages;
+    private int renderedTab=-1;
+    private final ChatScrollPolicy chatScrollPolicy=new ChatScrollPolicy();
+    private ChatScrollBinding chatScroll;
     private boolean started,networkRegistered;
     private ConnectivityManager connectivity;
     private static final DateTimeFormatter DAY=DateTimeFormatter.ofPattern("M월 d일 EEEE",Locale.KOREAN);
@@ -87,14 +90,25 @@ public final class LiveActivity extends AppCompatActivity {
         int selection=composer==null?0:composer.getSelectionStart();
         boolean chat=state.tab==2 && state.chatOpen;
         EditText reusableComposer=chat?composer:null;
-        boolean atEnd=scroll==null || scroll.getChildCount()==0 || scroll.getChildAt(0).getHeight()-scroll.getHeight()-scroll.getScrollY()<d(100);
-        if(scroll!=null && renderedTab==state.tab)state.scroll[state.tab]=scroll.getScrollY();
-        boolean newMessage=renderedMessages!=state.messages.size();renderedMessages=state.messages.size();renderedTab=state.tab;composer=null;
+        ChatViewport previous=chat && chatScroll!=null && chatScroll.session==state.chatSession()?chatScroll.snapshot():null;
+        if(scroll!=null && renderedTab==state.tab && (!chat || previous!=null))state.scroll[state.tab]=previous==null?scroll.getScrollY():previous.y;
+        ChatScrollPolicy.Action chatAction=ChatScrollPolicy.Action.KEEP;
+        if(chat){
+            long newestUser=0,newestAssistant=0,first=0;
+            for(JsonObject message:state.messages){long messageId=id(message);if(first==0 || messageId<first)first=messageId;
+                if("USER".equals(str(message,"role")))newestUser=Math.max(newestUser,messageId);
+                else if("ASSISTANT".equals(str(message,"role")))newestAssistant=Math.max(newestAssistant,messageId);
+            }
+            chatAction=chatScrollPolicy.update(state.chatSession(),newestUser,newestAssistant,first);
+        }else chatScrollPolicy.reset();
+        renderedTab=state.tab;composer=null;chatScroll=null;
         host.removeAllViews();LinearLayout shell=column(this);host.addView(shell,new FrameLayout.LayoutParams(-1,-1));
         if(chat)chatHeader(shell);
         scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
         LinearLayout page=column(this);page.setPadding(d(20),d(chat?12:8),d(20),d(20));scroll.addView(page);
-        shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        FrameLayout chatArea=null;
+        if(chat){chatArea=new FrameLayout(this);scroll.setTag("chat-scroll");page.setTag("chat-page");chatArea.addView(scroll,new FrameLayout.LayoutParams(-1,-1));shell.addView(chatArea,new LinearLayout.LayoutParams(-1,0,1));}
+        else shell.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         if(!chat)header(page);
         if(!state.error.isEmpty() && !chat){
             LinearLayout status=card(0xffFFF4E9,12);status.addView(t(state.recordSaved?"저장 완료 · 화면을 업데이트하고 있습니다.":"일부 정보를 업데이트하지 못했습니다.",12,INK,true));
@@ -102,13 +116,60 @@ public final class LiveActivity extends AppCompatActivity {
             TextView retry=link("새로고침",state::reload);add(status,retry,2);add(page,status,12);
         }else if(state.loading && !chat)add(page,t(state.recordSaved?"저장 완료 · 업데이트 중":"업데이트 중",11,MUTED,false),6);
         if(state.tab==0)today(page);else if(state.tab==1)records(page);else if(chat)conversation(page);else coachHome(page);
-        if(chat)composer(shell,reusableComposer);
+        if(chat){composer(shell,reusableComposer);chatScroll=new ChatScrollBinding(scroll,page,chatArea,state.chatSession(),previous,chatAction);}
         nav.setVisibility(chat?View.GONE:View.VISIBLE);if(!chat)navigation();
         if(state.tab!=2 || state.chatOpen)dismissChatRooms();
         else if(chatRoomsDialog!=null && chatRoomsDialog.isShowing())updateChatRooms();
         ScrollView current=scroll;int y=state.scroll[state.tab];
-        current.post(()->{if(scroll!=current)return;if(chat && newMessage && atEnd)current.fullScroll(View.FOCUS_DOWN);else current.scrollTo(0,y);});
+        if(!chat)current.post(()->{if(scroll==current)current.scrollTo(0,y);});
         if(focused && composer!=null){composer.requestFocus();composer.setSelection(Math.max(0,Math.min(selection,composer.length())));}
+    }
+    private static final class ChatViewport {
+        final int y,offset;final String anchor;final boolean atBottom;
+        ChatViewport(int y,String anchor,int offset,boolean atBottom){this.y=y;this.anchor=anchor;this.offset=offset;this.atBottom=atBottom;}
+    }
+    /** Keeps a visible message anchored through re-renders/prepends without moving input focus. */
+    private final class ChatScrollBinding {
+        final ScrollView viewport;final LinearLayout page;final View jump;final int session;
+        final ChatViewport restore;
+        boolean followBottom,positioned,positioning;
+        ChatScrollBinding(ScrollView viewport,LinearLayout page,FrameLayout area,int session,ChatViewport previous,ChatScrollPolicy.Action action){
+            this.viewport=viewport;this.page=page;this.session=session;
+            restore=previous==null?new ChatViewport(0,null,0,true):previous;
+            followBottom=action==ChatScrollPolicy.Action.BOTTOM || restore.atBottom;
+            jump=iconButton("arrow-down","최신 메시지로 이동",this::toBottom);jump.setTag("chat-jump-bottom");
+            jump.setBackground(round(LiveActivity.this,WHITE,24,LINE));jump.setElevation(d(3));
+            ((IconView)((FrameLayout)jump).getChildAt(0)).setIconColor(BLUE);jump.setVisibility(View.GONE);
+            FrameLayout.LayoutParams button=new FrameLayout.LayoutParams(d(48),d(48),Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);button.bottomMargin=d(12);area.addView(jump,button);
+            viewport.setOnScrollChangeListener((View.OnScrollChangeListener)(view,x,y,oldX,oldY)->{
+                if(!current())return;
+                if(positioned && !positioning)followBottom=bottom()-y<=d(48);
+                state.scroll[2]=y;updateJump();
+            });
+            View.OnLayoutChangeListener layout=(view,l,t,r,b,ol,ot,or,ob)->position();
+            viewport.addOnLayoutChangeListener(layout);page.addOnLayoutChangeListener(layout);viewport.post(this::position);
+        }
+        boolean current(){return scroll==viewport && state.tab==2 && state.chatOpen && state.chatSession()==session;}
+        int bottom(){return Math.max(0,page.getHeight()-viewport.getHeight()+viewport.getPaddingTop()+viewport.getPaddingBottom());}
+        ChatViewport snapshot(){
+            // Several data callbacks can render before the replacement viewport is laid out.
+            if(!positioned || viewport.getHeight()==0)return new ChatViewport(restore.y,restore.anchor,restore.offset,followBottom);
+            int y=viewport.getScrollY();
+            for(int i=0;i<page.getChildCount();i++){View child=page.getChildAt(i);Object tag=child.getTag();
+                if(tag instanceof String && ((String)tag).startsWith("chat-message-") && child.getBottom()>y)
+                    return new ChatViewport(y,(String)tag,child.getTop()-y,bottom()-y<=d(48));
+            }
+            return new ChatViewport(y,null,0,bottom()-y<=d(48));
+        }
+        void position(){
+            if(!current() || viewport.getHeight()==0 || page.getHeight()==0)return;
+            positioning=true;
+            if(followBottom)viewport.scrollTo(0,bottom());
+            else if(!positioned){View anchor=restore.anchor==null?null:page.findViewWithTag(restore.anchor);viewport.scrollTo(0,anchor==null?restore.y:anchor.getTop()-restore.offset);}
+            positioned=true;positioning=false;state.scroll[2]=viewport.getScrollY();updateJump();
+        }
+        void toBottom(){if(!current())return;followBottom=true;position();}
+        void updateJump(){jump.setVisibility(bottom()-viewport.getScrollY()>d(48)?View.VISIBLE:View.GONE);}
     }
     private void header(LinearLayout page){
         LinearLayout row=row(this);row.setMinimumHeight(d(52));
@@ -231,7 +292,7 @@ public final class LiveActivity extends AppCompatActivity {
     private void conversation(LinearLayout page){
         if(state.hasMore)add(page,link("이전 메시지",()->state.loadChat(true)),0);
         if(state.messages.isEmpty() && !state.chatLoading){add(page,t("무엇을 도와드릴까요?",24,INK,true),24);add(page,t("질문마다 채팅이 저장됩니다.\n건강 기록은 이 계정의 데이터만 참고합니다.",13,MUTED,false),12);add(page,link("오늘 운동 추천",()->sendChat("오늘 할 운동을 추천해줘.")),20);add(page,link("오늘 식단 추천",()->sendChat("오늘 기록을 참고해서 식단을 추천해줘.")),4);add(page,link("주변 식당 찾기",()->startActivity(new Intent(this,NearbyRestaurantsActivity.class))),4);}
-        for(JsonObject message:state.messages){boolean user="USER".equals(str(message,"role"));LinearLayout wrap=column(this);if(user){TextView bubble=t(str(message,"content"),15,WHITE,false);bubble.setTextIsSelectable(true);bubble.setPadding(d(15),d(12),d(15),d(12));bubble.setBackground(round(this,BLUE,18,0));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.gravity=Gravity.END;p.leftMargin=d(36);wrap.addView(bubble,p);}else{wrap.addView(t("코치",11,MUTED,true));long assistantId=id(message);add(wrap,new CoachAnswerView(this,str(message,"content"),state.exerciseGuides(assistantId),()->state.retryExerciseGuides(assistantId)),7);}add(page,wrap,16);
+        for(JsonObject message:state.messages){boolean user="USER".equals(str(message,"role"));LinearLayout wrap=column(this);wrap.setTag("chat-message-"+id(message));if(user){TextView bubble=t(str(message,"content"),15,WHITE,false);bubble.setTextIsSelectable(true);bubble.setPadding(d(15),d(12),d(15),d(12));bubble.setBackground(round(this,BLUE,18,0));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.gravity=Gravity.END;p.leftMargin=d(36);wrap.addView(bubble,p);}else{wrap.addView(t("코치",11,MUTED,true));long assistantId=id(message);add(wrap,new CoachAnswerView(this,str(message,"content"),state.exerciseGuides(assistantId),()->state.retryExerciseGuides(assistantId)),7);}add(page,wrap,16);
             if(user && "FAILED".equals(str(message,"responseStatus")))add(page,link("답변 다시 요청",()->state.retryChat(id(message))),6);}
         if(state.chatLoading || state.chatSending || state.pendingUserId!=null){LinearLayout busy=card(SOFT,14);busy.addView(t(state.chatLoading?"대화를 불러오는 중":state.pollPaused?"답변이 지연되고 있습니다.":"답변 작성 중  · · ·",13,BLUE,true));if(state.pendingUserId!=null)add(busy,link("답변 상태 확인",state::resumeChatPolling),4);add(page,busy,16);}
         if(!state.chatError.isEmpty()){add(page,t(state.chatError,13,0xff9B4033,false),12);if(state.pendingUserId!=null)add(page,link("답변 상태 확인",state::checkChat),4);else if(state.roomId!=null)add(page,link("대화 새로고침",()->state.loadChat(false)),4);}

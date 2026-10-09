@@ -123,6 +123,8 @@ public final class LiveState extends ViewModel {
         });actions.add(roomListCall);
     }
     public void newChat(){if(!creatingRoom)openChat(null,"새 채팅");}
+    /** Stable while a new room acquires its server ID; changes on every explicit room opening. */
+    public int chatSession(){return chatGeneration;}
     public void openChat(Long id,String title){
         if(creatingRoom)return;
         chatGeneration++;exerciseReferences.reset();roomId=id;roomTitle=title;chatOpen=true;messages.clear();draft="";clientRequestId=null;submittedContent="";pollPaused=false;
