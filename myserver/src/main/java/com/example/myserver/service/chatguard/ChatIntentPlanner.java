@@ -1,9 +1,7 @@
 package com.example.myserver.service.chatguard;
 
-import com.example.myserver.domain.chat.ChatMessageRole;
 import com.example.myserver.dto.chat.ChatMessageContext;
 import java.text.Normalizer;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -33,20 +31,20 @@ public final class ChatIntentPlanner {
     private static final Pattern RECORD_FOLLOWUP = pattern("^(?:러닝|달리기|걷기|수영|자전거|스쿼트|running|ran|walking|walked|swimming|cycling).{0,12}\\d+(?:[.]\\d+)?\\s*(?:분|시간|minutes?|mins?|hours?)(?:\\s*(?:했어|했어요|했음))?[.!? ]*$");
 
     public ChatIntentDecision plan(List<ChatMessageContext> history, ScopeDecision scope) {
-        List<String> users = new ArrayList<>();
-        if (history != null) for (int i = history.size() - 1; i >= 0; i--) {
-            var turn = history.get(i);
-            if (turn != null && turn.role() == ChatMessageRole.USER) users.add(turn.content() == null ? "" : turn.content());
-        }
-        String current = users.isEmpty() ? "" : users.get(0);
+        var users = AssistantChoiceContinuation.userTurns(history);
+        String current = users.isEmpty() ? "" : users.get(users.size() - 1).content();
         if (scope.scope() == ChatScope.OUT_OF_SCOPE || scope.scope() == ChatScope.MEDICAL_HIGH_RISK
                 || scope.scope() == ChatScope.UNCERTAIN)
             return new ChatIntentDecision(UNKNOWN, type(current), false, current);
         // Resolve only adjacent, recognized continuations in the bounded room history.
         // A new topic resets the purpose; an old health question cannot skip over it.
         ChatIntentDecision resolved = null;
-        for (int i = users.size() - 1; i >= 0; i--) {
-            resolved = resolve(users.get(i), resolved);
+        for (var user : users) {
+            if (resolved != null && (resolved.intent() == CASUAL_COACHING || resolved.intent() == PERSONAL_COACHING)
+                    && AssistantChoiceContinuation.matches(user.content(), user.previousAssistant())) {
+                resolved = new ChatIntentDecision(resolved.intent(), resolved.recordType(), true,
+                        resolved.resolvedQuestion() + "\n" + user.content());
+            } else resolved = resolve(user.content(), resolved);
         }
         return resolved == null ? direct(current) : resolved;
     }
