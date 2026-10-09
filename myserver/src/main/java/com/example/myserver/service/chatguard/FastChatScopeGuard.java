@@ -87,6 +87,8 @@ public class FastChatScopeGuard {
             return health ? match(ChatScope.UNCERTAIN, ScopeDecision.ReasonCode.AMBIGUOUS)
                     : match(ChatScope.OUT_OF_SCOPE, ScopeDecision.ReasonCode.EXPLICIT_NON_HEALTH_TASK);
         }
+        if (RecordAnalysisPlanner.recognizes(query))
+            return match(ChatScope.PERSONAL_HEALTH, ScopeDecision.ReasonCode.PERSONAL_RECORDS);
         if (GREETING.matcher(query).matches()) return match(ChatScope.APP_HEALTH_SUPPORT, ScopeDecision.ReasonCode.GREETING);
         if (RECORD_ACTION.matcher(query).find()) return match(ChatScope.APP_HEALTH_SUPPORT, ScopeDecision.ReasonCode.APP_OPERATION);
         if (APP_OPERATION.matcher(query).find() && (health || query.contains("앱") || query.contains("로그인") || query.contains("계정"))) {

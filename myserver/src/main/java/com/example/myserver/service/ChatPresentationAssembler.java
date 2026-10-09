@@ -6,6 +6,8 @@ import com.example.myserver.dto.chat.ChatPresentationResponse.Block;
 import com.example.myserver.dto.chat.ChatPresentationResponse.EnergyPoint;
 import com.example.myserver.dto.chat.ChatPresentationResponse.MealOption;
 import com.example.myserver.dto.chat.ChatPresentationResponse.Nutrition;
+import com.example.myserver.dto.chat.ChatPresentationResponse.AnalysisOption;
+import com.example.myserver.dto.chat.tool.RecordAnalysisToolResult;
 import com.example.myserver.dto.chat.tool.AiChatToolDateRangeRequest;
 import com.example.myserver.dto.chat.tool.DailyRecordToolResult;
 import com.example.myserver.dto.chat.tool.ExerciseRecordsToolResult;
@@ -56,13 +58,14 @@ public class ChatPresentationAssembler {
     /** One request/attempt only. Never shared between users, rooms, retries or provider calls. */
     public final class Attempt {
         private final Long memberId;
-        private final Nutrition targets;
+        private Nutrition targets;
         private final LocalDate contextDate;
         private final TreeMap<LocalDate, Point> daily = new TreeMap<>();
         private final Map<Long, FoodMasterSearchResponse> offered = new LinkedHashMap<>();
         private final Set<String> loadedSummaryRanges = new LinkedHashSet<>();
         private final Set<String> loadedExerciseRanges = new LinkedHashSet<>();
         private List<MealOption> meals = List.of();
+        private List<AnalysisOption> analysisOptions = List.of();
         private LocalDate nutritionDate;
         private Range graphRange;
         private boolean actualHealthRead;
@@ -84,11 +87,16 @@ public class ChatPresentationAssembler {
                     case "getFoodRecords" -> foodRecords(mapper.readValue(resultJson, FoodRecordsToolResult.class));
                     case "getExerciseRecords" -> exerciseRecords(mapper.readValue(resultJson, ExerciseRecordsToolResult.class));
                     case "getHealthSummary" -> summary(mapper.readValue(resultJson, HealthSummaryToolResult.class));
+                    case "getRecordAnalysis" -> recordAnalysis(mapper.readValue(resultJson, RecordAnalysisToolResult.class));
                     default -> { }
                 }
             } catch (JsonProcessingException | IllegalArgumentException invalidOutput) {
                 // A malformed optional visualization must not interrupt an otherwise valid answer.
             }
+        }
+
+        public synchronized void showRecordAnalysisOptions(List<AnalysisOption> options) {
+            analysisOptions = options == null ? List.of() : List.copyOf(options);
         }
 
         /** Public catalog read. IDs offered here are the only IDs accepted by selectMeals. */
@@ -132,6 +140,13 @@ public class ChatPresentationAssembler {
 
         /** No relevant actual health read -> no personalized chart, even if a profile was supplied. */
         public synchronized ChatPresentationResponse presentation() {
+            if (!analysisOptions.isEmpty()) {
+                LocalDate start = analysisOptions.stream().map(option -> LocalDate.parse(option.startDate())).min(LocalDate::compareTo).orElseThrow();
+                String end = analysisOptions.get(0).endDate();
+                var response = new ChatPresentationResponse(1, List.of(new Block("RECORD_ANALYSIS_OPTIONS", "분석할 기록을 선택해 주세요",
+                        start.toString(), end, null, null, List.of(), List.of(), analysisOptions)));
+                return response.isValid() ? response : null;
+            }
             if (!actualHealthRead) return null;
             List<Block> blocks = new ArrayList<>();
             if (nutritionDate != null && daily.containsKey(nutritionDate)) {
@@ -158,6 +173,30 @@ public class ChatPresentationAssembler {
             if (blocks.isEmpty()) return null;
             ChatPresentationResponse result = new ChatPresentationResponse(1, blocks);
             return result.isValid() ? result : null;
+        }
+
+        private void recordAnalysis(RecordAnalysisToolResult result) {
+            Range selected = result == null ? null : range(result.startDate(), result.endDate());
+            if (selected == null || result.days() == null || result.days().size() != selected.days()) return;
+            TreeMap<LocalDate, Point> verified = new TreeMap<>();
+            for (var day : result.days()) {
+                if (day == null || !selected.contains(day.date()) || verified.containsKey(day.date())
+                        || day.foodRecordCount() < 0 || day.exerciseRecordCount() < 0) return;
+                Point point = new Point();
+                point.foodRecorded = day.foodRecordCount() > 0;
+                point.exerciseRecorded = day.exerciseRecordCount() > 0;
+                point.consumed = point.foodRecorded ? valid(day.consumedCalories()) : null;
+                point.carbohydrate = point.foodRecorded ? valid(day.carbohydrate()) : null;
+                point.protein = point.foodRecorded ? valid(day.protein()) : null;
+                point.fat = point.foodRecorded ? valid(day.fat()) : null;
+                point.burned = point.exerciseRecorded ? valid(day.burnedCalories()) : null;
+                verified.put(day.date(), point);
+            }
+            daily.putAll(verified);
+            targets = targets(result.profile());
+            graphRange = selected;
+            if (selected.days() == 1) nutritionDate = selected.start;
+            actualHealthRead = true;
         }
 
         private void dailyRecord(DailyRecordToolResult result) {

@@ -105,6 +105,8 @@ public class AiChatService {
                     ? guarded.prepare(prepared.history()) : null;
             if (policy != null) policy.audit().correlate(prepared.userMessage().id());
             String mappedContext = "";
+            if (policy != null && policy.recordAnalysis() != null && !policy.scope().blocksChat())
+                policy = policy.withPresentation(ChatPresentationSupport.start(presentations, memberId, null));
             if (policy == null || !policy.skipsHealthContext()) {
                 AiHealthContext healthContext = healthContexts.create(memberId);
                 mappedContext = contextMapper.map(healthContext);

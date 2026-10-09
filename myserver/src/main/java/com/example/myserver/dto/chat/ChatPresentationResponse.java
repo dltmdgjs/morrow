@@ -9,19 +9,26 @@ import java.util.Set;
 
 /** Versioned, server-grounded visual snapshot stored with an assistant message. */
 public record ChatPresentationResponse(int version, List<Block> blocks) {
-    private static final Set<String> TYPES = Set.of("NUTRIENT_PROGRESS", "ENERGY_TREND", "MEAL_OPTIONS");
+    private static final Set<String> TYPES = Set.of("NUTRIENT_PROGRESS", "ENERGY_TREND", "MEAL_OPTIONS", "RECORD_ANALYSIS_OPTIONS");
 
     public ChatPresentationResponse {
         blocks = blocks == null ? List.of() : List.copyOf(blocks);
     }
 
     public record Block(String type, String title, String startDate, String endDate,
-            Nutrition consumed, Nutrition targets, List<EnergyPoint> points, List<MealOption> meals) {
+            Nutrition consumed, Nutrition targets, List<EnergyPoint> points, List<MealOption> meals, List<AnalysisOption> analysisOptions) {
+        public Block(String type, String title, String startDate, String endDate,
+                Nutrition consumed, Nutrition targets, List<EnergyPoint> points, List<MealOption> meals) {
+            this(type, title, startDate, endDate, consumed, targets, points, meals, List.of());
+        }
         public Block {
             points = points == null ? List.of() : List.copyOf(points);
             meals = meals == null ? List.of() : List.copyOf(meals);
+            analysisOptions = analysisOptions == null ? List.of() : List.copyOf(analysisOptions);
         }
     }
+
+    public record AnalysisOption(String period, String label, String startDate, String endDate, String prompt) {}
 
     /** null is unknown or not recorded, never a fabricated zero. Units are kcal and g. */
     public record Nutrition(Double calories, Double carbohydrate, Double protein, Double fat) {}
@@ -70,6 +77,25 @@ public record ChatPresentationResponse(int version, List<Block> blocks) {
             if ("MEAL_OPTIONS".equals(block.type()) && block.meals().isEmpty()) return false;
             if (!"ENERGY_TREND".equals(block.type()) && !block.points().isEmpty()) return false;
             if (!"MEAL_OPTIONS".equals(block.type()) && !block.meals().isEmpty()) return false;
+            if (!"RECORD_ANALYSIS_OPTIONS".equals(block.type()) && !block.analysisOptions().isEmpty()) return false;
+            if ("RECORD_ANALYSIS_OPTIONS".equals(block.type())) {
+                if (block.analysisOptions().size() != 3 || block.consumed() != null || block.targets() != null) return false;
+                Set<String> periods = new java.util.HashSet<>();
+                for (AnalysisOption option : block.analysisOptions()) {
+                    if (option == null || option.period() == null || !Set.of("TODAY", "WEEK", "MONTH").contains(option.period())
+                            || !periods.add(option.period()) || !text(option.label(), 60) || !text(option.prompt(), 2_000)) return false;
+                    LocalDate optionStart = date(option.startDate()), optionEnd = date(option.endDate());
+                    if (optionStart == null || optionEnd == null || optionEnd.isBefore(optionStart)
+                            || optionStart.isBefore(start) || !optionEnd.equals(end)
+                            || ChronoUnit.DAYS.between(optionStart, optionEnd) >= 31
+                            || !option.prompt().equals(optionStart + "부터 " + optionEnd + "까지 식사와 운동 기록을 분석해줘.")) return false;
+                    if (option.period().equals("TODAY") && !optionStart.equals(optionEnd)) return false;
+                    if (option.period().equals("WEEK") && (optionStart.getDayOfWeek() != java.time.DayOfWeek.MONDAY
+                            || ChronoUnit.DAYS.between(optionStart, optionEnd) >= 7)) return false;
+                    if (option.period().equals("MONTH") && !optionStart.equals(optionEnd.withDayOfMonth(1))) return false;
+                }
+                if (block.analysisOptions().stream().map(option -> date(option.startDate())).min(LocalDate::compareTo).orElseThrow().compareTo(start) != 0) return false;
+            }
         }
         return true;
     }

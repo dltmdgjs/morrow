@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
+import org.springframework.beans.factory.annotation.Autowired;
 
 /** Same persistence/SSE contracts; only validated output leaves this server-side boundary. */
 @Service
@@ -31,14 +32,25 @@ public class AiCoachGuardedGenerator implements AiChatGenerator, AiChatStreaming
     private final ObjectMapper mapper;
     private final ChatIntentPlanner chatIntents;
     private final SpringAiConversationalGenerator conversation;
+    private final RecordAnalysisPlanner analyses;
+    private final RecordAnalysisService recordAnalysis;
 
     public AiCoachGuardedGenerator(ChatScopeGuard scopes, KnowledgeSearchIntentPlanner intents,
             AiChatToolCallbackFactory tools, ReviewedKnowledgeCatalog catalog,
             SpringAiGroundedDraftGenerator drafts, GroundedAnswerValidator validator, ObjectMapper mapper,
             ChatIntentPlanner chatIntents, SpringAiConversationalGenerator conversation) {
+        this(scopes, intents, tools, catalog, drafts, validator, mapper, chatIntents, conversation, null, null);
+    }
+
+    @Autowired
+    public AiCoachGuardedGenerator(ChatScopeGuard scopes, KnowledgeSearchIntentPlanner intents,
+            AiChatToolCallbackFactory tools, ReviewedKnowledgeCatalog catalog, SpringAiGroundedDraftGenerator drafts,
+            GroundedAnswerValidator validator, ObjectMapper mapper, ChatIntentPlanner chatIntents,
+            SpringAiConversationalGenerator conversation, RecordAnalysisPlanner analyses, RecordAnalysisService recordAnalysis) {
         this.scopes = scopes; this.intents = intents; this.tools = tools; this.catalog = catalog;
         this.drafts = drafts; this.validator = validator; this.mapper = mapper;
         this.chatIntents = chatIntents; this.conversation = conversation;
+        this.analyses = analyses; this.recordAnalysis = recordAnalysis;
     }
 
     @Override public PreparedAiChat prepare(List<ChatMessageContext> history) {
@@ -46,12 +58,15 @@ public class AiCoachGuardedGenerator implements AiChatGenerator, AiChatStreaming
         ScopeDecision scope = scopes.evaluate(history); audit.decision(scope);
         long start = System.nanoTime();
         ChatIntentDecision chat = chatIntents.plan(history, scope);
+        var analysis = analyses == null || scope.blocksChat() ? null : analyses.plan(lastUser(history));
+        if (analysis != null) chat = new ChatIntentDecision(ChatIntent.PERSONAL_RECORD_QUERY,
+                ChatIntentDecision.RecordType.UNKNOWN, false, lastUser(history));
         KnowledgeSearchIntent intent = scope.scope() == ChatScope.OUT_OF_SCOPE || scope.scope() == ChatScope.MEDICAL_HIGH_RISK
                 ? new KnowledgeSearchIntent(KnowledgeSearchIntent.Decision.OUT_OF_SCOPE, null, List.of(),
                         scope.scope() == ChatScope.MEDICAL_HIGH_RISK ? KnowledgeSearchIntent.Reason.MEDICAL_OR_UNSUPPORTED_POPULATION : KnowledgeSearchIntent.Reason.HARD_NEGATIVE)
                 : intents.planForChat(chat);
         audit.timing("intentMs", System.nanoTime() - start);
-        var prepared = new PreparedAiChat(scope, intent, audit, chat);
+        var prepared = new PreparedAiChat(scope, intent, audit, chat, null, analysis);
         audit.routing(chat, intent.decision().name(), prepared.fixedResponse() ? "FIXED"
                 : chat.requiresKnowledge() ? "GROUNDED" : "CHAT");
         return prepared;
@@ -65,6 +80,31 @@ public class AiCoachGuardedGenerator implements AiChatGenerator, AiChatStreaming
         ChatAttemptAudit audit = prepared.audit();
         String outcome = "FAILED";
         try (var active = audit.activate()) {
+            if (!prepared.scope().blocksChat() && prepared.recordAnalysis() != null) {
+                var analysis = prepared.recordAnalysis();
+                if (analysis.choices()) {
+                    if (prepared.presentationAttempt() != null) prepared.presentationAttempt().showRecordAnalysisOptions(analysis.options());
+                    outcome = "RECORD_ANALYSIS_OPTIONS";
+                    return "오늘의 식사/운동 분석, 주간 식사/운동 분석, 월간 식사/운동 분석 중에서 선택해 주세요.";
+                }
+                if (analysis.invalid()) { outcome = "RECORD_ANALYSIS_INVALID_RANGE"; return "오늘까지의 날짜로, 최대 31일 이내의 분석 기간을 선택해 주세요."; }
+                long started = System.nanoTime();
+                var data = recordAnalysis.get(memberId, analysis.startDate(), analysis.endDate());
+                audit.increment("healthToolCalls"); audit.healthTool("getRecordAnalysis");
+                audit.timing("healthToolsMs", System.nanoTime() - started);
+                String json;
+                try { json = mapper.writeValueAsString(data); }
+                catch (java.io.IOException invalid) { throw new com.example.myserver.exception.AiChatGenerationException(); }
+                if (prepared.presentationAttempt() != null) prepared.presentationAttempt().accept("getRecordAnalysis", json);
+                if (data.totals().foodRecordCount() == 0 && data.totals().exerciseRecordCount() == 0) {
+                    outcome = "RECORD_ANALYSIS_NO_OBSERVATIONS";
+                    return analysis.startDate() + "~" + analysis.endDate()
+                            + " 기간에 저장된 식사·운동 기록이 없어요. 앱에 기록이 없다는 뜻이며, 실제 식사나 운동 여부를 뜻하지는 않아요.";
+                }
+                String result = conversation.generateRecordAnalysis(json, history, prepared.chat(), audit);
+                outcome = "RECORD_ANALYSIS_VALIDATED";
+                return result;
+            }
             if (prepared.fixedResponse()) { outcome = "SCOPE_FIXED"; return prepared.scope().fixedResponse(); }
             boolean personal = prepared.chat().needsHealthTools();
             KnowledgeSearchIntent intent = prepared.intent();

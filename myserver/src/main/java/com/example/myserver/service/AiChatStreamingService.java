@@ -140,6 +140,11 @@ public class AiChatStreamingService {
                 if (policy != null) policy.audit().correlate(prepared.userMessage().id());
                 try {
                     String mappedContext = "";
+                    if (policy != null && policy.recordAnalysis() != null && !policy.scope().blocksChat()) {
+                        var visual = ChatPresentationSupport.start(presentations, memberId, null);
+                        attempt.set(visual);
+                        policy = policy.withPresentation(visual);
+                    }
                     if (policy == null || !policy.skipsHealthContext()) {
                         AiHealthContext healthContext = healthContexts.create(memberId);
                         mappedContext = contextMapper.map(healthContext);
