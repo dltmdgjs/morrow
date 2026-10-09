@@ -6,6 +6,8 @@ import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 import com.daniel.health.morrow.data.CalendarRecordState;
 import com.daniel.health.morrow.data.MissionCollection;
+import com.daniel.health.morrow.data.ExerciseGuides;
+import com.daniel.health.morrow.data.ExerciseGuideState;
 import com.daniel.health.morrow.remote.*;
 import com.google.gson.*;
 import java.time.LocalDate;
@@ -35,6 +37,14 @@ public final class LiveState extends ViewModel {
     private LocalDate automaticMissionAttemptDate;
     private final java.util.function.Supplier<LocalDate> dayClock;
     private HealthGateway gateway;
+    private java.util.function.BooleanSupplier guideSession=()->false;
+    private final ExerciseGuideState exerciseReferences=new ExerciseGuideState((id,callback)->{
+        if(gateway==null){callback.failure();return null;}
+        Call<?> call=gateway.exerciseGuides(id,new HealthGateway.Callback<JsonObject>(){
+            public void onSuccess(JsonObject value){callback.success(value);}
+            public void onError(ApiError ignored){callback.failure();}
+        });return call==null?null:call::cancel;
+    },this::emit);
     private Call<?> roomListCall,missionCall;
     private final List<Call<?>> reads=new ArrayList<>(),actions=new ArrayList<>();
     private final Handler timer=new Handler(Looper.getMainLooper());
@@ -44,7 +54,9 @@ public final class LiveState extends ViewModel {
     // The server's today endpoints and reward boundary use the Seoul calendar day, not device zone.
     public LiveState(){this(()->LocalDate.now(ZoneId.of("Asia/Seoul")));}
     LiveState(java.util.function.Supplier<LocalDate> clock){dayClock=Objects.requireNonNull(clock);today=clock.get();selected=today;}
-    public void init(HealthGateway value){gateway=value;recentCalendar.setListener(this::emit);}
+    public void init(HealthGateway value){boolean replaced=gateway!=value;gateway=value;recentCalendar.setListener(this::emit);if(replaced || !guideSession.getAsBoolean()){guideSession=value.sessionValidity();exerciseReferences.bindSession(guideSession);}}
+    public ExerciseGuides exerciseGuides(long messageId){return exerciseReferences.get(messageId);}
+    public void retryExerciseGuides(long messageId){for(JsonObject message:messages)if(id(message)==messageId){exerciseReferences.retry(message);return;}}
     private CalendarRecordState calendarState(){return new CalendarRecordState((start,end,callback)->{
         if(gateway==null){callback.onError("기록 표시를 불러오지 못했어요. 다시 시도해 주세요.");return null;}
         Call<?> request=gateway.calendar(start,end,new HealthGateway.Callback<JsonObject>(){
@@ -55,8 +67,9 @@ public final class LiveState extends ViewModel {
     private void emit(){changed.setValue(changed.getValue()==null?1:changed.getValue()+1);}
     public void setVisible(boolean value){
         visible=value;timer.removeCallbacks(poll);timer.removeCallbacks(retryRead);timer.removeCallbacks(missionPoll);
+        exerciseReferences.setActive(value);
         if(!value){calendar.close();missionRevision++;if(missionCall!=null)missionCall.cancel();missionCall=null;missionBusy=false;missionWriting=false;missionBusyItemId=0;missionNeedsReload=true;}
-        if(value){schedulePoll();if(missionNeedsReload){missionNeedsReload=false;loadMissions();}else if(missionAbsent)ensureMissingMissions();else scheduleMission();if(readFailed && !loading)reload();}
+        if(value){if(chatOpen)exerciseReferences.loadNewest(messages);schedulePoll();if(missionNeedsReload){missionNeedsReload=false;loadMissions();}else if(missionAbsent)ensureMissingMissions();else scheduleMission();if(readFailed && !loading)reload();}
     }
     public void connectivityAvailable(){if(!visible)return;if(readFailed && !loading)reload();else if(recentCalendar.status==CalendarRecordState.Status.ERROR)recentCalendar.retry();}
     public void recordChanged(){recordSaved=true;calendar.invalidate();reload();}
@@ -112,11 +125,11 @@ public final class LiveState extends ViewModel {
     public void newChat(){if(!creatingRoom)openChat(null,"새 채팅");}
     public void openChat(Long id,String title){
         if(creatingRoom)return;
-        chatGeneration++;roomId=id;roomTitle=title;chatOpen=true;messages.clear();draft="";clientRequestId=null;submittedContent="";pollPaused=false;
+        chatGeneration++;exerciseReferences.reset();roomId=id;roomTitle=title;chatOpen=true;messages.clear();draft="";clientRequestId=null;submittedContent="";pollPaused=false;
         pendingUserId=null;hasMore=false;nextBeforeId=null;chatLoading=false;chatSending=false;chatError="";pollCount=0;
         timer.removeCallbacks(poll);scroll[2]=0;emit();if(id!=null)loadChat(false);
     }
-    public void closeChat(){if(creatingRoom)return;chatGeneration++;chatOpen=false;chatLoading=false;chatSending=false;pendingUserId=null;timer.removeCallbacks(poll);draft="";emit();loadRooms(false);}
+    public void closeChat(){if(creatingRoom)return;chatGeneration++;exerciseReferences.reset();chatOpen=false;chatLoading=false;chatSending=false;pendingUserId=null;timer.removeCallbacks(poll);draft="";emit();loadRooms(false);}
     public void deleteRoom(long room){
         if(roomsLoading)return;roomsLoading=true;roomsError="";emit();
         actions.add(gateway.deleteRoom(room,new HealthGateway.Callback<Void>(){
@@ -130,7 +143,7 @@ public final class LiveState extends ViewModel {
         HealthGateway.Callback<JsonObject> cb=new HealthGateway.Callback<JsonObject>(){
             public void onSuccess(JsonObject value){if(epoch!=chatGeneration)return;if(!older){messages.clear();pendingUserId=null;}merge(array(value,"messages"));
                 for(int i=messages.size()-1;i>=0;i--){JsonObject m=messages.get(i);if("USER".equals(str(m,"role")) && pending(m)){pendingUserId=id(m);pollCount=0;break;}}
-                hasMore=bool(value,"hasMore");nextBeforeId=nullableId(value,"nextBeforeId");chatLoading=false;schedulePoll();emit();}
+                hasMore=bool(value,"hasMore");nextBeforeId=nullableId(value,"nextBeforeId");chatLoading=false;schedulePoll();emit();exerciseReferences.loadNewest(messages);}
             public void onError(ApiError e){if(epoch!=chatGeneration)return;chatLoading=false;chatFailure(e);}
         };
         actions.add(roomId==0?gateway.chatHistory(older?nextBeforeId:null,30,cb):gateway.roomHistory(roomId,older?nextBeforeId:null,30,cb));
@@ -153,7 +166,7 @@ public final class LiveState extends ViewModel {
             JsonObject user=object(value,"userMessage"),assistant=object(value,"assistantMessage");JsonArray rows=new JsonArray();if(user!=null)rows.add(user);if(assistant!=null)rows.add(assistant);merge(rows);
             pendingUserId=pending(user)?id(user):null;
             if(clearDraft){if(draft.equals(submittedContent))draft="";clientRequestId=null;}
-            chatSending=false;schedulePoll();emit();}
+            chatSending=false;schedulePoll();emit();exerciseReferences.loadNewest(messages);}
         public void onError(ApiError e){if(epoch!=chatGeneration)return;chatSending=false;
             if(clearDraft && e.userMessage!=null){if(draft.equals(submittedContent))draft="";clientRequestId=null;}
             chatFailure(e);schedulePoll();}
@@ -230,5 +243,5 @@ public final class LiveState extends ViewModel {
     private void scheduleMission(){timer.removeCallbacks(missionPoll);if(visible && !missionBusy && missionCollection!=null && missionCollection.isPending()){
         if(missionPolls++<45)timer.postDelayed(missionPoll,3000);else missionPaused=true;
     }}
-    @Override protected void onCleared(){missionRevision++;if(missionCall!=null)missionCall.cancel();calendar.close();recentCalendar.close();timer.removeCallbacksAndMessages(null);for(Call<?> c:reads)if(c!=null)c.cancel();for(Call<?> c:actions)if(c!=null)c.cancel();}
+    @Override protected void onCleared(){exerciseReferences.clear();missionRevision++;if(missionCall!=null)missionCall.cancel();calendar.close();recentCalendar.close();timer.removeCallbacksAndMessages(null);for(Call<?> c:reads)if(c!=null)c.cancel();for(Call<?> c:actions)if(c!=null)c.cancel();}
 }
