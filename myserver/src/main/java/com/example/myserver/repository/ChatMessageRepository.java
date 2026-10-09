@@ -30,8 +30,31 @@ public interface ChatMessageRepository extends JpaRepository<ChatMessage, Long> 
     List<ChatMessage> findByConversationIdAndIdLessThanOrderByIdDesc(
             Long conversationId, Long beforeId, Pageable pageable);
 
-    List<ChatMessage> findByConversationIdAndIdLessThanEqualOrderByIdDesc(
-            Long conversationId, Long maximumId, Pageable pageable);
+    /** Only completed earlier exchanges and this attempt's USER belong in model context.
+     * Filter before limiting so failed/pending requests cannot displace usable room history.
+     * The id bound also excludes later messages (and late replies) when retrying an old turn. */
+    @Query("""
+            select message
+            from ChatMessage message
+            where message.conversation.id = :conversationId
+              and message.id <= :currentUserId
+              and (message.id = :currentUserId
+                   or (message.role = :userRole and exists (
+                       select reply.id from ChatMessage reply
+                       where reply.conversation.id = :conversationId
+                         and reply.role = :assistantRole
+                         and reply.replyToUserMessage.id = message.id
+                         and reply.id < :currentUserId))
+                   or (message.role = :assistantRole
+                       and message.replyToUserMessage.id < :currentUserId))
+            order by message.id desc
+            """)
+    List<ChatMessage> findGenerationHistory(
+            @Param("conversationId") Long conversationId,
+            @Param("currentUserId") Long currentUserId,
+            @Param("userRole") ChatMessageRole userRole,
+            @Param("assistantRole") ChatMessageRole assistantRole,
+            Pageable pageable);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""

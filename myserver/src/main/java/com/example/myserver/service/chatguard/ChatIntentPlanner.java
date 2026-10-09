@@ -34,17 +34,26 @@ public final class ChatIntentPlanner {
 
     public ChatIntentDecision plan(List<ChatMessageContext> history, ScopeDecision scope) {
         List<String> users = new ArrayList<>();
-        if (history != null) for (int i = history.size() - 1; i >= 0 && users.size() < 3; i--) {
+        if (history != null) for (int i = history.size() - 1; i >= 0; i--) {
             var turn = history.get(i);
-            if (turn != null && turn.role() == ChatMessageRole.USER) users.add(turn.content());
+            if (turn != null && turn.role() == ChatMessageRole.USER) users.add(turn.content() == null ? "" : turn.content());
         }
         String current = users.isEmpty() ? "" : users.get(0);
         if (scope.scope() == ChatScope.OUT_OF_SCOPE || scope.scope() == ChatScope.MEDICAL_HIGH_RISK
                 || scope.scope() == ChatScope.UNCERTAIN)
             return new ChatIntentDecision(UNKNOWN, type(current), false, current);
+        // Resolve only adjacent, recognized continuations in the bounded room history.
+        // A new topic resets the purpose; an old health question cannot skip over it.
+        ChatIntentDecision resolved = null;
+        for (int i = users.size() - 1; i >= 0; i--) {
+            resolved = resolve(users.get(i), resolved);
+        }
+        return resolved == null ? direct(current) : resolved;
+    }
+
+    private ChatIntentDecision resolve(String current, ChatIntentDecision prior) {
         ChatIntentDecision direct = direct(current);
-        if (users.size() > 1 && current.length() <= 160) {
-            ChatIntentDecision prior = direct(users.get(1));
+        if (prior != null && current.length() <= 160) {
             String query = normalize(current);
             if (QUANTITY_FOLLOWUP.matcher(query).matches() && HEALTH_TOPIC.matcher(normalize(prior.resolvedQuestion())).find()) {
                 return new ChatIntentDecision(prior.needsHealthTools() ? PERSONAL_KNOWLEDGE_COMPARISON : KNOWLEDGE_QUESTION,

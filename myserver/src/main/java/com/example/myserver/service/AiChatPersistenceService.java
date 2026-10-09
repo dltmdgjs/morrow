@@ -284,9 +284,11 @@ public class AiChatPersistenceService {
             String attemptToken,
             boolean newlyCreated) {
         List<ChatMessage> newestFirst = messages
-                .findByConversationIdAndIdLessThanEqualOrderByIdDesc(
+                .findGenerationHistory(
                         conversation.getId(),
                         userMessage.getId(),
+                        ChatMessageRole.USER,
+                        ChatMessageRole.ASSISTANT,
                         PageRequest.of(0, historyLimit));
         List<ChatMessageContext> chronological = new ArrayList<>(newestFirst.size());
         for (ChatMessage message : newestFirst) {

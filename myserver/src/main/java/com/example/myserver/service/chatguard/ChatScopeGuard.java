@@ -31,16 +31,33 @@ public class ChatScopeGuard {
             return logged(new ScopeDecision(match.scope(), ScopeDecision.Source.FAST_RULE,
                     match.reasonCode(), 0, elapsed(fastStart), 0));
         }
-        List<ChatScope> context = new ArrayList<>();
-        for (int i = 1; i < userMessages.size(); i++) context.add(fast.classify(userMessages.get(i)).scope());
+        List<ChatScope> resolvedScopes = new ArrayList<>();
+        ChatScope previousScope = ChatScope.UNCERTAIN;
+        String previousPurpose = null;
+        for (int i = userMessages.size() - 1; i >= 1; i--) {
+            String previous = userMessages.get(i);
+            ChatScope resolved = fast.classify(previous).scope();
+            if (resolved == ChatScope.UNCERTAIN) {
+                ChatScope continued = fast.continuationScope(previous, previousPurpose);
+                if (continued != null) resolved = continued;
+                else if (fast.isBoundedContinuation(previous)
+                        && (previousScope == ChatScope.HEALTH_GENERAL || previousScope == ChatScope.PERSONAL_HEALTH))
+                    resolved = previousScope;
+                else previousPurpose = previous;
+            } else previousPurpose = previous;
+            previousScope = resolved;
+            resolvedScopes.add(0, resolved);
+        }
+        // The optional classifier still receives only two labels, never prior raw text.
+        List<ChatScope> context = resolvedScopes.subList(0, Math.min(2, resolvedScopes.size()));
         ChatScope purposeContinuation = userMessages.size() > 1
-                ? fast.continuationScope(message, userMessages.get(1)) : null;
+                ? fast.continuationScope(message, previousPurpose) : null;
         if (purposeContinuation != null) {
             return logged(new ScopeDecision(purposeContinuation, ScopeDecision.Source.CONTEXT,
                     ScopeDecision.ReasonCode.HEALTH_CONTINUATION, 0, elapsed(fastStart), 0));
         }
-        // Only an explicit short anaphoric continuation can inherit the immediately previous
-        // user scope. Older healthy turns cannot override a more recent off-topic turn.
+        // Only an explicit short continuation can inherit the immediately previous resolved
+        // purpose. Unrelated or medical turns break the chain, even with older health history.
         if (fast.isBoundedContinuation(message) && !context.isEmpty()
                 && (context.get(0) == ChatScope.HEALTH_GENERAL || context.get(0) == ChatScope.PERSONAL_HEALTH)) {
             return logged(new ScopeDecision(context.get(0), ScopeDecision.Source.CONTEXT,
@@ -70,7 +87,7 @@ public class ChatScopeGuard {
     private static List<String> recentUserMessages(List<ChatMessageContext> history) {
         if (history == null) return List.of();
         List<String> users = new ArrayList<>(3);
-        for (int i = history.size() - 1; i >= 0 && users.size() < 3; i--) {
+        for (int i = history.size() - 1; i >= 0; i--) {
             ChatMessageContext item = history.get(i);
             if (item != null && item.role() == ChatMessageRole.USER) users.add(item.content());
         }
