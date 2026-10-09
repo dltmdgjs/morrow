@@ -14,6 +14,8 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.net.InetAddress;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -109,8 +111,9 @@ public final class ChatScrollUiTest {
         assertEquals(0, chat.posts.get());
     }
 
-    @Test public void heldReplyReturnsToBottomEvenWhenReadingOlderMessages() {
+    @Test public void heldLongReplyAlignsItsQuestionAndShowsAnswerBeginningEvenWhenReadingOlderMessages() {
         openRoom(201);
+        chat.replyContent = ScrollChatFixture.longReply();
         onView(withContentDescription("코치 메시지")).perform(replaceText("스크롤 회귀 검증용 합성 질문"));
         onView(withContentDescription("메시지 보내기")).perform(click());
         awaitState(state -> state.chatSending && chat.sendStarted.getCount() == 0);
@@ -120,11 +123,83 @@ public final class ChatScrollUiTest {
 
         chat.releaseSend();
         awaitState(state -> !state.chatSending && state.messages.size() == HISTORY_COUNT + 2 && state.draft.isEmpty());
-        awaitBottom();
+        awaitQuestionNearTop(2001);
+        awaitUi(ui -> ui.jumpVisible && ui.distanceFromBottom > ui.viewportHeight
+                && ui.messageTop(2002) > ui.messageBottom(2001) && ui.messageTop(2002) < ui.viewportHeight);
         assertTrue("The reply must leave the older reading position", scrollY() > readingY);
-        onView(withText("합성 새 코치 답변입니다.")).check(matches(isDisplayed()));
+        onView(withText(ScrollChatFixture.REPLY_START)).check(matches(isDisplayed()));
+        onView(withText(ScrollChatFixture.REPLY_SECOND_LINE)).check(matches(isDisplayed()));
+
+        int questionTop = messageScreenTop(2001);
+        int replyY = scrollY();
+        scenario.onActivity(activity -> {
+            LiveState state = state(activity);
+            for (int index = 0; index < 4; index++) state.changed.setValue(state.changed.getValue() + 1);
+        });
+        idle();
+        assertEquals("Ordinary renders must preserve the new question's reading position", replyY, scrollY());
+        assertEquals(questionTop, messageScreenTop(2001));
+        assertJumpVisible(true);
+
+        // Only the explicit down arrow moves from the start of a long answer to its end.
+        onView(tag("chat-jump-bottom")).perform(click());
+        awaitBottom();
+        onView(withText(ScrollChatFixture.REPLY_END)).check(matches(isDisplayed()));
         assertJumpVisible(false);
         assertEquals(1, chat.posts.get());
+        assertEquals(0, home.roomCreates.get());
+        assertNoUnexpectedMutation();
+    }
+
+    @Test public void firstShortReplyInBrandNewChatAlignsQuestionWithBreathingRoom() {
+        scenario = ActivityScenario.launch(LiveActivity.class);
+        awaitState(state -> !state.loading && state.missionCollection != null && !state.missionBusy);
+        onView(tag("nav-coach")).perform(click());
+        onView(tag("coach-new-chat-button")).perform(scrollTo(), click());
+        awaitState(state -> state.chatOpen && state.roomId == null && state.messages.isEmpty());
+        onView(withContentDescription("코치 메시지")).perform(replaceText("합성 첫 질문"));
+        onView(withContentDescription("메시지 보내기")).perform(click());
+        awaitState(state -> state.chatSending && state.messages.isEmpty() && chat.sendStarted.getCount() == 0);
+
+        chat.releaseSend();
+        awaitState(state -> !state.chatSending && Long.valueOf(901).equals(state.roomId)
+                && state.messages.size() == 2 && state.draft.isEmpty());
+        awaitQuestionNearTop(2001);
+        awaitUi(ui -> ui.messageTop(2002) > ui.messageBottom(2001) && ui.messageBottom(2002) <= ui.viewportHeight);
+        onView(withText("합성 첫 질문")).check(matches(isDisplayed()));
+        onView(withText(ScrollChatFixture.SHORT_REPLY)).check(matches(isDisplayed()));
+
+        // Even when the complete exchange is shorter than the viewport, a re-render must
+        // retain the question's top position instead of removing its trailing breathing room.
+        int questionTop = messageScreenTop(2001);
+        scenario.onActivity(activity -> state(activity).changed.setValue(state(activity).changed.getValue() + 1));
+        idle();
+        awaitQuestionNearTop(2001);
+        assertEquals(questionTop, messageScreenTop(2001));
+        assertEquals(1, chat.posts.get());
+        assertEquals(1, home.roomCreates.get());
+        assertEquals(0, chat.historyGets.get());
+        assertNoUnexpectedMutation();
+    }
+
+    @Test public void retriedOlderQuestionUsesReturnedUserPairInsteadOfLatestPrecedingUser() {
+        openRoom(201);
+        chat.replyContent = ScrollChatFixture.longReply();
+        scenario.onActivity(activity -> state(activity).retryChat(ANCHOR_ID));
+        awaitState(state -> state.chatSending && chat.sendStarted.getCount() == 0);
+
+        chat.releaseSend();
+        awaitState(state -> !state.chatSending && state.messages.size() == HISTORY_COUNT + 1
+                && state.messages.get(HISTORY_COUNT).get("id").getAsLong() == 2002);
+        awaitQuestionNearTop(ANCHOR_ID);
+        awaitUi(ui -> ui.jumpVisible && ui.messageTop(1023) > ui.viewportHeight);
+        scenario.onActivity(activity -> {
+            JsonObject reply = state(activity).messages.get(HISTORY_COUNT);
+            assertEquals("The response's returned user must be retained as local pairing metadata",
+                    ANCHOR_ID, reply.get("replyToUserMessageId").getAsLong());
+        });
+        assertEquals(1, chat.retries.get());
+        assertEquals(0, chat.posts.get());
         assertEquals(0, home.roomCreates.get());
         assertNoUnexpectedMutation();
     }
@@ -177,9 +252,13 @@ public final class ChatScrollUiTest {
         scenario.onActivity(activity -> state(activity).loadChat(false));
         awaitState(state -> !state.chatLoading && state.messages.size() == HISTORY_COUNT
                 && state.messages.get(HISTORY_COUNT - 1).get("id").getAsLong() == 1124);
+        awaitQuestionNearTop(1023);
+        awaitUi(ui -> ui.jumpVisible && ui.distanceFromBottom > ui.viewportHeight);
+        onView(withText(ScrollChatFixture.title(201, 1124))).check(matches(isDisplayed()));
+        onView(tag("chat-jump-bottom")).perform(click());
         awaitBottom();
         assertJumpVisible(false);
-        onView(withText(ScrollChatFixture.title(201, 1124))).check(matches(isDisplayed()));
+        onView(withText(ScrollChatFixture.REPLY_END)).check(matches(isDisplayed()));
 
         // Reset to the original IDs, then switch to a different room with exactly those IDs/count.
         chat.replaceNewestAssistant = false;
@@ -247,6 +326,9 @@ public final class ChatScrollUiTest {
     }
 
     private void assertJumpVisible(boolean visible) { awaitUi(ui -> ui.jumpVisible == visible); }
+    private void awaitQuestionNearTop(long id) {
+        awaitUi(ui -> ui.viewportHeight > 0 && Math.abs(ui.messageTop(id) - ui.questionOffset) <= 2);
+    }
     private void awaitBottom() { awaitUi(ui -> ui.viewportHeight > 0 && ui.maxScroll > ui.viewportHeight && ui.distanceFromBottom <= 2 && !ui.jumpVisible); }
 
     private void assertNoUnexpectedMutation() {
@@ -305,35 +387,69 @@ public final class ChatScrollUiTest {
     private static void idle() { InstrumentationRegistry.getInstrumentation().waitForIdleSync(); }
 
     private static final class ScrollSnapshot {
-        final int scrollY, maxScroll, viewportHeight, distanceFromBottom;
+        final int scrollY, maxScroll, viewportHeight, distanceFromBottom, questionOffset;
         final boolean jumpVisible;
+        final Map<Long, Integer> messageTops = new HashMap<>(), messageBottoms = new HashMap<>();
         ScrollSnapshot(ScrollView scroll, View jump) {
             scrollY = scroll.getScrollY();
             maxScroll = maxScroll(scroll);
             viewportHeight = scroll.getHeight();
             distanceFromBottom = maxScroll - scrollY;
             jumpVisible = jump != null && jump.isShown();
+            questionOffset = Math.round(12 * scroll.getResources().getDisplayMetrics().density);
+            if (scroll.getChildCount() == 0 || !(scroll.getChildAt(0) instanceof android.view.ViewGroup)) return;
+            android.view.ViewGroup page = (android.view.ViewGroup) scroll.getChildAt(0);
+            int[] viewportLocation = new int[2];
+            scroll.getLocationOnScreen(viewportLocation);
+            for (int index = 0; index < page.getChildCount(); index++) {
+                View message = page.getChildAt(index);
+                Object value = message.getTag();
+                if (!(value instanceof String) || !((String) value).startsWith("chat-message-")) continue;
+                long id = Long.parseLong(((String) value).substring("chat-message-".length()));
+                int[] location = new int[2];
+                message.getLocationOnScreen(location);
+                int top = location[1] - viewportLocation[1];
+                messageTops.put(id, top);
+                messageBottoms.put(id, top + message.getHeight());
+            }
         }
+        int messageTop(long id) { return messageTops.getOrDefault(id, Integer.MIN_VALUE); }
+        int messageBottom(long id) { return messageBottoms.getOrDefault(id, Integer.MAX_VALUE); }
         @Override public String toString() {
-            return "y=" + scrollY + ", max=" + maxScroll + ", viewport=" + viewportHeight + ", bottomDistance=" + distanceFromBottom + ", jumpVisible=" + jumpVisible;
+            return "y=" + scrollY + ", max=" + maxScroll + ", viewport=" + viewportHeight + ", bottomDistance=" + distanceFromBottom
+                    + ", jumpVisible=" + jumpVisible + ", messageTops=" + messageTops;
         }
     }
 
-    /** Only the two known synthetic rooms are replaced; all unrelated reads use CoachHomeFixture. */
+    /** Only known synthetic histories/new-room sends are replaced; unrelated reads use CoachHomeFixture. */
     private static final class ScrollChatFixture extends Dispatcher {
-        static final String NEW_REPLY = "합성 새 코치 답변입니다.\n이 답변은 실제 계정이나 API를 사용하지 않습니다.\n스크롤이 최신 답변으로 이동했습니다.";
+        static final String SHORT_REPLY = "합성 짧은 코치 답변입니다.";
+        static final String REPLY_START = "합성 새 코치 답변입니다.";
+        static final String REPLY_SECOND_LINE = "질문 바로 아래에서 답변의 시작을 읽습니다.";
+        static final String REPLY_END = "합성 긴 답변의 마지막 줄입니다.";
         final CoachHomeFixture home;
-        final AtomicInteger historyGets = new AtomicInteger(), olderGets = new AtomicInteger(), posts = new AtomicInteger();
+        final AtomicInteger historyGets = new AtomicInteger(), olderGets = new AtomicInteger(), posts = new AtomicInteger(), retries = new AtomicInteger();
         final CountDownLatch sendStarted = new CountDownLatch(1), sendReleased = new CountDownLatch(1);
         volatile boolean replaceNewestAssistant;
         volatile String lastBeforeId;
+        volatile String replyContent = SHORT_REPLY;
 
         ScrollChatFixture(CoachHomeFixture home) { this.home = home; }
 
         @Override public MockResponse dispatch(RecordedRequest request) {
             String path = request.getPath().split("\\?")[0];
+            if (path.equals("/api/members/17/chat/rooms/201/messages/1009/retry") && "POST".equals(request.getMethod())) {
+                retries.incrementAndGet();
+                if (!awaitReplyRelease()) return error();
+                JsonObject response = new JsonObject();
+                response.add("userMessage", message(ANCHOR_ID, "USER", content(201, ANCHOR_ID)));
+                // Real retry responses identify the question through userMessage, not a replyTo field.
+                response.add("assistantMessage", message(2002, "ASSISTANT", replyContent));
+                return json(response);
+            }
             long room = path.equals("/api/members/17/chat/rooms/201/messages") ? 201
-                    : path.equals("/api/members/17/chat/rooms/202/messages") ? 202 : 0;
+                    : path.equals("/api/members/17/chat/rooms/202/messages") ? 202
+                    : path.equals("/api/members/17/chat/rooms/901/messages") ? 901 : 0;
             if (room == 0) return home.dispatch(request);
             if ("GET".equals(request.getMethod())) {
                 historyGets.incrementAndGet();
@@ -342,19 +458,14 @@ public final class ChatScrollUiTest {
                 if (before != null) olderGets.incrementAndGet();
                 return json(history(room, before));
             }
-            if (room == 201 && "POST".equals(request.getMethod())) {
+            if ((room == 201 || room == 901) && "POST".equals(request.getMethod())) {
                 posts.incrementAndGet();
                 String submitted = JsonParser.parseString(request.getBody().readUtf8()).getAsJsonObject().get("message").getAsString();
-                sendStarted.countDown();
-                try {
-                    if (!sendReleased.await(45, TimeUnit.SECONDS)) return error();
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    return error();
-                }
+                if (!awaitReplyRelease()) return error();
                 JsonObject response = new JsonObject();
                 response.add("userMessage", message(2001, "USER", submitted));
-                response.add("assistantMessage", message(2002, "ASSISTANT", NEW_REPLY));
+                // The real DTO has no replyToUserMessageId; pairing is retained locally from userMessage.
+                response.add("assistantMessage", message(2002, "ASSISTANT", replyContent));
                 return json(response);
             }
             return home.dispatch(request);
@@ -367,7 +478,9 @@ public final class ChatScrollUiTest {
             long last = before == null ? 1024 : 1001;
             for (long id = first; id <= last; id++) {
                 long responseId = before == null && room == 201 && replaceNewestAssistant && id == 1024 ? 1124 : id;
-                messages.add(message(responseId, id % 2 == 1 ? "USER" : "ASSISTANT", content(room, responseId)));
+                JsonObject message = message(responseId, id % 2 == 1 ? "USER" : "ASSISTANT", content(room, responseId));
+                if (responseId == 1124) message.addProperty("replyToUserMessageId", 1023);
+                messages.add(message);
             }
             JsonObject response = new JsonObject();
             response.add("messages", messages);
@@ -377,7 +490,14 @@ public final class ChatScrollUiTest {
         }
 
         static String content(long room, long id) {
+            if (id == 1124) return title(room, id) + "\n" + longReply();
             return title(room, id) + "\n가상의 긴 대화 내용을 읽는 위치입니다.\n실제 계정, 기록, API와 연결되지 않습니다.";
+        }
+        static String longReply() {
+            StringBuilder content = new StringBuilder(REPLY_START).append('\n').append(REPLY_SECOND_LINE);
+            for (int index = 1; index <= 32; index++)
+                content.append('\n').append("합성 답변 본문 ").append(index).append(" · 실제 계정이나 AI API를 사용하지 않습니다.");
+            return content.append('\n').append(REPLY_END).toString();
         }
         static String title(long room, long id) { return "합성 스크롤 대화 " + room + " 메시지 " + id; }
         private static JsonObject message(long id, String role, String content) {
@@ -388,6 +508,11 @@ public final class ChatScrollUiTest {
             message.addProperty("createdAt", "2026-10-09T03:00:00Z");
             if ("USER".equals(role)) message.addProperty("responseStatus", "COMPLETED");
             return message;
+        }
+        private boolean awaitReplyRelease() {
+            sendStarted.countDown();
+            try { return sendReleased.await(45, TimeUnit.SECONDS); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return false; }
         }
         void releaseSend() { sendReleased.countDown(); }
         private static MockResponse json(JsonObject body) { return new MockResponse().setHeader("Content-Type", "application/json").setBody(body.toString()); }
