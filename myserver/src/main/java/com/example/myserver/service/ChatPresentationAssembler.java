@@ -172,11 +172,14 @@ public class ChatPresentationAssembler {
             return candidates;
         }
 
-        /** Reject the whole proposal if it contains an unoffered ID or an invalid duration. */
+        /** Validate the whole input first. Variants of one activity are alternatives: keep
+         * only the model's first choice for that family, never add their minutes together.
+         * This affects new proposals only, not stored cards or existing plan items. */
         public synchronized List<WorkoutOption> selectWorkouts(List<WorkoutSelection> selections) {
             if (selections == null || selections.isEmpty() || selections.size() > 5) return List.of();
             List<WorkoutOption> selected = new ArrayList<>();
             Set<Long> seen = new LinkedHashSet<>();
+            Set<String> families = new LinkedHashSet<>();
             int minutes = 0;
             for (var selection : selections) {
                 if (selection == null || !offeredExercises.containsKey(selection.exerciseMasterId())
@@ -189,6 +192,7 @@ public class ChatPresentationAssembler {
                 var source = offeredExercises.get(selection.exerciseMasterId());
                 String reason = selection.reason().replaceAll("[\\p{Cntrl}<>#*`\\[\\]]", " ").replaceAll("\\s+", " ").strip();
                 if (reason.isBlank()) return List.of();
+                if (!families.add(WorkoutRecommendationPolicy.movementFamily(source.name()))) continue;
                 selected.add(new WorkoutOption(source.id(), source.name(), selection.durationMinutes(),
                         reason.substring(0, Math.min(reason.length(), 200))));
             }

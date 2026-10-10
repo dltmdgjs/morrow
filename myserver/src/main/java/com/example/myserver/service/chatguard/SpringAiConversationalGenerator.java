@@ -49,9 +49,22 @@ public class SpringAiConversationalGenerator {
     private static final String WORKOUT_UNAVAILABLE = "지금은 계획표로 연결할 수 있는 운동을 찾지 못했어요. 원하는 운동을 조금 더 구체적으로 알려주시면 다시 추천해 드릴게요.";
     private static final String WORKOUT_CARD_POLICY = """
         [Verified workout checklist proposal — no write capability]
-        When recommending today's exercises, searchWorkoutCatalog for the concrete activities,
-        then call showWorkoutOptions ONCE with 1 to 5 distinct returned exerciseMasterIds,
+        When recommending today's exercises, call searchWorkoutCatalog ONCE with keywords:
+        1 to 3 concrete activity search terms in one array. This is a single achievable session,
+        NOT a list of alternatives that the user must all complete. For a general recommendation
+        choose one appropriate main activity and, only if useful, a complementary strength or
+        mobility activity. Search those different activities together instead of one broad keyword
+        whose results are only variations of the same exercise. A specific activity request may
+        use just one search term and one selected exercise; respect location/equipment/preferences.
+        Then call showWorkoutOptions ONCE with 1 to 5 distinct returned exerciseMasterIds,
         a practical proposed durationMinutes (1..180 each, at most 240 total), and short Korean reasons.
+        Select AT MOST ONE candidate per movementFamily. Walking at different speeds, cycling
+        indoors/outdoors/mountain biking/spinning, or running/jogging are alternatives, not separate
+        checklist tasks. Usually 1 to 3 complementary activities are enough; never fill a quota
+        with similar variants or add equipment-dependent activities merely to make the list longer.
+        The selection tool may keep only the first same-family candidate: its returned list is
+        the authoritative session. Do not sum durations of removed alternatives or describe them
+        in the final answer. Do not present alternatives as if every option should be completed.
         For personal coaching first perform the required fresh member-record read.
         A casual recommendation uses ONLY the public catalog; do not read private records or claim personalization.
         Use the exact returned exercise names and times in the final recommendation, not other activities.
@@ -234,7 +247,7 @@ public class SpringAiConversationalGenerator {
         return validator.validate(content, decision, audit.count("healthToolCalls") > readsBefore, audit);
     }
 
-    /** Exactly two manually executed calls: required public search, then required selection.
+    /** Exactly two manually executed calls: required bounded batch public search, then selection.
      * Tool execution is disabled on these provider calls, avoiding an endless required-tool loop. */
     private boolean prepareWorkoutProposal(OpenAiChatModel model, List<Message> messages,
             OpenAiChatOptions options, List<ToolCallback> callbacks) {
@@ -295,7 +308,7 @@ public class SpringAiConversationalGenerator {
     private java.util.Map<Long, String> verifiedCatalog(String catalog) throws java.io.IOException {
         if (catalog == null) return null;
         JsonNode candidates = WORKOUT_JSON.readTree(catalog);
-        if (!candidates.isArray() || candidates.isEmpty() || candidates.size() > 5) return null;
+        if (!candidates.isArray() || candidates.isEmpty() || candidates.size() > 15) return null;
         var offered = new HashMap<Long, String>();
         for (JsonNode candidate : candidates) {
             if (!candidate.isObject() || !candidate.path("id").isIntegralNumber() || !candidate.path("id").canConvertToLong()
