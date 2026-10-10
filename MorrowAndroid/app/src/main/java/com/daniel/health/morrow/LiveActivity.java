@@ -21,6 +21,7 @@ import com.daniel.health.morrow.data.StatisticsChartData;
 import com.daniel.health.morrow.data.MissionCollection;
 import com.daniel.health.morrow.data.ChatScrollPolicy;
 import com.daniel.health.morrow.data.ChatPresentation;
+import com.daniel.health.morrow.data.ExerciseGuides;
 import com.daniel.health.morrow.remote.*;
 import com.daniel.health.morrow.ui.*;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
@@ -44,6 +45,9 @@ public final class LiveActivity extends AppCompatActivity {
     private ChatRoomsSheet chatRoomsView;
     private int renderedTab=-1;
     private final ChatScrollPolicy chatScrollPolicy=new ChatScrollPolicy();
+    // Keep native media views through harmless data re-renders, never across chat sessions.
+    private final Map<Long,CachedCoachAnswer> coachAnswers=new HashMap<>();
+    private int coachAnswerSession=-1;
     private ChatScrollBinding chatScroll;
     private boolean started,networkRegistered;
     private ConnectivityManager connectivity;
@@ -83,6 +87,7 @@ public final class LiveActivity extends AppCompatActivity {
         if(started && !state.loading)state.reload();started=true;
     }
     @Override protected void onStop(){dismissChatRooms();if(recordCalendar!=null){recordCalendar.dismiss();recordCalendar=null;}if(state!=null)state.setVisible(false);if(networkRegistered){try{connectivity.unregisterNetworkCallback(network);}catch(RuntimeException ignored){}networkRegistered=false;}super.onStop();}
+    @Override protected void onDestroy(){coachAnswers.clear();super.onDestroy();}
     private void auth(){dismissChatRooms();startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();}
     private void tab(int value){if(scroll!=null)state.scroll[state.tab]=scroll.getScrollY();state.tab=value;renderedTab=-1;render();}
     private void render(){
@@ -90,6 +95,7 @@ public final class LiveActivity extends AppCompatActivity {
         boolean focused=composer!=null && composer.hasFocus();
         int selection=composer==null?0:composer.getSelectionStart();
         boolean chat=state.tab==2 && state.chatOpen;
+        retainCoachAnswers(chat);
         EditText reusableComposer=chat?composer:null;
         ChatViewport previous=chat && chatScroll!=null && chatScroll.session==state.chatSession()?chatScroll.snapshot():null;
         if(scroll!=null && renderedTab==state.tab && (!chat || previous!=null))state.scroll[state.tab]=previous==null?scroll.getScrollY():previous.y;
@@ -323,12 +329,36 @@ public final class LiveActivity extends AppCompatActivity {
                 graphics.setAnalysisEnabled(state.chatOpen && !state.chatSending && !state.chatLoading && state.pendingUserId==null && !state.creatingRoom);
                 add(wrap,graphics,10);
             }
-            add(wrap,new CoachAnswerView(this,str(message,"content"),state.exerciseGuides(assistantId),()->state.retryExerciseGuides(assistantId)),7);
+            add(wrap,coachAnswer(assistantId,str(message,"content")),7);
         }add(page,wrap,16);
             if(user && "FAILED".equals(str(message,"responseStatus")))add(page,link("답변 다시 요청",()->state.retryChat(id(message))),6);}
         if(state.chatLoading || state.chatSending || state.pendingUserId!=null){LinearLayout busy=card(SOFT,14);busy.addView(t(state.chatLoading?"대화를 불러오는 중":state.pollPaused?"답변이 지연되고 있습니다.":"답변 작성 중  · · ·",13,BLUE,true));if(state.pendingUserId!=null)add(busy,link("답변 상태 확인",state::resumeChatPolling),4);add(page,busy,16);}
         if(!state.chatError.isEmpty()){add(page,t(state.chatError,13,0xff9B4033,false),12);if(state.pendingUserId!=null)add(page,link("답변 상태 확인",state::checkChat),4);else if(state.roomId!=null)add(page,link("대화 새로고침",()->state.loadChat(false)),4);}
         add(page,t("건강관리 참고용입니다. 진단·치료를 대신하지 않습니다.",10,MUTED,false),20);
+    }
+    private void retainCoachAnswers(boolean chat){
+        int session=chat?state.chatSession():-1;
+        if(session!=coachAnswerSession || !chat){coachAnswers.clear();coachAnswerSession=session;}
+        if(!chat)return;
+        Set<Long> retained=new HashSet<>();
+        for(JsonObject message:state.messages)if("ASSISTANT".equals(str(message,"role")))retained.add(id(message));
+        coachAnswers.keySet().retainAll(retained);
+    }
+    private CoachAnswerView coachAnswer(long messageId,String content){
+        ExerciseGuides guides=state.exerciseGuides(messageId);
+        if(guides!=null && guides.status!=ExerciseGuides.Status.READY && guides.status!=ExerciseGuides.Status.UNAVAILABLE)guides=null;
+        CachedCoachAnswer cached=coachAnswers.get(messageId);
+        if(cached==null || !cached.content.equals(content) || cached.guides!=guides){
+            cached=new CachedCoachAnswer(content,guides,new CoachAnswerView(this,content,guides,()->state.retryExerciseGuides(messageId)));
+            cached.view.setTag("chat-answer-"+messageId);
+            coachAnswers.put(messageId,cached);
+        }
+        if(cached.view.getParent() instanceof ViewGroup)((ViewGroup)cached.view.getParent()).removeView(cached.view);
+        return cached.view;
+    }
+    private static final class CachedCoachAnswer {
+        final String content;final ExerciseGuides guides;final CoachAnswerView view;
+        CachedCoachAnswer(String content,ExerciseGuides guides,CoachAnswerView view){this.content=content;this.guides=guides;this.view=view;}
     }
     private void sendChat(String content){
         if(state.chatSending || state.chatLoading || state.pendingUserId!=null || content.trim().isEmpty() || content.length()>2000)return;

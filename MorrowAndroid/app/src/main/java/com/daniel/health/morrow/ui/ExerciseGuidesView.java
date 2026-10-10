@@ -11,7 +11,6 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.core.view.ViewCompat;
-import com.daniel.health.morrow.ExerciseVideoActivity;
 import com.daniel.health.morrow.data.ExerciseGuides;
 import java.util.ArrayList;
 import java.util.List;
@@ -21,6 +20,11 @@ import static com.daniel.health.morrow.ui.DesignUi.*;
 @SuppressLint("ViewConstructor")
 public final class ExerciseGuidesView extends LinearLayout {
     public ExerciseGuidesView(Context context, ExerciseGuides guides, Runnable retry) {
+        this(context, guides, retry, null);
+    }
+
+    ExerciseGuidesView(Context context, ExerciseGuides guides, Runnable retry,
+                       InlineExerciseVideoView.PlayerFactory playerFactory) {
         super(context); setOrientation(VERTICAL); setTag("exercise-guides");
         if (guides == null || guides.status == ExerciseGuides.Status.NO_MATCH
                 || guides.status == ExerciseGuides.Status.NOT_CONFIGURED) { setVisibility(GONE); return; }
@@ -38,12 +42,13 @@ public final class ExerciseGuidesView extends LinearLayout {
         TextView heading = text(context, "운동 자세 참고", 13, BLUE, true);
         ViewCompat.setAccessibilityHeading(heading, true); addView(heading);
         add(this, text(context, "공식 영상에서 동작을 확인해 보세요.", 12, MUTED, false), 5);
-        for (int i = 0; i < guides.exercises.size(); i++) card(context, guides.exercises.get(i), i);
+        for (int i = 0; i < guides.exercises.size(); i++) card(context, guides.exercises.get(i), i, playerFactory);
         TextView caution = text(context, "통증이 있으면 중단하고 전문가와 상담하세요.", 11, MUTED, false);
         add(this, caution, 10);
     }
 
-    private void card(Context context, ExerciseGuides.Exercise exercise, int index) {
+    private void card(Context context, ExerciseGuides.Exercise exercise, int index,
+                      InlineExerciseVideoView.PlayerFactory playerFactory) {
         LinearLayout card = column(context); card.setTag("exercise-guide-card-" + index);
         card.setPadding(dp(context, 14), dp(context, 14), dp(context, 14), dp(context, 10));
         card.setBackground(round(context, SOFT, 16, 0));
@@ -57,16 +62,9 @@ public final class ExerciseGuidesView extends LinearLayout {
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
         titleParams.leftMargin = dp(context, 10); header.addView(title, titleParams); card.addView(header);
 
-        ExerciseThumbnailView preview = new ExerciseThumbnailView(context, exercise, index);
-        preview.setOnClickListener(unused -> {
-            Intent intent = ExerciseVideoActivity.intent(context, exercise);
-            if (intent == null) {
-                Toast.makeText(context, "영상을 재생할 수 없어요.", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            if (!(context instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(intent);
-        });
+        InlineExerciseVideoView preview = playerFactory == null
+                ? new InlineExerciseVideoView(context, exercise, index)
+                : new InlineExerciseVideoView(context, exercise, index, playerFactory);
         add(card, preview, 12);
         if (!exercise.bodyPart.isEmpty() || !exercise.equipment.isEmpty()) {
             LinearLayout chips = column(context);
