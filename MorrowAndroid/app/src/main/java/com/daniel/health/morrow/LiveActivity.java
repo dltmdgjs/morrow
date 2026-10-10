@@ -1,6 +1,7 @@
 package com.daniel.health.morrow;
 
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.*;
 import android.os.Bundle;
@@ -88,6 +89,12 @@ public final class LiveActivity extends AppCompatActivity {
     }
     @Override protected void onStop(){dismissChatRooms();if(recordCalendar!=null){recordCalendar.dismiss();recordCalendar=null;}if(state!=null)state.setVisible(false);if(networkRegistered){try{connectivity.unregisterNetworkCallback(network);}catch(RuntimeException ignored){}networkRegistered=false;}super.onStop();}
     @Override protected void onDestroy(){coachAnswers.clear();super.onDestroy();}
+    @Override public void onConfigurationChanged(@androidx.annotation.NonNull Configuration configuration){
+        super.onConfigurationChanged(configuration);
+        // Rotation resizes the existing view tree; do not re-render, reload, or replace the
+        // composer/answer cards while the same native video is playing in its fullscreen window.
+        if(root!=null){ViewCompat.requestApplyInsets(root);root.requestLayout();}
+    }
     private void auth(){dismissChatRooms();startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();}
     private void tab(int value){if(scroll!=null)state.scroll[state.tab]=scroll.getScrollY();state.tab=value;renderedTab=-1;render();}
     private void render(){

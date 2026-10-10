@@ -5,6 +5,7 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Handler;
@@ -70,11 +71,21 @@ public final class InlineExerciseVideoView extends FrameLayout {
     private Dialog fullscreenDialog;
     private PlayerView fullscreenPlayerView;
     private FrameLayout fullscreenRoot;
+    private ExerciseVideoOrientation fullscreenOrientation;
+    private int fullscreenEntryOrientation = Configuration.ORIENTATION_UNDEFINED;
+    private int pendingInlineOrientation = Configuration.ORIENTATION_UNDEFINED;
     private OneShotPreDrawListener inlineRestoreDraw;
     private boolean awaitingInlineLayout;
     private long playbackPosition;
     private boolean observingLifecycle;
     private ViewTreeObserver observedTree;
+
+    private final Runnable orientationRestoreTimeout = () -> {
+        // Auto-rotation/multi-window can choose a different result or ignore a request. Never
+        // suppress the viewport check indefinitely; lifecycle/detach checks were never deferred.
+        pendingInlineOrientation = Configuration.ORIENTATION_UNDEFINED;
+        if (player != null && fullscreenDialog == null) awaitInlineLayout();
+    };
 
     private final Runnable detachedCleanup = () -> {
         if (!isAttachedToWindow()) suspendPlayback();
@@ -200,6 +211,19 @@ public final class InlineExerciseVideoView extends FrameLayout {
         // Detaching a View also dispatches GONE before onDetachedFromWindow. Defer this check so
         // a same-frame reparent keeps playback; lifecycle pause still releases immediately.
         if (isAttachedToWindow() && visibility != VISIBLE) scheduleVisibilityCheck();
+    }
+
+    @Override protected void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        // Both windows retain their view/player instances across the video-only rotation.
+        // Refresh safe areas and wait for the restored card's final viewport before suspending it.
+        if (fullscreenRoot != null) {
+            ViewCompat.requestApplyInsets(fullscreenRoot);
+            fullscreenRoot.requestLayout();
+        } else if (player != null) {
+            awaitInlineLayout();
+        }
+        ViewCompat.requestApplyInsets(getRootView());
     }
 
     private void playInPlace() {
@@ -336,6 +360,7 @@ public final class InlineExerciseVideoView extends FrameLayout {
 
     private void expandFullscreen() {
         if (player == null || fullscreenDialog != null || !canPlay()) return;
+        cancelInlineLayoutWait();
         Dialog dialog = new Dialog(getContext(), R.style.Theme_Morrow_ExerciseVideoFullscreen);
         FrameLayout root = new FrameLayout(dialog.getContext());
         root.setTag("exercise-fullscreen-root");
@@ -382,6 +407,10 @@ public final class InlineExerciseVideoView extends FrameLayout {
             PlayerView.switchTargetView(player, playerView, expanded);
             expanded.showController();
             updateKeepScreenOn(player.isPlaying());
+            // Acquire only after the fullscreen window/player transfer succeeded. The lease is
+            // owned by this window and returned by every dismiss, lifecycle, and error path.
+            fullscreenEntryOrientation = getResources().getConfiguration().orientation;
+            fullscreenOrientation = ExerciseVideoOrientation.enter(getContext());
         } catch (RuntimeException unavailable) {
             dismissFullscreen();
         }
@@ -399,9 +428,13 @@ public final class InlineExerciseVideoView extends FrameLayout {
         if (fullscreenDialog != dialog) return;
         PlayerView expanded = fullscreenPlayerView;
         FrameLayout root = fullscreenRoot;
+        ExerciseVideoOrientation orientation = fullscreenOrientation;
+        int entryOrientation = fullscreenEntryOrientation;
         fullscreenDialog = null;
         fullscreenPlayerView = null;
         fullscreenRoot = null;
+        fullscreenOrientation = null;
+        fullscreenEntryOrientation = Configuration.ORIENTATION_UNDEFINED;
         if (player != null) awaitingInlineLayout = true;
         if (root != null) root.setKeepScreenOn(false);
         if (expanded != null) {
@@ -410,14 +443,28 @@ public final class InlineExerciseVideoView extends FrameLayout {
         }
         if (player != null) playerView.showController();
         updateKeepScreenOn(player != null && player.isPlaying());
-        // The Dialog may have occluded a same-frame chat re-render. Measuring the restored host
-        // must precede checking its global visible rect, or a valid card is mistaken for offscreen.
+        // The orientation request is asynchronous. The first draw can still use the landscape
+        // viewport, where a card that was visible in portrait appears offscreen. Wait for the
+        // original configuration plus its layout, rather than releasing that valid player early.
+        if (player != null && orientation != null && entryOrientation != Configuration.ORIENTATION_UNDEFINED
+                && entryOrientation != getResources().getConfiguration().orientation) {
+            pendingInlineOrientation = entryOrientation;
+            main.removeCallbacks(orientationRestoreTimeout);
+            main.postDelayed(orientationRestoreTimeout, 2_000);
+        }
+        if (orientation != null) orientation.restore();
+        // Also covers same-frame chat reparenting and a no-op orientation restoration.
         if (player != null) awaitInlineLayout();
     }
 
     private void awaitInlineLayout() {
-        if (inlineRestoreDraw != null) inlineRestoreDraw.removeListener();
         awaitingInlineLayout = true;
+        if (pendingInlineOrientation != Configuration.ORIENTATION_UNDEFINED) {
+            if (getResources().getConfiguration().orientation != pendingInlineOrientation) return;
+            pendingInlineOrientation = Configuration.ORIENTATION_UNDEFINED;
+            main.removeCallbacks(orientationRestoreTimeout);
+        }
+        if (inlineRestoreDraw != null) inlineRestoreDraw.removeListener();
         if (!isAttachedToWindow()) return;
         inlineRestoreDraw = OneShotPreDrawListener.add(this, () -> {
             inlineRestoreDraw = null;
@@ -430,6 +477,8 @@ public final class InlineExerciseVideoView extends FrameLayout {
     }
 
     private void cancelInlineLayoutWait() {
+        main.removeCallbacks(orientationRestoreTimeout);
+        pendingInlineOrientation = Configuration.ORIENTATION_UNDEFINED;
         if (inlineRestoreDraw != null) inlineRestoreDraw.removeListener();
         inlineRestoreDraw = null;
         awaitingInlineLayout = false;
