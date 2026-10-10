@@ -7,4 +7,10 @@
         <item name="colorControlHighlight">#33FFFFFF</item>
         <item name="android:colorAccent">#7995FF</item>
     </style>
+    <!-- A same-Activity window: no navigation, forced rotation, or host window mutation. -->
+    <style name="Theme.Morrow.ExerciseVideoFullscreen" parent="Theme.Morrow.ExerciseVideo">
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">#0B1220</item>
+    </style>
 </resources>

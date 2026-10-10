@@ -49,6 +49,18 @@
                 android:contentDescription="@string/exercise_video_seek_forward"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 app:tint="#FFFFFF" />
+
+            <!-- Only inline chat players opt in; the legacy native Activity keeps this hidden. -->
+            <ImageButton
+                android:id="@+id/exercise_video_fullscreen"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:src="@drawable/ic_exercise_fullscreen_expand"
+                android:contentDescription="@string/exercise_video_fullscreen_expand"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:visibility="gone"
+                app:tint="#FFFFFF" />
         </LinearLayout>
 
         <LinearLayout

@@ -2,4 +2,6 @@
     <string name="exercise_video_seek_back">10초 뒤로</string>
     <string name="exercise_video_play_pause">재생 또는 일시정지</string>
     <string name="exercise_video_seek_forward">10초 앞으로</string>
+    <string name="exercise_video_fullscreen_expand">영상 전체화면</string>
+    <string name="exercise_video_fullscreen_collapse">채팅 카드로 돌아가기</string>
 </resources>
