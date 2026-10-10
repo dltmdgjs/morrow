@@ -100,6 +100,85 @@ class ChatIntentPlannerTest {
         assertThat(result.requiresKnowledge()).isFalse();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"한식", "한식이요", "한식으로 해줘", "편의점", "2번"})
+    void anAssistantMealChoicePreservesPersonalFoodCoachingAndRecordAccess(String selection) {
+        var result = planHistory(ChatScope.PERSONAL_HEALTH, List.of(
+                user("오늘 섭취 기록을 참고해서 다음 식사 메뉴를 추천해줘."),
+                assistant("원하시면 제가 “한식 / 편의점 / 배달” 중 하나로 딱 정해서 3개만 더 골라드릴게요."),
+                user(selection)));
+        assertThat(result.intent()).isEqualTo(ChatIntent.PERSONAL_COACHING);
+        assertThat(result.recordType()).isEqualTo(ChatIntentDecision.RecordType.FOOD);
+        assertThat(result.continuation()).isTrue();
+        assertThat(result.needsHealthTools()).isTrue();
+        assertThat(result.requiresKnowledge()).isFalse();
+        assertThat(result.resolvedQuestion()).contains("오늘 섭취 기록", selection);
+        assertThat(knowledge.planForChat(result).shouldSearch()).isFalse();
+    }
+
+    @Test void aChainOfAssistantChoicesThenAnotherRecommendationKeepsThePersonalFoodPurpose() {
+        var result = planHistory(ChatScope.PERSONAL_HEALTH, List.of(
+                user("이번 주 식단 기록 보고 저녁 메뉴 추천해줘."),
+                assistant("한식 / 편의점 / 배달 중 하나를 골라 주세요."), user("한식"),
+                assistant("덮밥 / 국밥 중 하나를 골라 주세요."), user("국밥"),
+                assistant("채소와 단백질을 함께 담은 국밥을 추천해요."), user("그럼 다른 거 추천해줘")));
+        assertThat(result.intent()).isEqualTo(ChatIntent.PERSONAL_COACHING);
+        assertThat(result.recordType()).isEqualTo(ChatIntentDecision.RecordType.FOOD);
+        assertThat(result.continuation()).isTrue();
+        assertThat(result.needsHealthTools()).isTrue();
+        assertThat(result.requiresKnowledge()).isFalse();
+        assertThat(result.resolvedQuestion()).contains("이번 주 식단 기록", "한식", "국밥", "다른 거");
+    }
+
+    @Test void generalExerciseChoicesDoNotGainPrivateRecordAccess() {
+        var result = planHistory(ChatScope.HEALTH_GENERAL, List.of(user("오늘 할 운동 추천해줘."),
+                assistant("걷기 / 수영 / 러닝 중 하나를 골라 주세요."), user("수영")));
+        assertThat(result.intent()).isEqualTo(ChatIntent.CASUAL_COACHING);
+        assertThat(result.recordType()).isEqualTo(ChatIntentDecision.RecordType.EXERCISE);
+        assertThat(result.continuation()).isTrue();
+        assertThat(result.needsHealthTools()).isFalse();
+        assertThat(result.requiresKnowledge()).isFalse();
+    }
+
+    @Test void noAssistantChoiceMeansASelectionCannotInheritPersonalRecordAccess() {
+        var result = planHistory(ChatScope.HEALTH_GENERAL, List.of(
+                user("오늘 섭취 기록을 참고해서 다음 식사 메뉴를 추천해줘."), user("한식")));
+        assertThat(result.continuation()).isFalse();
+        assertThat(result.needsHealthTools()).isFalse();
+        assertThat(result.requiresKnowledge()).isFalse();
+        assertThat(planHistory(ChatScope.UNCERTAIN, List.of(user("한식"))).intent()).isEqualTo(ChatIntent.UNKNOWN);
+    }
+
+    @Test void aDescriptiveAssistantListDoesNotPreservePersonalCoaching() {
+        var result = planHistory(ChatScope.HEALTH_GENERAL, List.of(
+                user("오늘 섭취 기록을 참고해서 다음 식사 메뉴를 추천해줘."),
+                assistant("한식 / 편의점 / 배달은 식사를 마련할 수 있는 방법입니다."), user("한식")));
+        assertThat(result.continuation()).isFalse();
+        assertThat(result.needsHealthTools()).isFalse();
+        assertThat(result.requiresKnowledge()).isFalse();
+    }
+
+    @Test void anInterveningNonHealthUserTurnBreaksTheChoicePurpose() {
+        var result = planHistory(ChatScope.HEALTH_GENERAL, List.of(
+                user("오늘 섭취 기록을 참고해서 다음 식사 메뉴를 추천해줘."),
+                assistant("한식 / 편의점 / 배달 중 하나를 골라 주세요."), user("다익스트라 알려줘."),
+                assistant("한식 / 편의점 / 배달 중 하나를 골라 주세요."), user("한식")));
+        assertThat(result.continuation()).isFalse();
+        assertThat(result.needsHealthTools()).isFalse();
+        assertThat(result.requiresKnowledge()).isFalse();
+    }
+
+    @Test void blockedScopeDecisionsStillWinOverAnOfferedAssistantChoice() {
+        for (ChatScope blocked : List.of(ChatScope.OUT_OF_SCOPE, ChatScope.MEDICAL_HIGH_RISK, ChatScope.UNCERTAIN)) {
+            var result = planHistory(blocked, List.of(
+                    user("오늘 섭취 기록을 참고해서 다음 식사 메뉴를 추천해줘."),
+                    assistant("한식 / 편의점 / 배달 중 하나를 골라 주세요."), user("한식")));
+            assertThat(result.intent()).as("scope=%s", blocked).isEqualTo(ChatIntent.UNKNOWN);
+            assertThat(result.continuation()).isFalse();
+            assertThat(result.needsHealthTools()).isFalse();
+        }
+    }
+
     @Test void aNewTopicBreaksTheChainBeforeAHealthLookingFollowup() {
         var result = plan(ChatScope.HEALTH_GENERAL, "근력 운동 공식 권장 기준을 알려줘", "다익스트라 알려줘", "그럼 몇 번?");
         assertThat(result.continuation()).isFalse();
@@ -119,7 +198,14 @@ class ChatIntentPlannerTest {
     }
 
     private ChatIntentDecision plan(ChatScope scope, String... turns) {
-        return planner.plan(java.util.Arrays.stream(turns).map(s -> new ChatMessageContext(ChatMessageRole.USER, s)).toList(),
+        return planHistory(scope, java.util.Arrays.stream(turns).map(ChatIntentPlannerTest::user).toList());
+    }
+
+    private ChatIntentDecision planHistory(ChatScope scope, List<ChatMessageContext> history) {
+        return planner.plan(history,
                 new ScopeDecision(scope, ScopeDecision.Source.FAST_RULE, ScopeDecision.ReasonCode.GENERAL_HEALTH, 0, 0, 0));
     }
+
+    private static ChatMessageContext user(String text) { return new ChatMessageContext(ChatMessageRole.USER, text); }
+    private static ChatMessageContext assistant(String text) { return new ChatMessageContext(ChatMessageRole.ASSISTANT, text); }
 }
