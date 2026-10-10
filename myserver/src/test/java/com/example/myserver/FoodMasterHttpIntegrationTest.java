@@ -76,7 +76,7 @@ class FoodMasterHttpIntegrationTest {
     }
 
     @Test
-    void createAndUpdateFromMasterUseServerCalculatedNutrition() throws Exception {
+    void createCalculatesNutritionAndSameFoodUpdateScalesItsSavedSnapshot() throws Exception {
         String createResponse = mvc.perform(post("/api/members/{memberId}/foods/from-master", memberId)
                         .with(asMember(memberId))
                         .contentType(MediaType.APPLICATION_JSON)
@@ -96,7 +96,7 @@ class FoodMasterHttpIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body(master.getId(), "200")))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.calories").value(330))
+                .andExpect(jsonPath("$.calories").value(331))
                 .andExpect(jsonPath("$.protein").value(62));
 
         mvc.perform(put("/api/members/{memberId}/foods/{id}/from-master", otherId, recordId)
