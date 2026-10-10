@@ -21,6 +21,8 @@ android {
         versionName '0.8.0-weight-scale'
         manifestPlaceholders = [MAPS_API_KEY: mapsKey]
         buildConfigField 'boolean', 'MAPS_CONFIGURED', mapsKey.trim().isEmpty() ? 'false' : 'true'
+        // Rollout is opt-in. Server has an independent default-off guard too.
+        buildConfigField 'boolean', 'MEAL_GUIDANCE_ENABLED', (project.findProperty('morrowMealGuidanceEnabled') ?: 'false').toString().toBoolean() ? 'true' : 'false'
         buildConfigField 'String', 'GOOGLE_WEB_CLIENT_ID', quotedGoogleWebClientId
         buildConfigField 'boolean', 'GOOGLE_LOGIN_CONFIGURED', googleWebClientId.endsWith('.apps.googleusercontent.com') ? 'true' : 'false'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'

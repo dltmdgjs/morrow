@@ -35,6 +35,7 @@ import retrofit2.converter.gson.GsonConverterFactory;
  */
 public final class HealthGateway {
     public static final int MENU_COMPARISON_CONSENT_VERSION = 1;
+    public static final int MEAL_GUIDANCE_CONSENT_VERSION = 1;
     public interface Callback<T> {
         void onSuccess(T value);
         void onError(ApiError error);
@@ -56,13 +57,20 @@ public final class HealthGateway {
     private final HttpUrl baseUrl;
     private final AtomicLong authenticationAttempt = new AtomicLong();
     private final AtomicLong menuComparisonGeneration = new AtomicLong();
+    private final AtomicLong mealGuidanceGeneration = new AtomicLong();
     private final Object authenticationLock = new Object();
     private volatile boolean menuComparisonConsentBlocked;
+    private volatile boolean mealGuidanceConsentBlocked;
 
     /** In-memory tag only. Never serialized into a URL, JSON request, log or saved state. */
     static final class MenuComparisonScope {
         private final BooleanSupplier validity;
         MenuComparisonScope(BooleanSupplier validity) { this.validity = validity; }
+        boolean valid() { return validity.getAsBoolean(); }
+    }
+    static final class MealGuidanceScope {
+        private final BooleanSupplier validity;
+        MealGuidanceScope(BooleanSupplier validity) { this.validity = validity; }
         boolean valid() { return validity.getAsBoolean(); }
     }
 
@@ -96,6 +104,9 @@ public final class HealthGateway {
                     MenuComparisonScope consent = chain.request().tag(MenuComparisonScope.class);
                     if (consent != null && !consent.valid())
                         throw new IOException("Menu comparison consent changed before network exchange");
+                    MealGuidanceScope guidance = chain.request().tag(MealGuidanceScope.class);
+                    if (guidance != null && !guidance.valid())
+                        throw new IOException("Meal guidance consent changed before network exchange");
                     return chain.proceed(chain.request());
                 }).build();
         api = retrofit(authenticatedClient).create(HealthApi.class);
@@ -121,6 +132,50 @@ public final class HealthGateway {
         return !menuComparisonConsentBlocked && current != null
                 && current.refreshExpiresAt > System.currentTimeMillis()
                 && current.menuComparisonConsentVersion == MENU_COMPARISON_CONSENT_VERSION;
+    }
+
+    public boolean hasMealGuidanceConsent() {
+        SessionSnapshot current = store.current();
+        return !mealGuidanceConsentBlocked && current != null
+                && current.refreshExpiresAt > System.currentTimeMillis()
+                && current.mealGuidanceConsentVersion == MEAL_GUIDANCE_CONSENT_VERSION;
+    }
+
+    public boolean hasMealGuidanceDecision() {
+        SessionSnapshot current = store.current();
+        return current != null && current.refreshExpiresAt > System.currentTimeMillis()
+                && current.mealGuidanceConsentVersion != 0;
+    }
+
+    public boolean grantMealGuidanceConsent() { return setMealGuidanceConsent(MEAL_GUIDANCE_CONSENT_VERSION); }
+    public boolean revokeMealGuidanceConsent() { return setMealGuidanceConsent(-1); }
+    public boolean declineMealGuidanceConsent() { return setMealGuidanceConsent(-1); }
+
+    public BooleanSupplier mealGuidanceValidity() {
+        final long generation = mealGuidanceGeneration.get();
+        final BooleanSupplier session = sessionValidity();
+        return () -> generation == mealGuidanceGeneration.get() && session.getAsBoolean() && hasMealGuidanceConsent();
+    }
+
+    private boolean setMealGuidanceConsent(int version) {
+        synchronized (authenticationLock) {
+            SessionSnapshot current = store.current();
+            if (current == null || current.refreshExpiresAt <= System.currentTimeMillis()) {
+                invalidateMealGuidance();
+                return version == -1;
+            }
+            if (version == MEAL_GUIDANCE_CONSENT_VERSION && hasMealGuidanceConsent()) return true;
+            invalidateMealGuidance();
+            try {
+                boolean saved = store.updateMealGuidanceConsent(current, version);
+                mealGuidanceConsentBlocked = !saved;
+                return saved;
+            } catch (RuntimeException unavailable) {
+                mealGuidanceConsentBlocked = true;
+                try { store.clearIfCurrent(current); } catch (RuntimeException ignored) { }
+                return false;
+            }
+        }
     }
 
     /** Explicit UI agreement only; ordinary search and authentication never call this method. */
@@ -567,8 +622,38 @@ public final class HealthGateway {
     /** Saved health records are resolved on our server, never appended to Places requests. */
     public Call<?> nearbyRestaurantRecommendations(double latitude, double longitude, int radiusMeters, int maxResults,
                                                    Callback<JsonObject> callback) {
-        return withSession(callback, scope -> api.nearbyRestaurantRecommendations(scope.memberId,
-                nearbyRequest(latitude, longitude, radiusMeters, maxResults), scope));
+        return nearbyRestaurantRecommendations(latitude, longitude, radiusMeters, maxResults, true, callback);
+    }
+
+    /** Consent marker only: the health summary is resolved by our server, never by Google. */
+    public Call<?> nearbyRestaurantRecommendations(double latitude, double longitude, int radiusMeters, int maxResults,
+                                                   boolean allowMealGuidance, Callback<JsonObject> callback) {
+        synchronized (authenticationLock) {
+            if (!allowMealGuidance || !hasMealGuidanceConsent())
+                return withSession(callback, scope -> api.nearbyRestaurantRecommendations(scope.memberId,
+                        nearbyRequest(latitude, longitude, radiusMeters, maxResults), scope));
+            SessionSnapshot scope = store.current();
+            JsonObject body;
+            try { body = nearbyRequest(latitude, longitude, radiusMeters, maxResults); }
+            catch (RuntimeException invalid) { return reject(callback, new ApiError(400, "INVALID_INPUT", "검색 위치와 반경을 확인해 주세요.")); }
+            body.addProperty("mealGuidanceConsentVersion", MEAL_GUIDANCE_CONSENT_VERSION);
+            final long generation = mealGuidanceGeneration.get();
+            final BooleanSupplier valid = mealGuidanceValidity();
+            MealGuidanceScope consent = new MealGuidanceScope(valid);
+            Callback<JsonObject> guarded = new Callback<JsonObject>() {
+                @Override public void onSuccess(JsonObject value) {
+                    synchronized (authenticationLock) { if (consent.valid()) callback.onSuccess(value); }
+                }
+                @Override public void onError(ApiError error) {
+                    synchronized (authenticationLock) {
+                        if (consent.valid()) callback.onError(error);
+                        else if (mealGuidanceGeneration.get() == generation && store.current() == null)
+                            callback.onError(ApiError.unauthorized());
+                    }
+                }
+            };
+            return enqueue(api.guidedNearbyRestaurantRecommendations(scope.memberId, body, scope, consent), scope, guarded, false, null);
+        }
     }
 
     /** Official-menu references only. The server resolves nutrition and the account's health summary. */
@@ -698,6 +783,14 @@ public final class HealthGateway {
             if (call.request().tag(MenuComparisonScope.class) != null) call.cancel();
         for (okhttp3.Call call : authenticatedClient.dispatcher().runningCalls())
             if (call.request().tag(MenuComparisonScope.class) != null) call.cancel();
+    }
+
+    private void invalidateMealGuidance() {
+        mealGuidanceGeneration.incrementAndGet();
+        for (okhttp3.Call call : authenticatedClient.dispatcher().queuedCalls())
+            if (call.request().tag(MealGuidanceScope.class) != null) call.cancel();
+        for (okhttp3.Call call : authenticatedClient.dispatcher().runningCalls())
+            if (call.request().tag(MealGuidanceScope.class) != null) call.cancel();
     }
 
     private void cancelScope(SessionSnapshot scope) {

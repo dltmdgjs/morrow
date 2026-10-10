@@ -37,6 +37,10 @@ final class AndroidSessionStore implements SessionStore {
                 else if (current.menuComparisonConsentVersion != 0
                         && current.menuComparisonConsentVersion != HealthGateway.MENU_COMPARISON_CONSENT_VERSION)
                     current = current.withMenuComparisonConsent(0);
+                if (current != null && current.mealGuidanceConsentVersion != -1
+                        && current.mealGuidanceConsentVersion != 0
+                        && current.mealGuidanceConsentVersion != HealthGateway.MEAL_GUIDANCE_CONSENT_VERSION)
+                    current = current.withMealGuidanceConsent(0);
             } catch (Exception invalid) {
                 // Key invalidation, changed API origin or corrupt storage requires a fresh login.
                 clear();
@@ -61,7 +65,8 @@ final class AndroidSessionStore implements SessionStore {
 
     @Override public synchronized boolean replaceIfCurrent(SessionSnapshot expected, SessionSnapshot next) {
         if (current == null || !current.sameTokens(expected) || !current.sameSession(next)) return false;
-        replace(next.withMenuComparisonConsent(current.menuComparisonConsentVersion));
+        replace(next.withMenuComparisonConsent(current.menuComparisonConsentVersion)
+                .withMealGuidanceConsent(current.mealGuidanceConsentVersion));
         return true;
     }
 

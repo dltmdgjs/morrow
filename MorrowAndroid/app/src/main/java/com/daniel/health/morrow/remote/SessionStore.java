@@ -9,7 +9,23 @@ interface SessionStore {
         synchronized (this) {
             SessionSnapshot latest = current();
             if (latest == null || !latest.sameTokens(expected) || !latest.sameSession(next)) return false;
-            return replaceIfCurrent(latest, next.withMenuComparisonConsent(latest.menuComparisonConsentVersion));
+            return replaceIfCurrent(latest, next.withMenuComparisonConsent(latest.menuComparisonConsentVersion)
+                    .withMealGuidanceConsent(latest.mealGuidanceConsentVersion));
+        }
+    }
+    /** Automatic meal guidance is a separate purpose, never granted by manual menu comparison. */
+    default boolean updateMealGuidanceConsent(SessionSnapshot expected, int version) {
+        synchronized (this) {
+            SessionSnapshot latest = current();
+            if (latest == null || !latest.sameSession(expected)
+                    || latest.refreshExpiresAt <= System.currentTimeMillis()) return false;
+            try {
+                replace(latest.withMealGuidanceConsent(version));
+                return true;
+            } catch (RuntimeException unavailable) {
+                clear();
+                return false;
+            }
         }
     }
     /** Account/session-scoped, synchronous permission update. A failed write fails closed. */
