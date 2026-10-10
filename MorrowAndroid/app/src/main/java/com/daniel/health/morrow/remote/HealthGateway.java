@@ -483,6 +483,11 @@ public final class HealthGateway {
         return withSession(callback, scope -> api.chatStatus(scope.memberId, id(id), scope));
     }
 
+    /** Optional references for an assistant reply. The server resolves room ownership from its ID. */
+    public Call<?> exerciseGuides(long assistantMessageId, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.exerciseGuides(scope.memberId, id(assistantMessageId), scope));
+    }
+
     public Call<?> retryChat(long id, Callback<JsonObject> callback) {
         return withSession(callback, scope -> api.retryChat(scope.memberId, id(id), scope));
     }

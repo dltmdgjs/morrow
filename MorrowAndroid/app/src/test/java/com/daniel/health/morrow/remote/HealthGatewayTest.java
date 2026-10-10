@@ -102,6 +102,18 @@ public final class HealthGatewayTest {
         assertEquals("Bearer fixture-access", request.getHeader("Authorization"));
     }
 
+    @Test public void exerciseGuideLookupIsReadOnlyAndScopedToTheAssistantIdAndCurrentAccount() throws Exception {
+        seed(); server.enqueue(json("{\"status\":\"NO_MATCH\",\"exercises\":[]}"));
+        Result<JsonObject> result = new Result<>(); gateway.exerciseGuides(42, result);
+        assertEquals("NO_MATCH", result.success().get("status").getAsString());
+        RecordedRequest request = take(); assertEquals("GET", request.getMethod());
+        assertEquals("/api/members/17/chat/messages/42/exercise-guides", request.getPath());
+        assertEquals("Bearer fixture-access", request.getHeader("Authorization"));
+        assertEquals(0, request.getBodySize());
+        Result<JsonObject> invalid = new Result<>(); gateway.exerciseGuides(0, invalid);
+        assertEquals(400, invalid.failure().status); assertEquals(1, server.getRequestCount());
+    }
+
     @Test public void profileAllowsOmittedCurrentWeightAndRefreshesSanitizedCache() throws Exception {
         seed(); JsonObject profile = member(17); profile.addProperty("name", "수정한 이름");
         profile.addProperty("profileCompleted", true);

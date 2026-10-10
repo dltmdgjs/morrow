@@ -70,6 +70,8 @@ interface HealthApi {
             @Body JsonObject body, @Tag SessionSnapshot scope);
     @GET("api/members/{member}/chat/messages/{id}/status") Call<JsonObject> chatStatus(
             @Path("member") long member, @Path("id") long id, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/chat/messages/{id}/exercise-guides") Call<JsonObject> exerciseGuides(
+            @Path("member") long member, @Path("id") long id, @Tag SessionSnapshot scope);
     @POST("api/members/{member}/chat/messages/{id}/retry") Call<JsonObject> retryChat(
             @Path("member") long member, @Path("id") long id, @Tag SessionSnapshot scope);
     @GET("api/members/{member}/chat/rooms") Call<JsonObject> rooms(@Path("member") long member,

@@ -17,6 +17,7 @@
 - debug 서버 주소는 에뮬레이터용 `http://10.0.2.2:8080/`입니다. 실기기와 배포 주소는 [앱 안내](MorrowAndroid/README.md)의 별도 설정을 사용합니다.
 - 서버는 `myserver/`에서 JDK17로 실행합니다. MySQL과 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, 32바이트 이상 서명 재료를 담은 `JWT_SECRET`을 본인 실행 환경에 설정하세요. 실제 값은 Git이나 채팅에 올리지 않습니다.
 - AI와 Places는 기본 비활성입니다. 별도 활성화에는 본인 키·결제·할당량 설정이 필요합니다. [Google 설정과 비용 안내](MorrowAndroid/GOOGLE_MAPS_SETUP.md)를 확인하세요.
+- 코치의 국민체력100 운동 자세 영상은 별도 활성화합니다. 인증키를 서버에만 등록하는 방법은 [운동 영상 설정 안내](myserver/EXERCISE_GUIDES.md)를 확인하세요.
 - 기존 MySQL의 정식 배포는 백업·마이그레이션 절차를 따르세요. 소스 등록 작업은 서버 재시작이나 DB 변경을 수행하지 않습니다.
 
 ### 음식·운동 데이터는 별도 준비
