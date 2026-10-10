@@ -105,6 +105,12 @@ public final class IconView extends View {
                 line(canvas, 12, 5, 12, 19);
                 line(canvas, 5, 12, 19, 12);
                 break;
+            case "list":
+                for (int y=6; y<=18; y+=6) {
+                    line(canvas, 4, y, 5, y);
+                    line(canvas, 9, y, 20, y);
+                }
+                break;
             case "arrow":
                 line(canvas, 4, 12, 20, 12);
                 path.moveTo(14, 6);

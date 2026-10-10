@@ -3,12 +3,17 @@ package com.daniel.health.morrow;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.SystemClock;
 import android.text.Layout;
 import android.view.ContextThemeWrapper;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import androidx.lifecycle.ViewModelProvider;
@@ -28,6 +33,7 @@ import java.io.FileOutputStream;
 import java.net.InetAddress;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import okhttp3.mockwebserver.MockWebServer;
@@ -122,6 +128,26 @@ public final class MissionCollectionUiTest {
         assertNoRecordOrLegacyMutation();
         assertEquals(0, responses.ensures.get());
         assertEquals(0, responses.completes.get());
+    }
+
+    @Test public void missionsOnlyAppearAtTheBottomOfCoachHomeNotOnToday() {
+        launch();
+        scenario.onActivity(activity -> {
+            assertEquals(2, state(activity).tab);
+            assertFalse(state(activity).chatOpen);
+            View mission = root(activity).findViewWithTag("mission-collection");
+            assertNotNull(mission);
+            ViewGroup page = (ViewGroup) mission.getParent();
+            assertSame("The mission card must be the last coach-home section", mission,
+                    page.getChildAt(page.getChildCount() - 1));
+            assertTrue(containsText(mission, "오늘의 미션"));
+            assertFalse(containsText(mission, "오늘의 실천"));
+            View navigation = root(activity).findViewWithTag("nav-today");
+            assertNotNull(navigation);assertTrue(navigation.performClick());
+            assertEquals(0, state(activity).tab);
+            assertNull(root(activity).findViewWithTag("mission-collection"));
+        });
+        assertNoRecordOrLegacyMutation();
     }
 
     @Test public void lastItemsDetailsExplainTheActionAndCompleteOnlyThatItemWithoutOpeningAnEditor() throws Exception {
@@ -221,30 +247,17 @@ public final class MissionCollectionUiTest {
 
     @Test public void fiveItemViewAt320DpAndLargeFontKeepsProgressGroupsAndActionsReadable() throws Exception {
         // Layout-only companion: MainActivity hosts the production view with synthetic data.
-        // The actual LiveActivity/gateway journeys are the five tests above.
+        // Actual LiveActivity/gateway journeys above exercise the coach-home entry point.
         AtomicReference<MissionCollectionView> view = new AtomicReference<>();
         AtomicInteger details = new AtomicInteger(), completes = new AtomicInteger(), retries = new AtomicInteger();
+        MissionCollectionView.Listener listener = new MissionCollectionView.Listener() {
+            public void onDetails(MissionCollection.Item item) { details.incrementAndGet(); }
+            public void onComplete(MissionCollection.Item item) { completes.incrementAndGet(); }
+            public void onRetry() { retries.incrementAndGet(); }
+        };
         try (ActivityScenario<MainActivity> host = ActivityScenario.launch(MainActivity.class)) {
             host.onActivity(activity -> {
-                DesignUi.Screen screen = DesignUi.screen(activity);
-                screen.content.setPadding(DesignUi.dp(activity, 16), DesignUi.dp(activity, 16),
-                        DesignUi.dp(activity, 16), DesignUi.dp(activity, 16));
-                FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(DesignUi.dp(activity, 320), DesignUi.dp(activity, 480));
-                params.gravity = Gravity.CENTER_HORIZONTAL;
-                screen.scroll.setLayoutParams(params);
-                Configuration configuration = new Configuration(activity.getResources().getConfiguration());
-                configuration.fontScale = 1.8f;
-                ContextThemeWrapper fontContext = new ContextThemeWrapper(activity, activity.getTheme());
-                fontContext.applyOverrideConfiguration(configuration);
-                MissionCollectionView card = new MissionCollectionView(fontContext);
-                card.update(MissionCollection.parse(MissionCollectionFixture.collection(responses.day.get(), 3, 2)),
-                        false, 0, "", false, new MissionCollectionView.Listener() {
-                            public void onDetails(MissionCollection.Item item) { details.incrementAndGet(); }
-                            public void onComplete(MissionCollection.Item item) { completes.incrementAndGet(); }
-                            public void onRetry() { retries.incrementAndGet(); }
-                        });
-                DesignUi.add(screen.content, card, 0);
-                view.set(card);
+                view.set(showCard(activity, 1.8f, MissionCollectionFixture.collection(responses.day.get(), 3, 2), listener));
             });
             idle();
             host.onActivity(activity -> {
@@ -263,13 +276,35 @@ public final class MissionCollectionUiTest {
                     assertTrue(words.getRight() <= action.getLeft());
                     assertTrue(action.getRight() <= row.getWidth());
                     assertTrue(words.getWidth() > 0 && action.getWidth() > 0);
-                    assertTextFits(action);
+                    assertCompactAction(action);
                     assertTrue(action.isEnabled());
-                    assertTrue(words.getContentDescription().toString().contains("실천 상세"));
+                    assertTrue(words.getContentDescription().toString().contains("미션 상세"));
                 }
             });
             onView(withTagValue(is((Object) "mission-complete-105"))).perform(scrollTo(), click());
             captureIfRequested("04-five-items-320dp-large-font.png");
+            host.onActivity(activity -> view.get().update(
+                    MissionCollection.parse(MissionCollectionFixture.collection(responses.day.get(), 3, 2)),
+                    true, 105, "", false, listener));
+            idle();
+            host.onActivity(activity -> {
+                TextView busy = view.get().findViewWithTag("mission-complete-105");
+                assertEquals(activity.getString(R.string.mission_completing), busy.getText().toString());
+                assertFalse(busy.isEnabled());assertCompactAction(busy);
+            });
+            JsonObject completed = MissionCollectionFixture.collection(responses.day.get(), 3, 2);
+            completed.getAsJsonArray("items").get(4).getAsJsonObject().addProperty("status", "COMPLETED");
+            completed.getAsJsonArray("items").get(4).getAsJsonObject().addProperty("completedAt", "2026-10-09T03:00:00Z");
+            completed.addProperty("completedCount", 1);completed.addProperty("dailyRewardAwarded", true);
+            host.onActivity(activity -> view.get().update(MissionCollection.parse(completed), false, 0, "", false, listener));
+            idle();
+            host.onActivity(activity -> {
+                TextView done = view.get().findViewWithTag("mission-complete-105");
+                assertEquals(activity.getString(R.string.mission_done), done.getText().toString());
+                assertFalse(done.isEnabled());assertCompactAction(done);
+                assertTextFits(view.get().findViewWithTag("mission-reward"));
+                assertRows(view.get(), 101, 102, 103, 104, 105);
+            });
             assertEquals(1, completes.get());
             assertEquals(0, details.get());
             assertEquals(0, retries.get());
@@ -278,9 +313,100 @@ public final class MissionCollectionUiTest {
         assertNoRecordOrLegacyMutation();
     }
 
+    @Test public void a32DpPillKeeps48DpTouchAndAccessibilityActionsAboveAndBelowItsSurface() {
+        AtomicReference<MissionCollectionView> card = new AtomicReference<>();
+        AtomicInteger completes = new AtomicInteger();AtomicLong selectedId = new AtomicLong();
+        MissionCollectionView.Listener listener = new MissionCollectionView.Listener() {
+            public void onDetails(MissionCollection.Item item) { fail("Padding touch must not open details"); }
+            public void onComplete(MissionCollection.Item item) { completes.incrementAndGet();selectedId.set(item.id); }
+            public void onRetry() { fail("Padding touch must not retry"); }
+        };
+        try (ActivityScenario<MainActivity> host = ActivityScenario.launch(MainActivity.class)) {
+            host.onActivity(activity -> card.set(showCard(activity, 1f,
+                    MissionCollectionFixture.collection(responses.day.get(), 3, 0), listener)));
+            idle();
+            host.onActivity(activity -> {
+                assertTrue("Three compact mission rows should fit comfortably in the small host",
+                        card.get().getHeight() <= DesignUi.dp(activity, 330));
+                for (long id = 101; id <= 103; id++) {
+                    TextView action = card.get().findViewWithTag("mission-complete-" + id);
+                    assertCompactAction(action);
+                    assertEquals(DesignUi.dp(activity, 48), action.getHeight());
+                    assertTrue("The visible pill should be 32dp, allowing density rounding",
+                            Math.abs(DesignUi.dp(activity, 32) - surfaceBounds(action).height()) <= 1);
+                    View row = card.get().findViewWithTag("mission-item-" + id);
+                    assertTrue("Row spacing must stay compact", row.getHeight() <= DesignUi.dp(activity, 64));
+                }
+                TextView action = card.get().findViewWithTag("mission-complete-102");
+                tapLocal(action, DesignUi.dp(activity, 1));
+            });
+            idle();assertEquals(1, completes.get());assertEquals(102L, selectedId.get());
+            host.onActivity(activity -> {
+                TextView action = card.get().findViewWithTag("mission-complete-102");
+                tapLocal(action, action.getHeight() - DesignUi.dp(activity, 1));
+            });
+            idle();assertEquals(2, completes.get());assertEquals(102L, selectedId.get());
+            host.onActivity(activity -> {
+                TextView action = card.get().findViewWithTag("mission-complete-103");
+                AccessibilityNodeInfo info = action.createAccessibilityNodeInfo();
+                assertEquals("android.widget.Button", info.getClassName().toString());
+                assertTrue(info.isClickable());assertTrue(info.isEnabled());info.recycle();
+                assertTrue(action.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null));
+            });
+            idle();assertEquals(3, completes.get());assertEquals(103L, selectedId.get());
+        }
+        assertEquals(0, responses.completes.get());assertNoRecordOrLegacyMutation();
+    }
+
     private void launch() {
         scenario = ActivityScenario.launch(LiveActivity.class);
         awaitState(MissionCollectionUiTest::ready);
+        scenario.onActivity(activity -> {
+            assertEquals(0, state(activity).tab);
+            assertNull("Missions must no longer occupy the Today screen", root(activity).findViewWithTag("mission-collection"));
+            View coach = root(activity).findViewWithTag("nav-coach");
+            assertNotNull("Coach navigation needs a stable tag", coach);assertTrue(coach.performClick());
+        });
+        awaitState(value -> ready(value) && value.tab == 2 && !value.chatOpen && !value.roomsLoading);
+    }
+
+    private static MissionCollectionView showCard(MainActivity activity, float fontScale, JsonObject collection,
+            MissionCollectionView.Listener listener) {
+        DesignUi.Screen screen = DesignUi.screen(activity);
+        screen.content.setPadding(DesignUi.dp(activity, 16), DesignUi.dp(activity, 16), DesignUi.dp(activity, 16), DesignUi.dp(activity, 16));
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(DesignUi.dp(activity, 320), DesignUi.dp(activity, 480));
+        params.gravity = Gravity.CENTER_HORIZONTAL;screen.scroll.setLayoutParams(params);
+        Configuration configuration = new Configuration(activity.getResources().getConfiguration());configuration.fontScale = fontScale;
+        ContextThemeWrapper context = new ContextThemeWrapper(activity, activity.getTheme());context.applyOverrideConfiguration(configuration);
+        MissionCollectionView card = new MissionCollectionView(context);
+        card.update(MissionCollection.parse(collection), false, 0, "", false, listener);DesignUi.add(screen.content, card, 0);
+        return card;
+    }
+
+    private static void assertCompactAction(TextView action) {
+        assertTrue("Use the mission-only button, not the shared 52dp primary action", action instanceof MissionCollectionView.MissionButton);
+        assertTrue("The button itself must retain a 48dp touch area", action.getHeight() >= DesignUi.dp(action.getContext(), 48));
+        Rect surface = surfaceBounds(action);
+        assertEquals(DesignUi.dp(action.getContext(), 8), surface.top);
+        assertEquals(action.getHeight() - DesignUi.dp(action.getContext(), 8), surface.bottom);
+        assertTrue("The visible pill must leave room for its label, allowing density rounding",
+                surface.height() >= DesignUi.dp(action.getContext(), 32) - 1);
+        assertTextFits(action);
+    }
+
+    private static Rect surfaceBounds(TextView action) {
+        assertTrue(action.getBackground() instanceof RippleDrawable);
+        RippleDrawable ripple = (RippleDrawable) action.getBackground();
+        assertTrue(ripple.getDrawable(0) instanceof InsetDrawable);
+        return new Rect(((InsetDrawable) ripple.getDrawable(0)).getDrawable().getBounds());
+    }
+
+    private static void tapLocal(View action, float y) {
+        long now = SystemClock.uptimeMillis();float x = action.getWidth() / 2f;
+        MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0);
+        MotionEvent up = MotionEvent.obtain(now, now + 10, MotionEvent.ACTION_UP, x, y, 0);
+        try { assertTrue(action.dispatchTouchEvent(down));assertTrue(action.dispatchTouchEvent(up)); }
+        finally { down.recycle();up.recycle(); }
     }
 
     private static boolean ready(LiveState value) {
