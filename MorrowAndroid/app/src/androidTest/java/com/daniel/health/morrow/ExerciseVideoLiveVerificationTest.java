@@ -3,9 +3,13 @@ package com.daniel.health.morrow;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.view.View;
 import android.widget.ImageView;
+import androidx.lifecycle.Lifecycle;
 import androidx.media3.common.Player;
 import androidx.media3.ui.PlayerView;
 import androidx.test.core.app.ActivityScenario;
@@ -19,6 +23,8 @@ import com.daniel.health.morrow.ui.DesignUi;
 import com.google.gson.JsonParser;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -28,8 +34,10 @@ import org.junit.runner.RunWith;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
-import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
+import static androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
+import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.*;
 
@@ -40,113 +48,125 @@ public final class ExerciseVideoLiveVerificationTest {
     private static final String VIDEO = "http://openapi.kspo.or.kr/web/video/0AUDLJ08S_00248.mp4";
     private static final String IMAGE = "http://openapi.kspo.or.kr/web/image/0AUDLJ08S_00248/0AUDLJ08S_00248_SC_00008.jpeg";
     private static final String TITLE = "공식 영상 연결 확인";
+    private static final String PLAYER = "exercise-inline-player-0";
 
-    @Test public void officialThumbnailOpensNativePlaybackAndRestoresPausedPositionAfterRotation() throws Exception {
+    @Test public void officialVideoPlaysInSameCardWithNativeControlsAndSafeLifecycle() throws Exception {
         Assume.assumeTrue("Public network verification is opt-in, not part of offline tests",
                 "true".equalsIgnoreCase(InstrumentationRegistry.getArguments().getString("verifyPublicExerciseMedia", "false")));
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         try (ActivityScenario<MainActivity> host = ActivityScenario.launch(MainActivity.class)) {
+            AtomicReference<MainActivity> sameActivity = new AtomicReference<>();
+            AtomicReference<CoachAnswerView> answer = new AtomicReference<>();
+            AtomicReference<DesignUi.Screen> screen = new AtomicReference<>();
+            AtomicReference<PlayerView> inlinePlayer = new AtomicReference<>();
+            List<Intent> navigationAttempts = new ArrayList<>();
             host.onActivity(activity -> {
-                DesignUi.Screen screen = DesignUi.screen(activity);
-                DesignUi.add(screen.content, DesignUi.text(activity, TITLE, 22, DesignUi.INK, true), 0);
-                DesignUi.add(screen.content, DesignUi.text(activity,
+                sameActivity.set(activity); screen.set(DesignUi.screen(activity));
+                // Capture accidental navigation while exercising the actual production native
+                // decoder, TLS client and public provider media without an authenticated account.
+                Context context = new ContextWrapper(activity) {
+                    @Override public void startActivity(Intent intent) { navigationAttempts.add(intent); }
+                };
+                DesignUi.add(screen.get().content, DesignUi.text(activity, TITLE, 22, DesignUi.INK, true), 0);
+                DesignUi.add(screen.get().content, DesignUi.text(activity,
                         "공식 미디어 재생 검사 · 사용자 기록이나 운동 처방이 아닙니다.", 12, DesignUi.MUTED, false), 8);
                 ExerciseGuides guides = ExerciseGuides.parse(JsonParser.parseString("{\"status\":\"READY\",\"exercises\":[{"
                         + "\"exerciseName\":\"팔 굽혀 펴기\",\"title\":\"팔굽혀펴기\","
                         + "\"videoUrl\":\"" + VIDEO + "\",\"imageUrl\":\"" + IMAGE + "\"}]}" ).getAsJsonObject());
-                DesignUi.add(screen.content, new CoachAnswerView(activity, "공식 영상에서 동작을 확인합니다.", guides, null), 14);
+                answer.set(new CoachAnswerView(context, "공식 영상에서 동작을 확인합니다.", guides, null));
+                DesignUi.add(screen.get().content, answer.get(), 14);
+                inlinePlayer.set(answer.get().findViewWithTag(PLAYER));
+                assertNotNull(inlinePlayer.get()); assertNull("Rendering must not autoplay", inlinePlayer.get().getPlayer());
             });
             await(() -> {
                 AtomicBoolean ready = new AtomicBoolean();
                 host.onActivity(activity -> {
-                    ImageView image = activity.getWindow().getDecorView().findViewWithTag("exercise-guide-thumbnail-0");
+                    ImageView image = answer.get().findViewWithTag("exercise-guide-thumbnail-0");
                     ready.set(image != null && image.getVisibility() == View.VISIBLE && image.getDrawable() != null);
                 });
                 return ready.get();
             }, 20_000, "Official preview did not appear");
+            onView(withTagValue(is("exercise-guide-video-0"))).perform(scrollTo());
             capture("13-exercise-thumbnail-live.png");
-            Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(ExerciseVideoActivity.class.getName(), null, false);
-            ExerciseVideoActivity video;
-            try {
-                onView(withTagValue(is("exercise-guide-video-0"))).perform(scrollTo(), click());
-                Activity opened = monitor.waitForActivityWithTimeout(10_000);
-                assertTrue("The card must open the app's player, not a browser", opened instanceof ExerciseVideoActivity);
-                video = (ExerciseVideoActivity) opened;
-            } finally { instrumentation.removeMonitor(monitor); }
-            await(() -> playerPlaying(video), 35_000, "Official video did not begin native playback");
-            instrumentation.runOnMainSync(() -> {
-                PlayerView view = video.getWindow().getDecorView().findViewWithTag("exercise-video-player");
-                view.showController();
+            onView(withTagValue(is("exercise-guide-video-0"))).perform(click());
+            await(() -> playerPlaying(inlinePlayer.get()), 35_000, "Official video did not begin inline native playback");
+            host.onActivity(activity -> {
+                assertSame("Playback must remain in the original chat host", sameActivity.get(), activity);
+                assertTrue("Playback must never start a browser or another Activity", navigationAttempts.isEmpty());
+                assertTrue(ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).contains(activity));
+                for (Activity current : ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)) {
+                    assertFalse(current instanceof ExerciseVideoActivity);
+                }
+                inlinePlayer.get().showController();
             });
-            await(() -> controlVisible(video, androidx.media3.ui.R.id.exo_play_pause), 5_000,
+            await(() -> controlVisible(inlinePlayer.get(), androidx.media3.ui.R.id.exo_play_pause), 5_000,
                     "Native play/pause control did not appear");
-            onView(withId(androidx.media3.ui.R.id.exo_play_pause)).perform(click());
-            await(() -> playerPaused(video), 5_000, "Native pause button did not pause playback");
+            nativeControl(androidx.media3.ui.R.id.exo_play_pause).perform(click());
+            await(() -> playerPaused(inlinePlayer.get()), 5_000, "Native pause button did not pause inline playback");
             AtomicLong paused = new AtomicLong();
-            instrumentation.runOnMainSync(() -> {
-                PlayerView view = video.getWindow().getDecorView().findViewWithTag("exercise-video-player");
-                Player player = view.getPlayer(); assertNotNull(player);
+            host.onActivity(activity -> {
+                Player player = inlinePlayer.get().getPlayer(); assertNotNull(player);
                 assertTrue(player.getDuration() > 1_000); assertNull(player.getPlayerError());
-                player.seekTo(5_000); paused.set(5_000);
-                view.showController();
+                player.seekTo(5_000); paused.set(5_000); inlinePlayer.get().showController();
             });
-            await(() -> playerPausedAt(video, paused.get()), 10_000, "Pause/seek did not take effect");
-            await(() -> controlVisible(video, androidx.media3.ui.R.id.exo_ffwd)
-                    && controlVisible(video, androidx.media3.ui.R.id.exo_rew)
-                    && controlVisible(video, androidx.media3.ui.R.id.exo_progress), 5_000,
-                    "Native seek buttons and progress bar did not appear");
-            onView(withId(androidx.media3.ui.R.id.exo_ffwd)).perform(click());
-            await(() -> playerPausedAt(video, 15_000), 5_000, "Forward button did not seek by 10 seconds");
-            onView(withId(androidx.media3.ui.R.id.exo_rew)).perform(click());
-            await(() -> playerPausedAt(video, paused.get()), 5_000, "Back button did not seek by 10 seconds");
-            instrumentation.waitForIdleSync();
-            capture("14-exercise-player-live.png");
-            instrumentation.runOnMainSync(video::recreate);
-            await(() -> {
-                AtomicBoolean restored = new AtomicBoolean();
-                instrumentation.runOnMainSync(() -> {
-                    ExerciseVideoActivity current = resumedPlayer();
-                    if (current == null || current == video) return;
-                    PlayerView view = current.getWindow().getDecorView().findViewWithTag("exercise-video-player");
-                    Player player = view.getPlayer();
-                    restored.set(player != null && player.getPlaybackState() == Player.STATE_READY
-                            && !player.getPlayWhenReady() && Math.abs(player.getCurrentPosition() - paused.get()) < 1_000);
-                });
-                return restored.get();
-            }, 25_000, "Paused position was not restored after recreation");
-            AtomicBoolean finished = new AtomicBoolean();
-            AtomicReference<PlayerView> closingView = new AtomicReference<>();
-            instrumentation.runOnMainSync(() -> {
-                ExerciseVideoActivity current = resumedPlayer(); assertNotNull(current);
-                closingView.set(current.getWindow().getDecorView().findViewWithTag("exercise-video-player"));
-                current.getWindow().getDecorView().findViewWithTag("exercise-video-back").performClick();
-                finished.set(current.isFinishing());
+            await(() -> playerPausedAt(inlinePlayer.get(), paused.get()), 10_000, "Pause/seek did not take effect");
+            await(() -> controlVisible(inlinePlayer.get(), androidx.media3.ui.R.id.exo_ffwd)
+                    && controlVisible(inlinePlayer.get(), androidx.media3.ui.R.id.exo_rew)
+                    && controlVisible(inlinePlayer.get(), androidx.media3.ui.R.id.exo_progress), 5_000,
+                    "Inline seek buttons and progress bar did not appear");
+            nativeControl(androidx.media3.ui.R.id.exo_ffwd).perform(click());
+            await(() -> playerPausedAt(inlinePlayer.get(), 15_000), 5_000, "Forward button did not seek by 10 seconds");
+            nativeControl(androidx.media3.ui.R.id.exo_rew).perform(click());
+            await(() -> playerPausedAt(inlinePlayer.get(), paused.get()), 5_000, "Back button did not seek by 10 seconds");
+            capture("14-exercise-inline-player-live.png");
+            host.moveToState(Lifecycle.State.CREATED);
+            await(() -> playerReleased(inlinePlayer.get()), 5_000, "Backgrounding did not release native playback");
+            host.moveToState(Lifecycle.State.RESUMED);
+            host.onActivity(activity -> {
+                assertNull("Returning to the chat must not restart audio without a tap", inlinePlayer.get().getPlayer());
+                assertSame(sameActivity.get(), activity); assertTrue(navigationAttempts.isEmpty());
             });
-            assertTrue(finished.get());
+            onView(withTagValue(is("exercise-guide-video-0"))).perform(scrollTo());
             await(() -> {
-                AtomicBoolean released = new AtomicBoolean();
-                instrumentation.runOnMainSync(() -> {
-                    released.set(closingView.get().getPlayer() == null && resumedPlayer() == null);
+                AtomicBoolean visible = new AtomicBoolean();
+                host.onActivity(activity -> {
+                    View preview = answer.get().findViewWithTag("exercise-guide-video-0");
+                    Rect bounds = new Rect();
+                    visible.set(activity.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED)
+                            && preview.isShown() && preview.getWindowVisibility() == View.VISIBLE
+                            && preview.getGlobalVisibleRect(bounds) && bounds.height() >= DesignUi.dp(activity, 48));
                 });
-                return released.get();
-            }, 10_000, "Playback continued after leaving the player");
+                return visible.get();
+            }, 5_000, "Foreground playback target did not become resumed and visible");
+            onView(withTagValue(is("exercise-guide-video-0"))).perform(click());
+            await(() -> playerPlaying(inlinePlayer.get()), 25_000, "Explicit resume did not restart native playback");
+            host.onActivity(activity -> {
+                assertTrue("Explicit resume should retain the paused position", inlinePlayer.get().getPlayer().getCurrentPosition() >= paused.get());
+                assertNull(inlinePlayer.get().getPlayer().getPlayerError());
+                screen.get().content.removeView(answer.get());
+            });
+            await(() -> playerReleased(inlinePlayer.get()), 5_000, "Removing the chat answer did not release playback");
+            host.onActivity(activity -> assertTrue(navigationAttempts.isEmpty()));
         }
     }
 
-    private static boolean playerPlaying(ExerciseVideoActivity activity) {
+    private static androidx.test.espresso.ViewInteraction nativeControl(int id) {
+        return onView(allOf(withId(id), isDescendantOfA(withTagValue(is(PLAYER)))));
+    }
+
+    private static boolean playerPlaying(PlayerView view) {
         AtomicBoolean ready = new AtomicBoolean();
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-            PlayerView view = activity.getWindow().getDecorView().findViewWithTag("exercise-video-player");
             Player player = view.getPlayer();
             ready.set(player != null && player.isPlaying() && player.getCurrentPosition() > 500);
         });
         return ready.get();
     }
 
-    private static boolean playerPausedAt(ExerciseVideoActivity activity, long position) {
+    private static boolean playerPausedAt(PlayerView view, long position) {
         AtomicBoolean paused = new AtomicBoolean();
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-            Player player = ((PlayerView) activity.getWindow().getDecorView().findViewWithTag("exercise-video-player")).getPlayer();
+            Player player = view.getPlayer();
             paused.set(player != null && player.getPlaybackState() == Player.STATE_READY
                     && !player.getPlayWhenReady() && !player.isPlaying()
                     && Math.abs(player.getCurrentPosition() - position) < 1_000);
@@ -154,32 +174,29 @@ public final class ExerciseVideoLiveVerificationTest {
         return paused.get();
     }
 
-    private static boolean playerPaused(ExerciseVideoActivity activity) {
+    private static boolean playerPaused(PlayerView view) {
         AtomicBoolean paused = new AtomicBoolean();
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-            PlayerView view = activity.getWindow().getDecorView().findViewWithTag("exercise-video-player");
             Player player = view.getPlayer();
             paused.set(player != null && !player.isPlaying() && !player.getPlayWhenReady());
         });
         return paused.get();
     }
 
-    private static boolean controlVisible(ExerciseVideoActivity activity, int id) {
+    private static boolean playerReleased(PlayerView view) {
+        AtomicBoolean released = new AtomicBoolean();
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> released.set(view.getPlayer() == null));
+        return released.get();
+    }
+
+    private static boolean controlVisible(PlayerView playerView, int id) {
         AtomicBoolean visible = new AtomicBoolean();
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-            View view = activity.findViewById(id);
-            android.graphics.Rect bounds = new android.graphics.Rect();
+            View view = playerView.findViewById(id); Rect bounds = new Rect();
             visible.set(view != null && view.isShown() && view.getGlobalVisibleRect(bounds)
                     && bounds.width() > 0 && bounds.height() > 0);
         });
         return visible.get();
-    }
-
-    private static ExerciseVideoActivity resumedPlayer() {
-        for (Activity activity : ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)) {
-            if (activity instanceof ExerciseVideoActivity) return (ExerciseVideoActivity) activity;
-        }
-        return null;
     }
 
     private interface Condition { boolean met(); }

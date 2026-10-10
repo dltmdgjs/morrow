@@ -132,11 +132,16 @@ public final class ChatScrollUiTest {
 
         int questionTop = messageScreenTop(2001);
         int replyY = scrollY();
+        View[] answerBeforeRender = new View[1];
         scenario.onActivity(activity -> {
+            answerBeforeRender[0] = root(activity).findViewWithTag("chat-answer-2002");
+            assertNotNull(answerBeforeRender[0]);
             LiveState state = state(activity);
             for (int index = 0; index < 4; index++) state.changed.setValue(state.changed.getValue() + 1);
         });
         idle();
+        scenario.onActivity(activity -> assertSame("Ordinary data refresh must reuse the native answer/media view",
+                answerBeforeRender[0], root(activity).findViewWithTag("chat-answer-2002")));
         assertEquals("Ordinary renders must preserve the new question's reading position", replyY, scrollY());
         assertEquals(questionTop, messageScreenTop(2001));
         assertJumpVisible(true);
