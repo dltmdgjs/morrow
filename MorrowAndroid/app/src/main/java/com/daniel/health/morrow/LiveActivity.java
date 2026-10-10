@@ -15,8 +15,11 @@ import androidx.core.view.*;
 import androidx.lifecycle.ViewModelProvider;
 import com.daniel.health.morrow.data.DailyCalorieBalance;
 import com.daniel.health.morrow.data.DailyMacroIntake;
+import com.daniel.health.morrow.data.CalendarRecordState;
+import com.daniel.health.morrow.data.CalendarRecordSummary;
 import com.daniel.health.morrow.remote.*;
 import com.daniel.health.morrow.ui.*;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.gson.*;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -32,6 +35,7 @@ public final class LiveActivity extends AppCompatActivity {
     private FrameLayout host;
     private ScrollView scroll;
     private EditText composer;
+    private BottomSheetDialog recordCalendar;
     private int renderedTab=-1,renderedMessages;
     private boolean started,networkRegistered;
     private ConnectivityManager connectivity;
@@ -70,7 +74,7 @@ public final class LiveActivity extends AppCompatActivity {
         super.onResume();if(state==null)return;state.setVisible(true);
         if(started && !state.loading)state.reload();started=true;
     }
-    @Override protected void onStop(){if(state!=null)state.setVisible(false);if(networkRegistered){try{connectivity.unregisterNetworkCallback(network);}catch(RuntimeException ignored){}networkRegistered=false;}super.onStop();}
+    @Override protected void onStop(){if(recordCalendar!=null){recordCalendar.dismiss();recordCalendar=null;}if(state!=null)state.setVisible(false);if(networkRegistered){try{connectivity.unregisterNetworkCallback(network);}catch(RuntimeException ignored){}networkRegistered=false;}super.onStop();}
     private void auth(){startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();}
     private void tab(int value){if(scroll!=null)state.scroll[state.tab]=scroll.getScrollY();state.tab=value;renderedTab=-1;render();if(value==2 && !state.chatOpen)state.loadRooms(false);}
     private void render(){
@@ -148,13 +152,23 @@ public final class LiveActivity extends AppCompatActivity {
         add(page,card,16);
     }
     private void missionDetails(){String type=str(state.mission,"category");String action="ACTIVITY".equals(type)?"운동 기록":"NUTRITION".equals(type)?"식사 기록":"기록 추가";ConfirmSheet.show(this,"오늘의 실천",str(state.mission,"title")+"\n\n"+str(state.mission,"description")+"\n\n"+str(state.mission,"reason"),action,"닫기",false,()->{if("ACTIVITY".equals(type))openRecord("EXERCISE",state.today,null);else if("NUTRITION".equals(type))openRecord("FOOD",state.today,null);else recordChooser(state.today);});}
+    private void chooseRecordDate(){
+        if(recordCalendar!=null)recordCalendar.dismiss();
+        recordCalendar=CalendarSheet.show(this,state.selected,state.calendar,state::select);
+    }
     private void records(LinearLayout page){
-        section(page,"기록","날짜 선택",()->CalendarSheet.show(this,state.selected,state::select));
+        section(page,"기록","날짜 선택",this::chooseRecordDate);
         LinearLayout date=row(this);date.addView(iconButton("arrow-left","이전 날짜",()->state.select(state.selected.minusDays(1))),new LinearLayout.LayoutParams(d(48),d(48)));
-        TextView selected=t(state.selected.format(DAY),16,INK,true);selected.setGravity(Gravity.CENTER);click(selected,"날짜 선택",()->CalendarSheet.show(this,state.selected,state::select));date.addView(selected,weighted());
+        TextView selected=t(state.selected.format(DAY),16,INK,true);selected.setGravity(Gravity.CENTER);click(selected,"날짜 선택",this::chooseRecordDate);date.addView(selected,weighted());
         View next=iconButton("arrow","다음 날짜",()->{if(state.selected.isBefore(state.today))state.select(state.selected.plusDays(1));});next.setEnabled(state.selected.isBefore(state.today));next.setAlpha(next.isEnabled()?1:.25f);date.addView(next,new LinearLayout.LayoutParams(d(48),d(48)));add(page,date,8);
-        HorizontalScrollView strip=new HorizontalScrollView(this);strip.setHorizontalScrollBarEnabled(false);strip.setFillViewport(true);LinearLayout days=row(this);
-        for(int i=6;i>=0;i--){LocalDate day=state.today.minusDays(i);TextView b=t(day.format(DateTimeFormatter.ofPattern("E\nd",Locale.KOREAN)),13,day.equals(state.selected)?WHITE:MUTED,day.equals(state.selected));b.setGravity(Gravity.CENTER);b.setPadding(d(5),d(10),d(5),d(10));b.setBackground(round(this,day.equals(state.selected)?BLUE:BG,14,0));click(b,day.format(DAY),()->state.select(day));days.addView(b,new LinearLayout.LayoutParams(d(48),d(60),1));}strip.addView(days);add(page,strip,4);
+        HorizontalScrollView strip=new HorizontalScrollView(this);strip.setHorizontalScrollBarEnabled(false);strip.setFillViewport(true);LinearLayout days=row(this);days.setMinimumWidth(d(336));
+        for(int i=6;i>=0;i--){LocalDate day=state.today.minusDays(i);
+            CalendarRecordSummary.Day marks=state.recentCalendar.status==CalendarRecordState.Status.READY && state.recentCalendar.summary!=null?state.recentCalendar.summary.day(day):null;
+            RecordCalendarDayView b=new RecordCalendarDayView(this);b.update(day,day.format(DateTimeFormatter.ofPattern("E\nd",Locale.KOREAN)),day.equals(state.selected),day.equals(state.today),true,marks,state.recentCalendar.status==CalendarRecordState.Status.ERROR?"기록 표시 미확인":"기록 확인 중",()->state.select(day));
+            days.addView(b,new LinearLayout.LayoutParams(d(48),-2,1));
+        }strip.addView(days);add(page,strip,4);add(page,RecordDotsView.legend(this),8);
+        if(state.recentCalendar.status==CalendarRecordState.Status.ERROR){LinearLayout status=row(this);status.addView(t("기록 표시를 불러오지 못했어요.",12,MUTED,false),weighted());status.addView(link("다시 확인",state.recentCalendar::retry));add(page,status,4);}
+        else if(state.recentCalendar.status!=CalendarRecordState.Status.READY)add(page,t("기록 표시 확인 중",11,MUTED,false),6);
         JsonArray foods=array(state.dayRecord,"foods"),exercises=array(state.dayRecord,"exercises");JsonObject weight=object(state.dayRecord,"weight");
         if(state.dayRecord==null)add(page,t("기록 확인 중",13,MUTED,false),20);
         else{
