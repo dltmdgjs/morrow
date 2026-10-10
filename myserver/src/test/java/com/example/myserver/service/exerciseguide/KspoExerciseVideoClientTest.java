@@ -117,6 +117,135 @@ class KspoExerciseVideoClientTest {
         assertThatThrownBy(() -> results.clear()).isInstanceOf(UnsupportedOperationException.class);
     }
 
+    @Test void joinsProviderDirectoryAndSeparateVideoAndImageFileNames() throws Exception {
+        payload = envelope(List.of(Map.of(
+                "trng_nm", "스쿼트", "file_url", "http://openapi.kspo.or.kr/web/video/",
+                "file_nm", "0AUDLJ08S_00248.mp4",
+                "img_file_url", "http://openapi.kspo.or.kr/web/image/",
+                "img_file_nm", "0AUDLJ08S_00248.jpg")));
+
+        var results = client(settings()).search("스쿼트");
+
+        assertThat(results).hasSize(1);
+        assertThat(results.get(0).videoUrl()).isEqualTo(
+                "http://openapi.kspo.or.kr/web/video/0AUDLJ08S_00248.mp4");
+        assertThat(results.get(0).imageUrl()).isEqualTo(
+                "http://openapi.kspo.or.kr/web/image/0AUDLJ08S_00248.jpg");
+    }
+
+    @Test void differentFileNamesUnderOneDirectoryRemainDifferentVideos() throws Exception {
+        payload = envelope(List.of(
+                Map.of("trng_nm", "스쿼트", "file_url", "http://openapi.kspo.or.kr/web/video/",
+                        "file_nm", "0AUDLJ08S_00248.mp4"),
+                Map.of("trng_nm", "팔굽혀펴기", "file_url", "http://openapi.kspo.or.kr/web/video/",
+                        "file_nm", "0AUDLJ08S_00249.mp4"),
+                Map.of("trng_nm", "스쿼트", "file_url", "http://openapi.kspo.or.kr/web/video/",
+                        "file_nm", "0AUDLJ08S_00248.mp4")));
+
+        var results = client(settings()).search("스쿼트");
+
+        assertThat(results).extracting(video -> video.videoUrl()).containsExactly(
+                "http://openapi.kspo.or.kr/web/video/0AUDLJ08S_00248.mp4",
+                "http://openapi.kspo.or.kr/web/video/0AUDLJ08S_00249.mp4");
+    }
+
+    @Test void completeMediaUrlsStayUnchangedWithoutAppendingSeparateFileNames() throws Exception {
+        String video = "https://nfa.kspo.or.kr/media/squat%20basic.mp4?download=1&file=a%26b";
+        String image = "http://nfa.kspo.or.kr/media/thumb%2Fone.jpg?name=a%26b";
+        payload = envelope(List.of(Map.of(
+                "trng_nm", "스쿼트", "file_url", video, "file_nm", "another.mp4",
+                "img_file_url", image, "img_file_nm", "another.jpg")));
+
+        var results = client(settings()).search("스쿼트");
+
+        assertThat(results).hasSize(1);
+        assertThat(results.get(0).videoUrl()).isEqualTo(video);
+        assertThat(results.get(0).imageUrl()).isEqualTo(image);
+    }
+
+    @Test void directoriesMissingFileNamesAndNonMediaPagesCannotBecomeVideoCards() throws Exception {
+        payload = envelope(List.of(
+                item("스쿼트", "http://openapi.kspo.or.kr/web/video/"),
+                Map.of("trng_nm", "스쿼트", "file_url", "http://openapi.kspo.or.kr/web/video/",
+                        "file_nm", ""),
+                Map.of("trng_nm", "스쿼트", "file_url", "http://openapi.kspo.or.kr/web/video/",
+                        "file_nm", "no-extension"),
+                item("스쿼트", "https://openapi.kspo.or.kr/web/index.html"),
+                item("스쿼트", "https://openapi.kspo.or.kr/web/view.do?id=248"),
+                item("스쿼트", "https://openapi.kspo.or.kr/api/videos"),
+                Map.of("trng_nm", "스쿼트", "file_url", "https://nfa.kspo.or.kr/media/squat.mp4",
+                        "img_file_url", "http://openapi.kspo.or.kr/web/image/")));
+
+        var results = client(settings()).search("스쿼트");
+
+        assertThat(results).hasSize(1);
+        assertThat(results.get(0).videoUrl()).isEqualTo("https://nfa.kspo.or.kr/media/squat.mp4");
+        assertThat(results.get(0).imageUrl()).isNull();
+    }
+
+    @Test void unsafeSeparateFileNamesCannotEscapeTheProviderDirectory() throws Exception {
+        var items = new java.util.ArrayList<Map<String, Object>>();
+        for (String fileName : List.of("../squat.mp4", "..\\squat.mp4", "nested/squat.mp4",
+                "nested\\squat.mp4", "/squat.mp4", "//other.example.org/squat.mp4",
+                "https://other.example.org/squat.mp4", "%2e%2e%2fsquat.mp4",
+                "nested%2Fsquat.mp4", "nested%2fsquat.mp4", "nested%5Csquat.mp4",
+                "squat\nvideo.mp4", "squat\tvideo.mp4", "squat" + (char) 0 + "video.mp4",
+                "squat%0Avideo.mp4", "squat%00video.mp4", "squat.mp4?redirect=elsewhere",
+                "squat.mp4#fragment")) {
+            items.add(Map.of("trng_nm", "스쿼트", "file_url", "http://openapi.kspo.or.kr/web/video/",
+                    "file_nm", fileName));
+        }
+        payload = envelope(items);
+
+        assertThat(client(settings()).search("스쿼트")).isEmpty();
+    }
+
+    @Test void separateFileNamesEncodeKoreanAndSpacesOnceWhilePreservingValidEscapes() throws Exception {
+        String encodedVideo = "%EC%8A%A4%EC%BF%BC%ED%8A%B8%20%EA%B8%B0%EB%B3%B8%20%EC%9E%90%EC%84%B8.mp4";
+        String encodedImage = "%EC%8A%A4%EC%BF%BC%ED%8A%B8%20%EC%8D%B8%EB%84%A4%EC%9D%BC.jpg";
+        payload = envelope(List.of(
+                Map.of("trng_nm", "스쿼트", "file_url", "http://openapi.kspo.or.kr/web/video/",
+                        "file_nm", "스쿼트 기본%20자세.mp4",
+                        "img_file_url", "http://openapi.kspo.or.kr/web/image/",
+                        "img_file_nm", "스쿼트 썸네일.jpg"),
+                Map.of("trng_nm", "스쿼트", "file_url", "http://openapi.kspo.or.kr/web/video/",
+                        "file_nm", encodedVideo)));
+
+        var results = client(settings()).search("스쿼트");
+
+        assertThat(results).hasSize(1);
+        assertThat(results.get(0).videoUrl()).isEqualTo("http://openapi.kspo.or.kr/web/video/" + encodedVideo)
+                .doesNotContain("%2520", "%25EC");
+        assertThat(results.get(0).imageUrl()).isEqualTo("http://openapi.kspo.or.kr/web/image/" + encodedImage);
+    }
+
+    @Test void separateFileNamesCannotExposeTheRawOrEncodedCredential() throws Exception {
+        var properties = settings();
+        properties.setServiceKey("fixture+A==");
+        payload = envelope(List.of(
+                Map.of("trng_nm", "스쿼트", "file_url", "http://openapi.kspo.or.kr/web/video/",
+                        "file_nm", "fixture+A==.mp4"),
+                Map.of("trng_nm", "스쿼트", "file_url", "http://openapi.kspo.or.kr/web/video/",
+                        "file_nm", "fixture%2BA%3D%3D.mp4"),
+                Map.of("trng_nm", "스쿼트", "file_url", "http://openapi.kspo.or.kr/web/video/",
+                        "file_nm", "fixture%2bA%3d%3d.mp4"),
+                Map.of("trng_nm", "스쿼트", "file_url", "http://openapi.kspo.or.kr/web/video/",
+                        "file_nm", "safe.mp4", "img_file_url", "http://openapi.kspo.or.kr/web/image/",
+                        "img_file_nm", "fixture%2BA%3D%3D.jpg"),
+                Map.of("trng_nm", "스쿼트", "file_url", "http://openapi.kspo.or.kr/web/video/",
+                        "file_nm", "safe-lowercase.mp4", "img_file_url", "http://openapi.kspo.or.kr/web/image/",
+                        "img_file_nm", "fixture%2bA%3d%3d.jpg")));
+
+        var results = client(properties).search("스쿼트");
+
+        assertThat(results).extracting(video -> video.videoUrl()).containsExactly(
+                "http://openapi.kspo.or.kr/web/video/safe.mp4",
+                "http://openapi.kspo.or.kr/web/video/safe-lowercase.mp4");
+        assertThat(results).allSatisfy(video -> assertThat(video.imageUrl()).isNull());
+        assertThat(json.writeValueAsString(results)).doesNotContain(
+                "fixture+A==", "fixture%2BA%3D%3D", "fixture%2bA%3d%3d");
+    }
+
     @Test void acceptsSingletonArrayAndSerializedJsonWrappersWithoutInventingMetadata() throws Exception {
         for (Object items : List.of(Map.of("item", item("스쿼트", "https://cdn.example.com/a.mp4")),
                 List.of(item("스쿼트", "https://cdn.example.com/a.mp4")),
