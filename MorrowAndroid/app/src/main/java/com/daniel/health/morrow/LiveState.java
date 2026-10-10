@@ -165,7 +165,9 @@ public final class LiveState extends ViewModel {
     public void checkChat(){if(pendingUserId==null || chatSending || chatLoading || roomId==null)return;chatSending=true;emit();actions.add(roomId==0?gateway.chatStatus(pendingUserId,chatResult(chatGeneration,false)):gateway.roomChatStatus(roomId,pendingUserId,chatResult(chatGeneration,false)));}
     private HealthGateway.Callback<JsonObject> chatResult(int epoch,boolean clearDraft){return new HealthGateway.Callback<JsonObject>(){
         public void onSuccess(JsonObject value){if(epoch!=chatGeneration)return;
-            JsonObject user=object(value,"userMessage"),assistant=object(value,"assistantMessage");JsonArray rows=new JsonArray();if(user!=null)rows.add(user);if(assistant!=null)rows.add(assistant);merge(rows);
+            JsonObject user=object(value,"userMessage"),assistant=object(value,"assistantMessage");JsonArray rows=new JsonArray();if(user!=null)rows.add(user);
+            // Keep the response pair locally so retry replies align to their original question.
+            if(assistant!=null){if(user!=null){assistant=assistant.deepCopy();assistant.addProperty("replyToUserMessageId",id(user));}rows.add(assistant);}merge(rows);
             pendingUserId=pending(user)?id(user):null;
             if(clearDraft){if(draft.equals(submittedContent))draft="";clientRequestId=null;}
             chatSending=false;schedulePoll();emit();exerciseReferences.loadNewest(messages);}
