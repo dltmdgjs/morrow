@@ -1,5 +1,5 @@
 package com.example.myserver.domain.mission;
 
 public enum MissionGenerationSource {
-    AI, FALLBACK
+    AI, FALLBACK, POLICY
 }

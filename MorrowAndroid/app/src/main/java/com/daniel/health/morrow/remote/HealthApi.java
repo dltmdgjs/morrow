@@ -56,6 +56,12 @@ interface HealthApi {
             @Path("member") long member, @Tag SessionSnapshot scope);
     @POST("api/members/{member}/daily-missions/{id}/complete") Call<JsonObject> completeMission(
             @Path("member") long member, @Path("id") long id, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/daily-missions/today/collection") Call<JsonObject> missionCollection(
+            @Path("member") long member, @Tag SessionSnapshot scope);
+    @POST("api/members/{member}/daily-missions/today/collection") Call<JsonObject> ensureMissionCollection(
+            @Path("member") long member, @Tag SessionSnapshot scope);
+    @POST("api/members/{member}/daily-missions/items/{id}/complete") Call<JsonObject> completeMissionItem(
+            @Path("member") long member, @Path("id") long id, @Tag SessionSnapshot scope);
     @GET("api/members/{member}/gamification/progress") Call<JsonObject> progress(
             @Path("member") long member, @Tag SessionSnapshot scope);
     @GET("api/members/{member}/chat/messages") Call<JsonObject> history(@Path("member") long member,

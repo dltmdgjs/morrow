@@ -5,9 +5,11 @@ import android.os.Looper;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 import com.daniel.health.morrow.data.CalendarRecordState;
+import com.daniel.health.morrow.data.MissionCollection;
 import com.daniel.health.morrow.remote.*;
 import com.google.gson.*;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.*;
 import retrofit2.Call;
 import static com.daniel.health.morrow.data.Jsons.*;
@@ -16,10 +18,12 @@ import static com.daniel.health.morrow.data.Jsons.*;
 public final class LiveState extends ViewModel {
     public final MutableLiveData<Integer> changed=new MutableLiveData<>(0);
     public final CalendarRecordState calendar=calendarState(),recentCalendar=calendarState();
-    public LocalDate today=LocalDate.now(), selected=today;
+    public LocalDate today,selected;
     public int tab=0,period=7;
     public final int[] scroll=new int[3];
     public JsonObject member,todayRecord,dayRecord,statistics,summary,mission,progress;
+    public MissionCollection missionCollection;
+    public long missionBusyItemId;
     public final List<JsonObject> messages=new ArrayList<>(),rooms=new ArrayList<>();
     public boolean loading,unauthorized,profileRequired,chatLoading,chatSending,hasMore,missionBusy;
     public boolean chatOpen,roomsLoading,roomsHaveMore,recordSaved,creatingRoom,pollPaused,missionPaused;
@@ -27,14 +31,19 @@ public final class LiveState extends ViewModel {
     public String roomTitle="새 채팅",error="",missionError="",chatError="",roomsError="",draft="",clientRequestId,submittedContent="";
     private int generation,remaining,chatGeneration,roomGeneration,retries,pollCount,missionPolls;
     private long missionRevision;
-    private boolean visible,readFailed,retryableRead;
+    private boolean visible,readFailed,retryableRead,missionWriting,missionAbsent,missionNeedsReload;
+    private LocalDate automaticMissionAttemptDate;
+    private final java.util.function.Supplier<LocalDate> dayClock;
     private HealthGateway gateway;
-    private Call<?> roomListCall;
+    private Call<?> roomListCall,missionCall;
     private final List<Call<?>> reads=new ArrayList<>(),actions=new ArrayList<>();
     private final Handler timer=new Handler(Looper.getMainLooper());
     private final Runnable retryRead=()->reloadInternal();
     private final Runnable poll=this::checkChat;
-    private final Runnable missionPoll=()->{if(visible && "PENDING".equals(str(mission,"status")))mission(false);};
+    private final Runnable missionPoll=()->{if(visible && missionCollection!=null && missionCollection.isPending())loadMissions();};
+    // The server's today endpoints and reward boundary use the Seoul calendar day, not device zone.
+    public LiveState(){this(()->LocalDate.now(ZoneId.of("Asia/Seoul")));}
+    LiveState(java.util.function.Supplier<LocalDate> clock){dayClock=Objects.requireNonNull(clock);today=clock.get();selected=today;}
     public void init(HealthGateway value){gateway=value;recentCalendar.setListener(this::emit);}
     private CalendarRecordState calendarState(){return new CalendarRecordState((start,end,callback)->{
         if(gateway==null){callback.onError("기록 표시를 불러오지 못했어요. 다시 시도해 주세요.");return null;}
@@ -46,8 +55,8 @@ public final class LiveState extends ViewModel {
     private void emit(){changed.setValue(changed.getValue()==null?1:changed.getValue()+1);}
     public void setVisible(boolean value){
         visible=value;timer.removeCallbacks(poll);timer.removeCallbacks(retryRead);timer.removeCallbacks(missionPoll);
-        if(!value)calendar.close();
-        if(value){schedulePoll();scheduleMission();if(readFailed && !loading)reload();}
+        if(!value){calendar.close();missionRevision++;if(missionCall!=null)missionCall.cancel();missionCall=null;missionBusy=false;missionWriting=false;missionBusyItemId=0;missionNeedsReload=true;}
+        if(value){schedulePoll();if(missionNeedsReload){missionNeedsReload=false;loadMissions();}else if(missionAbsent)ensureMissingMissions();else scheduleMission();if(readFailed && !loading)reload();}
     }
     public void connectivityAvailable(){if(!visible)return;if(readFailed && !loading)reload();else if(recentCalendar.status==CalendarRecordState.Status.ERROR)recentCalendar.retry();}
     public void recordChanged(){recordSaved=true;calendar.invalidate();reload();}
@@ -57,32 +66,28 @@ public final class LiveState extends ViewModel {
         if(gateway==null || !gateway.hasSession()){unauthorized=true;emit();return;}
         final int epoch=++generation;
         for(Call<?> call:reads)if(call!=null)call.cancel();reads.clear();timer.removeCallbacks(retryRead);
-        LocalDate now=LocalDate.now();
-        if(!now.equals(today)){todayRecord=null;statistics=null;summary=null;mission=null;missionPolls=0;missionPaused=false;timer.removeCallbacks(missionPoll);if(selected.equals(today)){selected=now;dayRecord=null;}}
-        today=now;loading=true;error="";missionError="";readFailed=false;retryableRead=false;remaining=selected.equals(today)?6:7;unauthorized=false;emit();
+        LocalDate now=dayClock.get();
+        if(!now.equals(today)){todayRecord=null;statistics=null;summary=null;mission=null;missionCollection=null;missionPolls=0;missionPaused=false;missionAbsent=false;automaticMissionAttemptDate=null;missionRevision++;if(missionCall!=null)missionCall.cancel();missionBusy=false;missionWriting=false;missionBusyItemId=0;timer.removeCallbacks(missionPoll);if(selected.equals(today)){selected=now;dayRecord=null;}}
+        today=now;loading=true;error="";readFailed=false;retryableRead=false;remaining=selected.equals(today)?5:6;unauthorized=false;emit();
         LocalDate recentStart=today.minusDays(6);
         // Resume/manual refresh reads fresh flags once; date/period navigation reuses this range.
         if(refreshRecent && recentStart.equals(recentCalendar.start) && today.equals(recentCalendar.end))recentCalendar.invalidate();
         else recentCalendar.showRange(recentStart,today);
-        reads.add(gateway.member(read(epoch,v->{member=v;profileRequired=!bool(v,"profileCompleted");},false)));
-        reads.add(gateway.daily(today,read(epoch,v->{todayRecord=v;if(selected.equals(today))dayRecord=v;recordSaved=false;},false)));
-        reads.add(gateway.statistics(today.minusDays(period-1),today,read(epoch,v->statistics=v,false)));
-        reads.add(gateway.summary(today.minusDays(period-1),today,read(epoch,v->summary=v,false)));
-        reads.add(gateway.progress(read(epoch,v->progress=v,false)));
-        reads.add(gateway.mission(false,read(epoch,v->mission=v,true)));
-        if(!selected.equals(today))reads.add(gateway.daily(selected,read(epoch,v->dayRecord=v,false)));
+        reads.add(gateway.member(read(epoch,v->{member=v;profileRequired=!bool(v,"profileCompleted");})));
+        reads.add(gateway.daily(today,read(epoch,v->{todayRecord=v;if(selected.equals(today))dayRecord=v;recordSaved=false;})));
+        reads.add(gateway.statistics(today.minusDays(period-1),today,read(epoch,v->statistics=v)));
+        reads.add(gateway.summary(today.minusDays(period-1),today,read(epoch,v->summary=v)));
+        reads.add(gateway.progress(read(epoch,v->progress=v)));
+        loadMissions();
+        if(!selected.equals(today))reads.add(gateway.daily(selected,read(epoch,v->dayRecord=v)));
     }
-    private HealthGateway.Callback<JsonObject> read(int epoch,java.util.function.Consumer<JsonObject> setter,boolean missionRead){
-        final long revision=missionRevision;
+    private HealthGateway.Callback<JsonObject> read(int epoch,java.util.function.Consumer<JsonObject> setter){
         return new HealthGateway.Callback<JsonObject>(){
-            public void onSuccess(JsonObject value){if(epoch!=generation)return;if(!missionRead || revision==missionRevision)setter.accept(value);done();}
+            public void onSuccess(JsonObject value){if(epoch!=generation)return;setter.accept(value);done();}
             public void onError(ApiError e){
                 if(epoch!=generation)return;
-                if(missionRead && revision!=missionRevision){done();return;}
                 if(e.isUnauthorized())unauthorized=true;
-                if(missionRead && e.status==404)mission=null;
-                else if(missionRead)missionError=e.message;
-                else {readFailed=true;retryableRead|=e.status==0 || e.status>=500;error=e.message;}
+                readFailed=true;retryableRead|=e.status==0 || e.status>=500;error=e.message;
                 done();
             }
             private void done(){
@@ -159,14 +164,71 @@ public final class LiveState extends ViewModel {
     public void resumeChatPolling(){pollCount=0;pollPaused=false;checkChat();}
     private static boolean pending(JsonObject v){return "PENDING".equals(str(v,"responseStatus")) || "GENERATING".equals(str(v,"responseStatus"));}
     private static Long nullableId(JsonObject v,String key){return v!=null && v.has(key) && !v.get(key).isJsonNull()?v.get(key).getAsLong():null;}
-    public void mission(boolean complete){
-        if(missionBusy)return;missionRevision++;missionBusy=true;missionError="";emit();
-        HealthGateway.Callback<JsonObject> cb=new HealthGateway.Callback<JsonObject>(){
-            public void onSuccess(JsonObject value){mission=value;missionBusy=false;scheduleMission();emit();if(complete)reload();}
-            public void onError(ApiError e){missionBusy=false;missionError=e.message;if(e.isUnauthorized())unauthorized=true;emit();}
-        };actions.add(complete?gateway.completeMission(id(mission),cb):gateway.mission(true,cb));
+    /** Read-only polling. A reload cannot supersede an in-flight completion. */
+    public void loadMissions(){if(gateway==null || missionWriting)return;requestMissions(false,0);}
+    public void ensureMissions(){if(!visible || gateway==null || missionBusy)return;requestMissions(true,0);}
+    public void completeMission(long itemId){
+        if(!visible || gateway==null || missionBusy || missionCollection==null)return;
+        if(!today.equals(dayClock.get()) || !today.toString().equals(missionCollection.missionDate)){reload();return;}
+        MissionCollection.Item item=missionCollection.item(itemId);
+        if(item==null || item.isCompleted() || missionCollection.isPending())return;
+        requestMissions(true,itemId);
     }
-    public void retryMission(){missionPolls=0;missionPaused=false;mission(false);}
-    private void scheduleMission(){timer.removeCallbacks(missionPoll);if(visible && "PENDING".equals(str(mission,"status"))){if(missionPolls++<45)timer.postDelayed(missionPoll,3000);else missionPaused=true;}}
-    @Override protected void onCleared(){calendar.close();recentCalendar.close();timer.removeCallbacksAndMessages(null);for(Call<?> c:reads)if(c!=null)c.cancel();for(Call<?> c:actions)if(c!=null)c.cancel();}
+    /** Compatibility entry point; collection completion always requires an explicit item ID. */
+    @Deprecated public void mission(boolean complete){if(complete){missionError="완료할 실천을 선택해 주세요.";emit();}else ensureMissions();}
+    public void retryMission(){missionPolls=0;missionPaused=false;ensureMissions();}
+    private void ensureMissingMissions(){
+        if(visible && missionAbsent && !missionBusy && !today.equals(automaticMissionAttemptDate)){
+            automaticMissionAttemptDate=today;ensureMissions();
+        }
+    }
+    private void requestMissions(boolean ensure,long itemId){
+        if(missionCall!=null)missionCall.cancel();timer.removeCallbacks(missionPoll);
+        final long revision=++missionRevision;final LocalDate date=today;final MissionCollection before=missionCollection;
+        missionBusy=true;missionWriting=ensure;missionBusyItemId=itemId;missionError="";emit();
+        HealthGateway.Callback<JsonObject> callback=new HealthGateway.Callback<JsonObject>(){
+            private boolean current(){
+                if(revision!=missionRevision)return false;
+                if(!date.equals(dayClock.get()) || !date.equals(today)){
+                    finish();reload();return false;
+                }
+                return true;
+            }
+            private void finish(){missionCall=null;missionBusy=false;missionWriting=false;missionBusyItemId=0;}
+            public void onSuccess(JsonObject value){
+                if(!current())return;finish();
+                try{
+                    MissionCollection parsed=MissionCollection.parse(value);
+                    if(!date.toString().equals(parsed.missionDate))throw new IllegalArgumentException("Unexpected mission day");
+                    // A completion is an authoritative full collection, never a single-item replacement.
+                    if(itemId>0){
+                        if(before==null || parsed.id!=before.id || parsed.items.size()!=before.items.size() || parsed.item(itemId)==null || !parsed.item(itemId).isCompleted())throw new IllegalArgumentException("Incomplete completion collection");
+                        for(MissionCollection.Item previous:before.items){MissionCollection.Item returned=parsed.item(previous.id);
+                            if(returned==null || (previous.isCompleted() && !returned.isCompleted()))throw new IllegalArgumentException("Completion replaced another item");}
+                    }
+                    mission=value.deepCopy();missionCollection=parsed;missionAbsent=false;missionPaused=false;
+                    if(!parsed.isPending())missionPolls=0;
+                    if(itemId>0)reload();
+                }catch(IllegalArgumentException invalid){missionError="오늘의 실천 정보를 확인하지 못했어요. 서버 업데이트 후 다시 확인해 주세요.";}
+                scheduleMission();emit();
+            }
+            public void onError(ApiError e){
+                if(!current())return;finish();
+                if(e.isUnauthorized())unauthorized=true;
+                if(e.status==404 && !ensure){
+                    missionAbsent=missionCollection==null;
+                    if(missionAbsent && !today.equals(automaticMissionAttemptDate)){ensureMissingMissions();emit();return;}
+                }
+                missionError=e.status==404?"여러 실천을 사용하려면 서버 업데이트가 필요합니다.":e.message;
+                // Automatic retries are GET only. Reclaiming a delayed generation needs an explicit tap.
+                scheduleMission();emit();
+            }
+        };
+        Call<?> call=itemId>0?gateway.completeMissionItem(itemId,callback):gateway.missionCollection(ensure,callback);
+        if(revision==missionRevision && missionBusy)missionCall=call;
+    }
+    private void scheduleMission(){timer.removeCallbacks(missionPoll);if(visible && !missionBusy && missionCollection!=null && missionCollection.isPending()){
+        if(missionPolls++<45)timer.postDelayed(missionPoll,3000);else missionPaused=true;
+    }}
+    @Override protected void onCleared(){missionRevision++;if(missionCall!=null)missionCall.cancel();calendar.close();recentCalendar.close();timer.removeCallbacksAndMessages(null);for(Call<?> c:reads)if(c!=null)c.cancel();for(Call<?> c:actions)if(c!=null)c.cancel();}
 }
