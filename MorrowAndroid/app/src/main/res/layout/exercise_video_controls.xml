@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <!-- App-owned container: Media3's exo_bottom_bar size heuristic hides a two-row
+         compact control panel on phone-sized 16:9 players. Only control IDs are shared. -->
+    <LinearLayout
+        android:id="@+id/exercise_video_control_panel"
+        android:layout_width="match_parent"
+        android:layout_height="92dp"
+        android:layout_gravity="bottom"
+        android:background="#B80B1220"
+        android:orientation="vertical"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="6dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@id/exo_rew"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:contentDescription="@string/exercise_video_seek_back"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                app:tint="#FFFFFF" />
+
+            <ImageButton
+                android:id="@id/exo_play_pause"
+                android:layout_width="56dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="16dp"
+                android:layout_marginEnd="16dp"
+                android:padding="8dp"
+                android:contentDescription="@string/exercise_video_play_pause"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                app:tint="#FFFFFF" />
+
+            <ImageButton
+                android:id="@id/exo_ffwd"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:contentDescription="@string/exercise_video_seek_forward"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                app:tint="#FFFFFF" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="38dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:layoutDirection="ltr">
+
+            <TextView
+                android:id="@id/exo_position"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:textSize="12sp"
+                android:textColor="#FFFFFF"
+                android:importantForAccessibility="no" />
+
+            <androidx.media3.ui.DefaultTimeBar
+                android:id="@id/exo_progress"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
+                app:bar_height="3dp"
+                app:played_color="#7995FF"
+                app:buffered_color="#64748B"
+                app:unplayed_color="#344256"
+                app:scrubber_color="#FFFFFF"
+                app:scrubber_enabled_size="10dp"
+                app:scrubber_dragged_size="14dp" />
+
+            <TextView
+                android:id="@id/exo_duration"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:textSize="12sp"
+                android:textColor="#CBD5E1"
+                android:importantForAccessibility="no" />
+        </LinearLayout>
+    </LinearLayout>
+</merge>

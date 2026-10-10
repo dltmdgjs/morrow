@@ -11,6 +11,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.core.view.ViewCompat;
+import com.daniel.health.morrow.ExerciseVideoActivity;
 import com.daniel.health.morrow.data.ExerciseGuides;
 import java.util.ArrayList;
 import java.util.List;
@@ -56,6 +57,17 @@ public final class ExerciseGuidesView extends LinearLayout {
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
         titleParams.leftMargin = dp(context, 10); header.addView(title, titleParams); card.addView(header);
 
+        ExerciseThumbnailView preview = new ExerciseThumbnailView(context, exercise, index);
+        preview.setOnClickListener(unused -> {
+            Intent intent = ExerciseVideoActivity.intent(context, exercise);
+            if (intent == null) {
+                Toast.makeText(context, "영상을 재생할 수 없어요.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (!(context instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+        });
+        add(card, preview, 12);
         if (!exercise.bodyPart.isEmpty() || !exercise.equipment.isEmpty()) {
             LinearLayout chips = column(context);
             // Stacked small chips remain readable at large font scales and on narrow devices.
@@ -67,19 +79,15 @@ public final class ExerciseGuidesView extends LinearLayout {
         if (!exercise.sets.isEmpty()) metadata.add("세트 · " + exercise.sets);
         if (!exercise.repetitions.isEmpty()) metadata.add("반복 · " + exercise.repetitions);
         // Provider video length is not an exercise prescription or recommended training duration.
-        if (!exercise.duration.isEmpty()) metadata.add("재생시간 · " + exercise.duration);
+        // Playback duration is shown on the preview, not repeated in the prescription metadata.
         if (!metadata.isEmpty()) add(card, text(context, String.join("\n", metadata), 12, MUTED, false), 10);
         if (!exercise.description.isEmpty()) {
             TextView description = text(context, exercise.description, 13, INK, false);
             description.setTextIsSelectable(true);
             add(card, description, 10);
         }
-        ActionButton video = button(context, "자세 영상 보기", true, () -> open(context, exercise.videoUrl, true));
-        video.setTag("exercise-guide-video-" + index);
-        video.setContentDescription(exercise.title + " 자세 영상 보기 · 외부 앱에서 열기");
-        add(card, video, 12);
         ActionButton source = button(context, "출처 · " + exercise.source + " ↗", false,
-                () -> open(context, exercise.sourceUrl, false));
+                () -> openSource(context, exercise.sourceUrl));
         source.setTag("exercise-guide-source-" + index);
         source.setContentDescription("국민체력100 공공데이터 출처 보기 · 외부 브라우저에서 열기");
         source.setTone(SOFT, MUTED, 0); source.setTextSize(11); add(card, source, 0);
@@ -94,19 +102,13 @@ public final class ExerciseGuidesView extends LinearLayout {
         params.topMargin = dp(context, 4); parent.addView(chip, params);
     }
 
-    private static void open(Context context, String url, boolean video) {
+    private static void openSource(Context context, String url) {
         String safe = ExerciseGuides.safePublicUrl(url);
         if (safe == null) return;
         Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(safe)).addCategory(Intent.CATEGORY_BROWSABLE);
         if (!(context instanceof Activity)) browser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try { context.startActivity(browser); return; }
-        catch (ActivityNotFoundException | SecurityException unavailable) { /* Try the system video handler. */ }
-        if (video) {
-            Intent player = new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(safe), "video/*");
-            if (!(context instanceof Activity)) player.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            try { context.startActivity(player); return; }
-            catch (ActivityNotFoundException | SecurityException unavailable) { /* No app can open it. */ }
-        }
+        catch (ActivityNotFoundException | SecurityException unavailable) { /* Only source links leave the app. */ }
         Toast.makeText(context, "링크를 열 수 있는 앱이 없어요.", Toast.LENGTH_SHORT).show();
     }
 }
