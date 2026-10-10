@@ -8,7 +8,12 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 /** Source-reported menu facts and local planning comparisons, never a health score. */
 public record NearbyRecommendationsResponse(
         String provider, String attribution, String ranking, Personalization personalization,
-        List<RestaurantRecommendation> restaurants, RecommendationPolicy policy) {
+        List<RestaurantRecommendation> restaurants, RecommendationPolicy policy,
+        @JsonInclude(JsonInclude.Include.NON_NULL) MealGuidance mealGuidance) {
+    public NearbyRecommendationsResponse(String provider, String attribution, String ranking, Personalization personalization,
+            List<RestaurantRecommendation> restaurants, RecommendationPolicy policy) {
+        this(provider, attribution, ranking, personalization, restaurants, policy, null);
+    }
     /** Compatibility constructor for callers that only need the original contract. */
     public NearbyRecommendationsResponse(String provider, String attribution, String ranking, Personalization personalization,
             List<RestaurantRecommendation> restaurants) {
@@ -16,6 +21,10 @@ public record NearbyRecommendationsResponse(
     }
     public record RecommendationPolicy(String version, List<String> criteria,
                                        int verifiedMenuRestaurantCount, int comparedMenuRestaurantCount) {}
+    /** Own-data meal direction, not a claim about a restaurant's actual menu or nutritional safety. */
+    public record MealGuidance(String status, String title, String summary,
+                               List<MealDirection> directions, List<String> limitations) {}
+    public record MealDirection(String id, String title, String reason) {}
     public record Personalization(
             String status, LocalDate asOfDate, Integer dailyCalorieGoal,
             BigDecimal latestWeight, LocalDate latestWeightDate, BigDecimal goalWeight,
@@ -34,7 +43,17 @@ public record NearbyRecommendationsResponse(
             List<String> types, List<String> typeHints, String menuAvailability, String menuGuide,
             List<MenuRecommendation> recommendedMenus, Double rating, Integer userRatingCount,
             List<NearbyRestaurantsResponse.Photo> photos, String recommendationTier,
-            List<String> recommendationReasons) {
+            List<String> recommendationReasons, String recommendationBasis, List<String> orderingTips) {
+        public RestaurantRecommendation(String placeId, String name, String address, double latitude, double longitude,
+                long distanceMeters, String googleMapsUri, List<NearbyRestaurantsResponse.Attribution> attributions,
+                List<String> types, List<String> typeHints, String menuAvailability, String menuGuide,
+                List<MenuRecommendation> recommendedMenus, Double rating, Integer userRatingCount,
+                List<NearbyRestaurantsResponse.Photo> photos, String recommendationTier, List<String> recommendationReasons) {
+            this(placeId, name, address, latitude, longitude, distanceMeters, googleMapsUri, attributions, types, typeHints,
+                    menuAvailability, menuGuide, recommendedMenus, rating, userRatingCount, photos, recommendationTier,
+                    recommendationReasons, recommendedMenus != null && recommendedMenus.stream().anyMatch(menu -> !menu.developmentPreview())
+                            ? "VERIFIED_MENU" : "GENERAL_DISCOVERY", List.of());
+        }
         public RestaurantRecommendation(String placeId, String name, String address, double latitude, double longitude,
                 long distanceMeters, String googleMapsUri, List<NearbyRestaurantsResponse.Attribution> attributions,
                 List<String> types, List<String> typeHints, String menuAvailability, String menuGuide,

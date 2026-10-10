@@ -3,18 +3,42 @@ package com.example.myserver.service.places;
 import com.example.myserver.dto.places.NearbyRecommendationsResponse;
 import com.example.myserver.dto.places.NearbyRestaurantsRequest;
 import org.springframework.stereotype.Service;
+import java.util.LinkedHashMap;
+import java.util.List;
 
 @Service
 public class NearbyRecommendationService {
     private final PersonalDiningContextService contexts;
     private final GooglePlacesClient places;
     private final DiningRecommendationRanker ranker;
-    public NearbyRecommendationService(PersonalDiningContextService contexts, GooglePlacesClient places, DiningRecommendationRanker ranker) {
-        this.contexts = contexts; this.places = places; this.ranker = ranker;
+    private final MealGuidanceService guidance;
+    public NearbyRecommendationService(PersonalDiningContextService contexts, GooglePlacesClient places,
+            DiningRecommendationRanker ranker, MealGuidanceService guidance) {
+        this.contexts = contexts; this.places = places; this.ranker = ranker; this.guidance = guidance;
     }
     public NearbyRecommendationsResponse recommend(Long memberId, NearbyRestaurantsRequest request) {
         var context = contexts.createForMenuDiscovery(memberId); // Read transaction finishes before network I/O.
-        var results = places.searchRecommendationCandidates(request); // One bounded popularity search; never health context.
-        return ranker.rankDiscovery(results, context);
+        var mealGuidance = guidance.generate(memberId, request.mealGuidanceConsentVersion(), context);
+        var location = request.locationOnly();
+        var original = places.searchRecommendationCandidates(location); // Google never receives health/consent.
+        var types = MealGuidanceService.searchTypes(mealGuidance);
+        var results = original;
+        if (!types.isEmpty() && original.restaurants().stream().filter(place -> matches(place.types(), types)).count() < 3) {
+            try {
+                var related = places.searchRelatedRecommendationCandidates(location, types);
+                var unique = new LinkedHashMap<String, com.example.myserver.dto.places.NearbyRestaurantsResponse.Restaurant>();
+                original.restaurants().forEach(place -> unique.putIfAbsent(place.placeId(), place));
+                related.restaurants().forEach(place -> unique.putIfAbsent(place.placeId(), place));
+                if (unique.values().stream().anyMatch(place -> matches(place.types(), types)))
+                    results = new com.example.myserver.dto.places.NearbyRestaurantsResponse(original.provider(), original.attribution(),
+                            original.ranking(), List.copyOf(unique.values()));
+            } catch (PlacesUnavailableException ignored) {
+                // Supplemental discovery must not replace a successful base search with a connection error.
+            }
+        }
+        return ranker.rankWithMealGuidance(results, context, mealGuidance);
+    }
+    private static boolean matches(List<String> placeTypes, List<String> relatedTypes) {
+        return placeTypes != null && placeTypes.stream().anyMatch(relatedTypes::contains);
     }
 }

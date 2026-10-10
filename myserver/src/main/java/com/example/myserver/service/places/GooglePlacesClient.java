@@ -57,20 +57,27 @@ public class GooglePlacesClient {
     }
 
     public NearbyRestaurantsResponse search(NearbyRestaurantsRequest location) {
-        return search(location, "DISTANCE", false);
+        return search(location, "DISTANCE", false, List.of("restaurant"));
     }
 
     /** One bounded discovery call, not a claim of radius-wide coverage or nutritional suitability. */
     public NearbyRestaurantsResponse searchRecommendationCandidates(NearbyRestaurantsRequest location) {
-        return search(location, "POPULARITY", true);
+        return search(location, "POPULARITY", true, List.of("restaurant"));
+    }
+
+    /** At most one additional call, using only closed local type IDs, never health/AI text. */
+    public NearbyRestaurantsResponse searchRelatedRecommendationCandidates(NearbyRestaurantsRequest location, List<String> types) {
+        if (types == null || types.isEmpty() || types.size() > 20 || types.stream().anyMatch(type -> !MealGuidanceDirections.allowedTypes().contains(type)))
+            throw new IllegalArgumentException("Unsupported restaurant search types");
+        return search(location, "POPULARITY", true, types.stream().distinct().toList());
     }
 
     private NearbyRestaurantsResponse search(NearbyRestaurantsRequest location, String rankPreference,
-            boolean recommendationCandidates) {
+            boolean recommendationCandidates, List<String> includedTypes) {
         if (!enabled || apiKey == null || apiKey.isBlank() || !inFlight.tryAcquire()) throw new PlacesUnavailableException();
         try {
             int maxResults = recommendationCandidates ? MAX_RECOMMENDATION_CANDIDATES : location.effectiveMaxResults();
-            byte[] body = json.writeValueAsBytes(Map.of("includedTypes", List.of("restaurant"),
+            byte[] body = json.writeValueAsBytes(Map.of("includedTypes", includedTypes,
                     "maxResultCount", maxResults, "rankPreference", rankPreference, "languageCode", "ko",
                     "locationRestriction", Map.of("circle", Map.of("center", Map.of(
                             "latitude", location.latitude(), "longitude", location.longitude()), "radius", location.effectiveRadius()))));
