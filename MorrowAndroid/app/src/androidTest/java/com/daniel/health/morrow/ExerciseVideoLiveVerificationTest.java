@@ -34,6 +34,8 @@ import org.junit.runner.RunWith;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.matcher.RootMatchers.withDecorView;
+import static androidx.test.espresso.matcher.ViewMatchers.hasDescendant;
 import static androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
@@ -49,6 +51,7 @@ public final class ExerciseVideoLiveVerificationTest {
     private static final String IMAGE = "http://openapi.kspo.or.kr/web/image/0AUDLJ08S_00248/0AUDLJ08S_00248_SC_00008.jpeg";
     private static final String TITLE = "공식 영상 연결 확인";
     private static final String PLAYER = "exercise-inline-player-0";
+    private static final String FULLSCREEN_PLAYER = "exercise-fullscreen-player-0";
 
     @Test public void officialVideoPlaysInSameCardWithNativeControlsAndSafeLifecycle() throws Exception {
         Assume.assumeTrue("Public network verification is opt-in, not part of offline tests",
@@ -119,6 +122,39 @@ public final class ExerciseVideoLiveVerificationTest {
             nativeControl(androidx.media3.ui.R.id.exo_rew).perform(click());
             await(() -> playerPausedAt(inlinePlayer.get(), paused.get()), 5_000, "Back button did not seek by 10 seconds");
             capture("14-exercise-inline-player-live.png");
+            AtomicReference<Player> nativePlayer = new AtomicReference<>();
+            AtomicReference<PlayerView> fullscreenPlayer = new AtomicReference<>();
+            host.onActivity(activity -> {
+                nativePlayer.set(inlinePlayer.get().getPlayer()); inlinePlayer.get().showController();
+            });
+            onView(withTagValue(is("exercise-inline-fullscreen-0"))).perform(click());
+            ExerciseVideoFullscreenSystemPrompt.acknowledgeFirstUseEducation();
+            fullscreenView(FULLSCREEN_PLAYER).check((view, missing) -> {
+                if (missing != null) throw missing;
+                assertTrue(view instanceof PlayerView); fullscreenPlayer.set((PlayerView) view);
+            });
+            await(() -> playerPausedAt(fullscreenPlayer.get(), paused.get()), 10_000,
+                    "Expanding did not preserve the paused native video position");
+            host.onActivity(activity -> {
+                assertSame(nativePlayer.get(), fullscreenPlayer.get().getPlayer());
+                assertNull("The inline surface must detach while fullscreen owns the player", inlinePlayer.get().getPlayer());
+                assertSame(sameActivity.get(), activity); assertTrue(navigationAttempts.isEmpty());
+                fullscreenPlayer.get().showController();
+            });
+            nativeControl(FULLSCREEN_PLAYER, androidx.media3.ui.R.id.exo_ffwd).perform(click());
+            await(() -> playerPausedAt(fullscreenPlayer.get(), 15_000), 5_000,
+                    "Fullscreen native forward button did not seek by 10 seconds");
+            nativeControl(FULLSCREEN_PLAYER, androidx.media3.ui.R.id.exo_rew).perform(click());
+            await(() -> playerPausedAt(fullscreenPlayer.get(), paused.get()), 5_000,
+                    "Fullscreen native back button did not seek by 10 seconds");
+            capture("15-exercise-fullscreen-player-live.png");
+            fullscreenView("exercise-fullscreen-close-0").perform(click());
+            await(() -> playerPausedAt(inlinePlayer.get(), paused.get()), 5_000,
+                    "Collapsing did not return the same paused video to its card");
+            host.onActivity(activity -> {
+                assertSame(nativePlayer.get(), inlinePlayer.get().getPlayer()); assertNull(fullscreenPlayer.get().getPlayer());
+                assertNull(inlinePlayer.get().getPlayer().getPlayerError()); assertTrue(navigationAttempts.isEmpty());
+            });
             host.moveToState(Lifecycle.State.CREATED);
             await(() -> playerReleased(inlinePlayer.get()), 5_000, "Backgrounding did not release native playback");
             host.moveToState(Lifecycle.State.RESUMED);
@@ -151,7 +187,18 @@ public final class ExerciseVideoLiveVerificationTest {
     }
 
     private static androidx.test.espresso.ViewInteraction nativeControl(int id) {
-        return onView(allOf(withId(id), isDescendantOfA(withTagValue(is(PLAYER)))));
+        return nativeControl(PLAYER, id);
+    }
+
+    private static androidx.test.espresso.ViewInteraction nativeControl(String playerTag, int id) {
+        androidx.test.espresso.ViewInteraction control = onView(allOf(withId(id), isDescendantOfA(withTagValue(is(playerTag)))));
+        return FULLSCREEN_PLAYER.equals(playerTag) ? control.inRoot(withDecorView(
+                hasDescendant(withTagValue(is("exercise-fullscreen-root"))))) : control;
+    }
+
+    private static androidx.test.espresso.ViewInteraction fullscreenView(String tag) {
+        return onView(withTagValue(is(tag))).inRoot(withDecorView(
+                hasDescendant(withTagValue(is("exercise-fullscreen-root")))));
     }
 
     private static boolean playerPlaying(PlayerView view) {
