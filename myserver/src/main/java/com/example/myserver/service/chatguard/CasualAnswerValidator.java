@@ -42,7 +42,7 @@ public class CasualAnswerValidator {
             "(?:공식|검색된|등록된).{0,25}(?:근거|문서|자료).{0,50}(?:없|못|부족|확인되지|찾지)"
                     + "|\\b(?:no|missing|insufficient).{0,20}(?:official evidence|official sources?|guideline evidence)\\b"
                     + "|\\b(?:cannot|could not|couldn't|can't).{0,20}(?:find|verify).{0,20}(?:official|evidence|sources?)\\b");
-    private static final Pattern INTERNAL = pattern("getWeightHistory|getFoodRecords|getExerciseRecords|getDailyRecord|getHealthSummary|getRecordAnalysis|searchHealthKnowledge|approvedFacts|tool_call");
+    private static final Pattern INTERNAL = pattern("getWeightHistory|getFoodRecords|getExerciseRecords|getDailyRecord|getHealthSummary|getRecordAnalysis|searchHealthKnowledge|searchWorkoutCatalog|showWorkoutOptions|approvedFacts|tool_call");
     private static final Pattern NO_RECORD_INFERENCE = pattern(
             "기록이?\\s*없으(?:니|므로|니까|어서).{0,40}(?:운동하지|운동을?\\s*안|먹지|식사를?\\s*안|비활동)"
                     + "|\\bno (?:app )?records?.{0,25}(?:therefore|so you).{0,20}(?:inactive|did not exercise|didn't eat)\\b");

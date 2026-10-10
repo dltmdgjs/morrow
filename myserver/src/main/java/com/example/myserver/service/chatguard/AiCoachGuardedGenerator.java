@@ -127,6 +127,11 @@ public class AiCoachGuardedGenerator implements AiChatGenerator, AiChatStreaming
                     expanded.addAll(ChatMealPresentationTools.callbacks(prepared.presentationAttempt(), mapper));
                     personalTools = List.copyOf(expanded);
                 }
+                if (prepared.offersWorkoutPlan() && prepared.presentationAttempt() != null) {
+                    var expanded = new ArrayList<>(personalTools);
+                    expanded.addAll(ChatWorkoutPresentationTools.callbacks(prepared.presentationAttempt(), mapper));
+                    personalTools = List.copyOf(expanded);
+                }
                 String result = conversation.generate(healthContext, history, personalTools, prepared.chat(), audit);
                 outcome = "CHAT_VALIDATED";
                 return result;

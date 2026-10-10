@@ -31,12 +31,17 @@ public final class ChatPresentationView extends LinearLayout {
     private static final String[] MACROS = {"탄수화물", "단백질", "지방"};
     private static final int[] COLORS = {BLUE, 0xFF538F88, 0xFFC88F5B};
     private final List<View> analysisChoices = new ArrayList<>();
+    private final List<View> workoutActions = new ArrayList<>();
     private boolean analysisEnabled;
     public ChatPresentationView(Context context, ChatPresentation presentation, Consumer<Meal> recordMeal) {
         this(context, presentation, recordMeal, null);
     }
     public ChatPresentationView(Context context, ChatPresentation presentation, Consumer<Meal> recordMeal,
                                 Consumer<AnalysisOption> analyzeRecords) {
+        this(context, presentation, recordMeal, analyzeRecords, null);
+    }
+    public ChatPresentationView(Context context, ChatPresentation presentation, Consumer<Meal> recordMeal,
+                                Consumer<AnalysisOption> analyzeRecords, Consumer<Block> createWorkout) {
         super(context); setTag(TAG); setOrientation(VERTICAL);
         analysisEnabled = analyzeRecords != null;
         if (presentation == null) return;
@@ -47,12 +52,14 @@ public final class ChatPresentationView extends LinearLayout {
             card.setBackground(round(context, WHITE, 18, LINE));
             String title = block.title.isEmpty() ? block.type == ChatPresentation.Type.MEAL_OPTIONS ? "다음 식사 후보"
                     : block.type == ChatPresentation.Type.ENERGY_TREND ? "기록 비교"
+                    : block.type == ChatPresentation.Type.WORKOUT_OPTIONS ? "추천 운동"
                     : block.type == ChatPresentation.Type.RECORD_ANALYSIS_OPTIONS ? "분석할 기간을 선택하세요" : "섭취 기록" : block.title;
             add(card, text(context, title, 15, INK, true), 0);
             if (block.type != ChatPresentation.Type.RECORD_ANALYSIS_OPTIONS) add(card, text(context, dates(block), 11, MUTED, false), 6);
             if (block.type == ChatPresentation.Type.NUTRIENT_PROGRESS) daily(card, block);
             else if (block.type == ChatPresentation.Type.ENERGY_TREND) trend(card, block);
             else if (block.type == ChatPresentation.Type.MEAL_OPTIONS) meals(card, block, recordMeal);
+            else if (block.type == ChatPresentation.Type.WORKOUT_OPTIONS) workouts(card, block, createWorkout);
             else analysis(card, block, analyzeRecords);
             add(this, card, getChildCount() == 0 ? 0 : 10);
         }
@@ -61,6 +68,33 @@ public final class ChatPresentationView extends LinearLayout {
     public void setAnalysisEnabled(boolean enabled) {
         analysisEnabled = enabled;
         for (View choice : analysisChoices) { choice.setEnabled(enabled); choice.setAlpha(enabled ? 1 : .42f); }
+    }
+    public void setWorkoutEnabled(boolean enabled, boolean alreadySaved) {
+        for (View action : workoutActions) {
+            action.setEnabled(enabled && !alreadySaved); action.setAlpha(enabled && !alreadySaved ? 1 : .55f);
+            if (action instanceof TextView) ((TextView) action).setText(alreadySaved ? "오늘의 운동에 추가됨" : "운동 계획 만들기");
+        }
+    }
+    private void workouts(LinearLayout card, Block block, Consumer<Block> callback) {
+        Context context = getContext(); int minutes = 0;
+        for (ChatPresentation.Workout workout : block.workouts) {
+            minutes += workout.durationMinutes;
+            LinearLayout line = row(context); line.setPadding(0, dp(context, 8), 0, dp(context, 8));
+            LinearLayout words = column(context);
+            add(words, text(context, workout.name, 14, INK, true), 0);
+            if (!workout.reason.isEmpty()) add(words, text(context, workout.reason, 11, MUTED, false), 5);
+            line.addView(words, new LayoutParams(0, -2, 1));
+            TextView time = text(context, workout.durationMinutes + "분", 12, BLUE, true);
+            LayoutParams timeParams = new LayoutParams(-2, -2); timeParams.leftMargin = dp(context, 10); line.addView(time, timeParams);
+            add(card, line, 8);
+        }
+        add(card, text(context, "총 " + minutes + "분 · 오늘의 운동으로 만들까요?", 12, INK, true), 12);
+        if (callback != null) {
+            ActionButton action = button(context, "운동 계획 만들기", true, () -> {});
+            action.setOnClickListener(ignored -> { if (action.isEnabled()) callback.accept(block); });
+            action.setTag("chat-create-workout-plan"); workoutActions.add(action); add(card, action, 10);
+        }
+        add(card, text(context, "계획만 저장됩니다. 운동을 마치고 체크하면 기록에 반영돼요.", 10, MUTED, false), 9);
     }
     private void analysis(LinearLayout card, Block block, Consumer<AnalysisOption> callback) {
         for (AnalysisOption option : block.analysisOptions) {

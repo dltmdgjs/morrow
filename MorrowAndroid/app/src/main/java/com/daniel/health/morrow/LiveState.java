@@ -6,6 +6,7 @@ import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 import com.daniel.health.morrow.data.CalendarRecordState;
 import com.daniel.health.morrow.data.MissionCollection;
+import com.daniel.health.morrow.data.WorkoutPlans;
 import com.daniel.health.morrow.data.ExerciseGuides;
 import com.daniel.health.morrow.data.ExerciseGuideState;
 import com.daniel.health.morrow.remote.*;
@@ -25,6 +26,11 @@ public final class LiveState extends ViewModel {
     public final int[] scroll=new int[3];
     public JsonObject member,todayRecord,dayRecord,statistics,summary,mission,progress;
     public MissionCollection missionCollection;
+    public WorkoutPlans workoutPlans;
+    public boolean workoutBusy,workoutWeightRequired;
+    public long workoutBusyItemId;
+    public long workoutErrorSourceMessageId;
+    public String workoutError="";
     public long missionBusyItemId;
     public final List<JsonObject> messages=new ArrayList<>(),rooms=new ArrayList<>();
     public boolean loading,unauthorized,profileRequired,chatLoading,chatSending,hasMore,missionBusy;
@@ -35,6 +41,8 @@ public final class LiveState extends ViewModel {
     private long missionRevision;
     private boolean visible,readFailed,retryableRead,missionWriting,missionAbsent,missionNeedsReload;
     private LocalDate automaticMissionAttemptDate;
+    private boolean workoutWriting,workoutNeedsReload;
+    private long workoutRevision;
     private final java.util.function.Supplier<LocalDate> dayClock;
     private HealthGateway gateway;
     private java.util.function.BooleanSupplier guideSession=()->false;
@@ -45,7 +53,7 @@ public final class LiveState extends ViewModel {
             public void onError(ApiError ignored){callback.failure();}
         });return call==null?null:call::cancel;
     },this::emit);
-    private Call<?> roomListCall,missionCall;
+    private Call<?> roomListCall,missionCall,workoutCall;
     private final List<Call<?>> reads=new ArrayList<>(),actions=new ArrayList<>();
     private final Handler timer=new Handler(Looper.getMainLooper());
     private final Runnable retryRead=()->reloadInternal();
@@ -68,10 +76,10 @@ public final class LiveState extends ViewModel {
     public void setVisible(boolean value){
         visible=value;timer.removeCallbacks(poll);timer.removeCallbacks(retryRead);timer.removeCallbacks(missionPoll);
         exerciseReferences.setActive(value);
-        if(!value){calendar.close();missionRevision++;if(missionCall!=null)missionCall.cancel();missionCall=null;missionBusy=false;missionWriting=false;missionBusyItemId=0;missionNeedsReload=true;}
-        if(value){if(chatOpen)exerciseReferences.loadNewest(messages);schedulePoll();if(missionNeedsReload){missionNeedsReload=false;loadMissions();}else if(missionAbsent)ensureMissingMissions();else scheduleMission();if(readFailed && !loading)reload();}
+        if(!value){calendar.close();missionRevision++;if(missionCall!=null)missionCall.cancel();missionCall=null;missionBusy=false;missionWriting=false;missionBusyItemId=0;missionNeedsReload=true;workoutRevision++;if(workoutCall!=null)workoutCall.cancel();workoutCall=null;workoutBusy=false;workoutWriting=false;workoutBusyItemId=0;workoutNeedsReload=true;}
+        if(value){if(chatOpen)exerciseReferences.loadNewest(messages);schedulePoll();if(missionNeedsReload){missionNeedsReload=false;loadMissions();}else if(missionAbsent)ensureMissingMissions();else scheduleMission();if(workoutNeedsReload){workoutNeedsReload=false;loadWorkoutPlans();}if(readFailed && !loading)reload();}
     }
-    public void connectivityAvailable(){if(!visible)return;if(readFailed && !loading)reload();else if(recentCalendar.status==CalendarRecordState.Status.ERROR)recentCalendar.retry();}
+    public void connectivityAvailable(){if(!visible)return;if(readFailed && !loading)reload();else if(recentCalendar.status==CalendarRecordState.Status.ERROR)recentCalendar.retry();if(!workoutError.isEmpty() && !workoutBusy)loadWorkoutPlans();}
     public void recordChanged(){recordSaved=true;calendar.invalidate();reload();}
     public void reload(){retries=0;reloadInternal(true);}
     private void reloadInternal(){reloadInternal(false);}
@@ -80,7 +88,7 @@ public final class LiveState extends ViewModel {
         final int epoch=++generation;
         for(Call<?> call:reads)if(call!=null)call.cancel();reads.clear();timer.removeCallbacks(retryRead);
         LocalDate now=dayClock.get();
-        if(!now.equals(today)){todayRecord=null;statistics=null;summary=null;mission=null;missionCollection=null;missionPolls=0;missionPaused=false;missionAbsent=false;automaticMissionAttemptDate=null;missionRevision++;if(missionCall!=null)missionCall.cancel();missionBusy=false;missionWriting=false;missionBusyItemId=0;timer.removeCallbacks(missionPoll);if(selected.equals(today)){selected=now;dayRecord=null;}}
+        if(!now.equals(today)){todayRecord=null;statistics=null;summary=null;mission=null;missionCollection=null;missionPolls=0;missionPaused=false;missionAbsent=false;automaticMissionAttemptDate=null;missionRevision++;if(missionCall!=null)missionCall.cancel();missionBusy=false;missionWriting=false;missionBusyItemId=0;timer.removeCallbacks(missionPoll);workoutPlans=null;workoutError="";workoutWeightRequired=false;workoutRevision++;if(workoutCall!=null)workoutCall.cancel();workoutCall=null;workoutBusy=false;workoutWriting=false;workoutBusyItemId=0;if(selected.equals(today)){selected=now;dayRecord=null;}}
         today=now;loading=true;error="";readFailed=false;retryableRead=false;remaining=selected.equals(today)?5:6;unauthorized=false;emit();
         LocalDate recentStart=today.minusDays(6);
         // Resume/manual refresh reads fresh flags once; date/period navigation reuses this range.
@@ -92,6 +100,7 @@ public final class LiveState extends ViewModel {
         reads.add(gateway.summary(today.minusDays(period-1),today,read(epoch,v->summary=v)));
         reads.add(gateway.progress(read(epoch,v->progress=v)));
         loadMissions();
+        loadWorkoutPlans();
         if(!selected.equals(today))reads.add(gateway.daily(selected,read(epoch,v->dayRecord=v)));
     }
     private HealthGateway.Callback<JsonObject> read(int epoch,java.util.function.Consumer<JsonObject> setter){
@@ -181,6 +190,83 @@ public final class LiveState extends ViewModel {
     public void resumeChatPolling(){pollCount=0;pollPaused=false;checkChat();}
     private static boolean pending(JsonObject v){return "PENDING".equals(str(v,"responseStatus")) || "GENERATING".equals(str(v,"responseStatus"));}
     private static Long nullableId(JsonObject v,String key){return v!=null && v.has(key) && !v.get(key).isJsonNull()?v.get(key).getAsLong():null;}
+    public void loadWorkoutPlans(){if(gateway==null || workoutWriting)return;requestWorkoutPlans(false,0,0,0,false);}
+    public void workoutWeightRecorded(){workoutWeightRequired=false;workoutError="";workoutErrorSourceMessageId=0;}
+    public boolean hasWorkoutPlan(long sourceMessageId){return workoutPlans!=null && workoutPlans.date.equals(today) && workoutPlans.source(sourceMessageId)!=null;}
+    public void createWorkoutPlan(long sourceMessageId,LocalDate sourceDate){
+        if(!visible || gateway==null || workoutBusy || sourceMessageId<=0 || hasWorkoutPlan(sourceMessageId))return;
+        if(!today.equals(dayClock.get())){reload();return;}
+        if(sourceDate==null || !today.equals(sourceDate)){workoutErrorSourceMessageId=sourceMessageId;workoutError="이전 날짜의 추천은 오늘 계획에 추가할 수 없어요. 오늘 할 운동을 새로 추천받아 주세요.";emit();return;}
+        requestWorkoutPlans(true,sourceMessageId,0,0,false);
+    }
+    public void completeWorkoutPlanItem(long planId,long itemId){
+        if(!visible || gateway==null || workoutBusy || workoutPlans==null)return;
+        if(!today.equals(dayClock.get()) || !today.equals(workoutPlans.date)){reload();return;}
+        WorkoutPlans.Plan plan=workoutPlans.plan(planId);WorkoutPlans.Item item=plan==null?null:plan.item(itemId);
+        if(item==null || item.completed)return;
+        requestWorkoutPlans(true,0,planId,itemId,false);
+    }
+    private void requestWorkoutPlans(boolean write,long sourceId,long planId,long itemId,boolean recovery){
+        if(workoutCall!=null)workoutCall.cancel();
+        final long revision=++workoutRevision;final LocalDate date=today;final WorkoutPlans before=workoutPlans;
+        final java.util.function.BooleanSupplier session=gateway.sessionValidity();
+        workoutBusy=true;workoutWriting=write;workoutBusyItemId=write?itemId:0;
+        // A normal GET cannot prove that missing weight was supplied. Keep that actionable
+        // validation error until the weight editor succeeds or the user explicitly checks again.
+        if(!recovery && (write || !workoutWeightRequired)){workoutError="";workoutErrorSourceMessageId=0;if(write)workoutWeightRequired=false;}emit();
+        HealthGateway.Callback<JsonObject> callback=new HealthGateway.Callback<JsonObject>(){
+            private void finish(){workoutCall=null;workoutBusy=false;workoutWriting=false;workoutBusyItemId=0;}
+            private boolean current(){
+                if(revision!=workoutRevision)return false;
+                if(!session.getAsBoolean()){finish();unauthorized=true;emit();return false;}
+                if(!date.equals(dayClock.get()) || !date.equals(today)){finish();reload();return false;}
+                return true;
+            }
+            public void onSuccess(JsonObject value){
+                if(!current())return;finish();
+                try{
+                    WorkoutPlans parsed=WorkoutPlans.parse(value);
+                    if(!date.equals(parsed.date))throw new IllegalArgumentException("Unexpected workout date");
+                    if(write){
+                        if(sourceId>0 && parsed.source(sourceId)==null)throw new IllegalArgumentException("Missing created plan");
+                        if(before!=null)for(WorkoutPlans.Plan old:before.plans){
+                            WorkoutPlans.Plan returned=parsed.plan(old.id);
+                            if(returned==null || returned.sourceMessageId!=old.sourceMessageId || returned.items.size()!=old.items.size())throw new IllegalArgumentException("Plan omitted");
+                            for(WorkoutPlans.Item previous:old.items){WorkoutPlans.Item changed=returned.item(previous.id);
+                                if(changed==null || changed.exerciseMasterId!=previous.exerciseMasterId || changed.durationMinutes!=previous.durationMinutes || previous.completed && !changed.completed)throw new IllegalArgumentException("Plan changed");}
+                        }
+                        if(itemId>0){WorkoutPlans.Plan completedPlan=parsed.plan(planId);WorkoutPlans.Item completed=completedPlan==null?null:completedPlan.item(itemId);
+                            if(completed==null || !completed.completed)throw new IllegalArgumentException("Missing completed item");}
+                    }
+                    workoutPlans=parsed;
+                    boolean recovered=false;
+                    if(recovery){WorkoutPlans.Plan found=sourceId>0?parsed.source(sourceId):parsed.plan(planId);WorkoutPlans.Item completed=found==null?null:found.item(itemId);
+                        recovered=sourceId>0?found!=null:completed!=null && completed.completed;}
+                    if((!recovery || recovered) && (write || !workoutWeightRequired)){workoutError="";workoutErrorSourceMessageId=0;workoutWeightRequired=false;}
+                    else if(recovery && !recovered)workoutError="아직 저장 결과가 확인되지 않았어요. 계획을 다시 확인하거나 다시 시도해 주세요.";
+                    if(itemId>0 && (write || recovered))recordChanged();
+                }catch(IllegalArgumentException malformed){
+                    workoutErrorSourceMessageId=sourceId;
+                    if(!workoutWeightRequired)workoutError=write?"처리 결과를 확인하지 못했어요. 계획을 다시 확인해 주세요.":"운동 계획 정보를 확인하지 못했어요. 다시 확인해 주세요.";
+                    if(write){requestWorkoutPlans(false,sourceId,planId,itemId,true);return;}
+                }
+                emit();
+            }
+            public void onError(ApiError error){
+                if(!current())return;finish();if(error.isUnauthorized())unauthorized=true;
+                workoutErrorSourceMessageId=sourceId;
+                if(write || error.isExerciseWeightRequired())workoutWeightRequired=error.isExerciseWeightRequired();
+                workoutError=workoutWeightRequired?"체중 기록이 있어야 운동 소모량을 계산할 수 있어요. 체중을 기록한 뒤 다시 체크해 주세요."
+                        :write && (error.status==0 || error.status>=500)?"저장 결과를 확인하고 있어요. 확인 전에는 다시 체크하지 않아도 됩니다."
+                        :error.status==404?"운동 계획을 확인하지 못했어요. 서버 업데이트 후 다시 확인해 주세요.":error.message;
+                if(write && !unauthorized && (error.status==0 || error.status>=500)){requestWorkoutPlans(false,sourceId,planId,itemId,true);return;}
+                if(recovery)workoutError="저장 결과를 확인하지 못했어요. 계획을 다시 확인한 뒤 체크해 주세요.";
+                emit();
+            }
+        };
+        Call<?> call=write?(sourceId>0?gateway.createWorkoutPlan(sourceId,date,callback):gateway.completeWorkoutPlanItem(planId,itemId,date,callback)):gateway.workoutPlans(date,callback);
+        if(revision==workoutRevision && workoutBusy)workoutCall=call;
+    }
     /** Read-only polling. A reload cannot supersede an in-flight completion. */
     public void loadMissions(){if(gateway==null || missionWriting)return;requestMissions(false,0);}
     public void ensureMissions(){if(!visible || gateway==null || missionBusy)return;requestMissions(true,0);}
@@ -247,5 +333,5 @@ public final class LiveState extends ViewModel {
     private void scheduleMission(){timer.removeCallbacks(missionPoll);if(visible && !missionBusy && missionCollection!=null && missionCollection.isPending()){
         if(missionPolls++<45)timer.postDelayed(missionPoll,3000);else missionPaused=true;
     }}
-    @Override protected void onCleared(){exerciseReferences.clear();missionRevision++;if(missionCall!=null)missionCall.cancel();calendar.close();recentCalendar.close();timer.removeCallbacksAndMessages(null);for(Call<?> c:reads)if(c!=null)c.cancel();for(Call<?> c:actions)if(c!=null)c.cancel();}
+    @Override protected void onCleared(){exerciseReferences.clear();missionRevision++;if(missionCall!=null)missionCall.cancel();workoutRevision++;if(workoutCall!=null)workoutCall.cancel();calendar.close();recentCalendar.close();timer.removeCallbacksAndMessages(null);for(Call<?> c:reads)if(c!=null)c.cancel();for(Call<?> c:actions)if(c!=null)c.cancel();}
 }

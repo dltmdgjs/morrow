@@ -9,22 +9,29 @@ import java.util.Set;
 
 /** Versioned, server-grounded visual snapshot stored with an assistant message. */
 public record ChatPresentationResponse(int version, List<Block> blocks) {
-    private static final Set<String> TYPES = Set.of("NUTRIENT_PROGRESS", "ENERGY_TREND", "MEAL_OPTIONS", "RECORD_ANALYSIS_OPTIONS");
+    private static final Set<String> TYPES = Set.of("NUTRIENT_PROGRESS", "ENERGY_TREND", "MEAL_OPTIONS", "RECORD_ANALYSIS_OPTIONS", "WORKOUT_OPTIONS");
 
     public ChatPresentationResponse {
         blocks = blocks == null ? List.of() : List.copyOf(blocks);
     }
 
     public record Block(String type, String title, String startDate, String endDate,
-            Nutrition consumed, Nutrition targets, List<EnergyPoint> points, List<MealOption> meals, List<AnalysisOption> analysisOptions) {
+            Nutrition consumed, Nutrition targets, List<EnergyPoint> points, List<MealOption> meals,
+            List<AnalysisOption> analysisOptions, List<WorkoutOption> workouts) {
+        public Block(String type, String title, String startDate, String endDate,
+                Nutrition consumed, Nutrition targets, List<EnergyPoint> points, List<MealOption> meals,
+                List<AnalysisOption> analysisOptions) {
+            this(type, title, startDate, endDate, consumed, targets, points, meals, analysisOptions, List.of());
+        }
         public Block(String type, String title, String startDate, String endDate,
                 Nutrition consumed, Nutrition targets, List<EnergyPoint> points, List<MealOption> meals) {
-            this(type, title, startDate, endDate, consumed, targets, points, meals, List.of());
+            this(type, title, startDate, endDate, consumed, targets, points, meals, List.of(), List.of());
         }
         public Block {
             points = points == null ? List.of() : List.copyOf(points);
             meals = meals == null ? List.of() : List.copyOf(meals);
             analysisOptions = analysisOptions == null ? List.of() : List.copyOf(analysisOptions);
+            workouts = workouts == null ? List.of() : List.copyOf(workouts);
         }
     }
 
@@ -39,6 +46,9 @@ public record ChatPresentationResponse(int version, List<Block> blocks) {
 
     public record MealOption(Long foodMasterId, String name, Double amount, String unit,
             Nutrition nutrition, String reason, String sourceLabel) {}
+
+    /** A proposed duration, never a completed activity or model-generated calorie amount. */
+    public record WorkoutOption(Long exerciseMasterId, String name, Integer durationMinutes, String reason) {}
 
     /** Reject invalid/unsupported snapshots rather than breaking the existing text response. */
     @JsonIgnore
@@ -78,6 +88,21 @@ public record ChatPresentationResponse(int version, List<Block> blocks) {
             if (!"ENERGY_TREND".equals(block.type()) && !block.points().isEmpty()) return false;
             if (!"MEAL_OPTIONS".equals(block.type()) && !block.meals().isEmpty()) return false;
             if (!"RECORD_ANALYSIS_OPTIONS".equals(block.type()) && !block.analysisOptions().isEmpty()) return false;
+            if (!"WORKOUT_OPTIONS".equals(block.type()) && !block.workouts().isEmpty()) return false;
+            if ("WORKOUT_OPTIONS".equals(block.type())) {
+                if (!start.equals(end) || block.consumed() != null || block.targets() != null
+                        || block.workouts().isEmpty() || block.workouts().size() > 5) return false;
+                Set<Long> ids = new java.util.HashSet<>();
+                int minutes = 0;
+                for (WorkoutOption workout : block.workouts()) {
+                    if (workout == null || workout.exerciseMasterId() == null || workout.exerciseMasterId() <= 0
+                            || !ids.add(workout.exerciseMasterId()) || !text(workout.name(), 100)
+                            || workout.durationMinutes() == null || workout.durationMinutes() < 1
+                            || workout.durationMinutes() > 180 || !text(workout.reason(), 200)) return false;
+                    minutes += workout.durationMinutes();
+                }
+                if (minutes > 240) return false;
+            }
             if ("RECORD_ANALYSIS_OPTIONS".equals(block.type())) {
                 if (block.analysisOptions().size() != 3 || block.consumed() != null || block.targets() != null) return false;
                 Set<String> periods = new java.util.HashSet<>();

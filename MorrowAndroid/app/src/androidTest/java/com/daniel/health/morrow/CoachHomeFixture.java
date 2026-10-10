@@ -34,6 +34,10 @@ final class CoachHomeFixture extends Dispatcher {
     @Override public MockResponse dispatch(RecordedRequest request) {
         String path = request.getPath().split("\\?")[0];
         String method = request.getMethod();
+        if (path.equals("/api/members/17/workout-plans") && "GET".equals(method)) {
+            JsonObject empty = new JsonObject(); empty.addProperty("date", missions.day.get().toString());
+            empty.add("plans", new JsonArray()); return json(empty);
+        }
         if (path.equals("/api/members/17/chat/rooms")) {
             if ("GET".equals(method)) {
                 listGets.incrementAndGet();

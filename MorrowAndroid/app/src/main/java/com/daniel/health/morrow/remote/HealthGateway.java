@@ -470,6 +470,26 @@ public final class HealthGateway {
         return withSession(callback, scope -> api.progress(scope.memberId, scope));
     }
 
+    public Call<?> workoutPlans(LocalDate day, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> api.workoutPlans(scope.memberId, date(day), scope));
+    }
+
+    /** Only a stored assistant reply can be promoted; the client never supplies exercise/calorie values. */
+    public Call<?> createWorkoutPlan(long sourceMessageId, LocalDate day, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> {
+            JsonObject body = new JsonObject(); body.addProperty("sourceMessageId", id(sourceMessageId));
+            body.addProperty("date", date(day)); return api.createWorkoutPlan(scope.memberId, body, scope);
+        });
+    }
+
+    /** Server atomically creates one real record and completes the corresponding checklist item. */
+    public Call<?> completeWorkoutPlanItem(long planId, long itemId, LocalDate day, Callback<JsonObject> callback) {
+        return withSession(callback, scope -> {
+            JsonObject body = new JsonObject(); body.addProperty("date", date(day));
+            return api.completeWorkoutPlanItem(scope.memberId, id(planId), id(itemId), body, scope);
+        });
+    }
+
     public Call<?> chatHistory(Long beforeId, int size, Callback<JsonObject> callback) {
         return withSession(callback, scope -> {
             if (beforeId != null) id(beforeId);
