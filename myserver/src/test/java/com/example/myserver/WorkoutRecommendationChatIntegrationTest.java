@@ -222,6 +222,71 @@ class WorkoutRecommendationChatIntegrationTest {
         verifyNoInteractions(grounded, knowledge);
     }
 
+    @Test void complementaryRolesPersistOneCardioOneStrengthAndOneMobilityAcrossChatReopenAndPlanCreation() throws Exception {
+        String prefix = "보완역할회귀" + IDS.incrementAndGet();
+        ExerciseMaster walk = masters.saveAndFlush(new ExerciseMaster(IDS.incrementAndGet(), "걷기", prefix + "걷기",
+                ExerciseCategory.CARDIO, new BigDecimal("3.5"), ExerciseInputType.DURATION, true));
+        ExerciseMaster alternative = masters.saveAndFlush(new ExerciseMaster(IDS.incrementAndGet(), "천천히 걷기", prefix + "천천히걷기",
+                ExerciseCategory.CARDIO, new BigDecimal("2.8"), ExerciseInputType.DURATION, true));
+        ExerciseMaster cycling = masters.saveAndFlush(new ExerciseMaster(IDS.incrementAndGet(), "자전거", prefix + "자전거",
+                ExerciseCategory.CARDIO, new BigDecimal("7.0"), ExerciseInputType.DURATION, true));
+        ExerciseMaster squat = masters.saveAndFlush(new ExerciseMaster(IDS.incrementAndGet(), "스쿼트 운동", prefix + "스쿼트",
+                ExerciseCategory.STRENGTH, new BigDecimal("5.0"), ExerciseInputType.DURATION, true));
+        ExerciseMaster stretch = masters.saveAndFlush(new ExerciseMaster(IDS.incrementAndGet(), "스트레칭", prefix + "스트레칭",
+                ExerciseCategory.FLEXIBILITY, new BigDecimal("2.3"), ExerciseInputType.DURATION, true));
+        doAnswer(invocation -> {
+            List<ToolCallback> callbacks = invocation.getArgument(2);
+            JsonNode current = body(call(callbacks, "getDailyRecord", "{\"date\":\"" + TODAY + "\"}"));
+            assertThat(current.path("data").path("date").asText()).isEqualTo(TODAY.toString());
+            assertThat(current.path("data").path("exerciseRecordCount").asInt()).isZero();
+            assertThat(current.path("data").path("exercises")).isEmpty();
+            JsonNode offered = body(call(callbacks, "searchWorkoutCatalog", json.writeValueAsString(Map.of("keywords", List.of(prefix)))));
+            assertThat(offered).hasSize(5);
+            assertThat(offered).allSatisfy(candidate -> assertThat(candidate.path("workoutRole").asText())
+                    .isIn("CARDIO", "STRENGTH", "MOBILITY"));
+            JsonNode selected = body(call(callbacks, "showWorkoutOptions", json.writeValueAsString(Map.of("workouts", List.of(
+                    Map.of("exerciseMasterId", walk.getId(), "durationMinutes", 20, "reason", "첫 유산소 활동"),
+                    Map.of("exerciseMasterId", alternative.getId(), "durationMinutes", 30, "reason", "걷기 속도 대안"),
+                    Map.of("exerciseMasterId", cycling.getId(), "durationMinutes", 15, "reason", "다른 유산소 대안"),
+                    Map.of("exerciseMasterId", squat.getId(), "durationMinutes", 5, "reason", "근력 보완"),
+                    Map.of("exerciseMasterId", stretch.getId(), "durationMinutes", 5, "reason", "이완 보완"))))));
+            assertThat(selected).extracting(item -> item.path("exerciseMasterId").asLong())
+                    .containsExactly(walk.getId(), squat.getId(), stretch.getId());
+            assertThat(selected).extracting(item -> item.path("durationMinutes").asInt()).containsExactly(20, 5, 5);
+            return "걷기 20분, 스쿼트 운동 5분, 스트레칭 5분을 제안해요. 오늘의 운동으로 만들어 볼까요?";
+        }).when(conversation).generate(anyString(), anyList(), anyList(), any(ChatIntentDecision.class), any(ChatAttemptAudit.class));
+        long room = room();
+        JsonNode sent = send(room, "내 건강 목표와 오늘 기록을 참고해서 오늘 운동을 추천해줘.");
+        JsonNode assistant = sent.path("assistantMessage"), presentation = assistant.path("presentation");
+        JsonNode block = null;
+        for (JsonNode candidate : presentation.path("blocks")) if ("WORKOUT_OPTIONS".equals(candidate.path("type").asText())) block = candidate;
+        assertThat(block).isNotNull();
+        assertThat(block.path("workouts")).extracting(item -> item.path("exerciseMasterId").asLong())
+                .containsExactly(walk.getId(), squat.getId(), stretch.getId());
+        assertNoWrites();
+        JsonNode history = body(mvc.perform(get(chat() + "/" + room + "/messages").with(asMember(owner.getId())))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(history.path("messages").get(1).path("presentation")).isEqualTo(presentation);
+        JsonNode created = create(assistant.path("id").asLong());
+        assertThat(create(assistant.path("id").asLong())).isEqualTo(created);
+        JsonNode plan = created.path("plans").get(0);
+        assertThat(plan.path("items")).extracting(item -> item.path("exerciseMasterId").asLong())
+                .containsExactly(walk.getId(), squat.getId(), stretch.getId());
+        assertThat(plan.path("totalMinutes").asInt()).isEqualTo(30);
+        assertThat(records.findByMemberIdAndDateOrderByIdAsc(owner.getId(), TODAY)).isEmpty();
+        JsonNode completed = complete(plan.path("id").asLong(), plan.path("items").get(1).path("id").asLong());
+        assertThat(complete(plan.path("id").asLong(), plan.path("items").get(1).path("id").asLong())).isEqualTo(completed);
+        assertThat(records.findByMemberIdAndDateOrderByIdAsc(owner.getId(), TODAY)).singleElement().satisfies(record -> {
+            assertThat(record.getExerciseMasterId()).isEqualTo(squat.getId());
+            assertThat(record.getDuration()).isEqualTo(5);
+            assertThat(record.getCaloriesBurned()).isEqualTo(31);
+        });
+        assertThat(completed.path("plans").get(0).path("completedCount").asInt()).isOne();
+        assertThat(completed.path("plans").get(0).path("items").get(0).path("completed").asBoolean()).isFalse();
+        assertThat(completed.path("plans").get(0).path("items").get(2).path("completed").asBoolean()).isFalse();
+        verifyNoInteractions(grounded, knowledge);
+    }
+
     private void assertWorkout(JsonNode presentation) {
         assertThat(presentation.path("version").asInt()).isEqualTo(1);
         JsonNode block = null;

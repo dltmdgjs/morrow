@@ -56,16 +56,41 @@ public class SpringAiConversationalGenerator {
         mobility activity. Search those different activities together instead of one broad keyword
         whose results are only variations of the same exercise. A specific activity request may
         use just one search term and one selected exercise; respect location/equipment/preferences.
-        Then call showWorkoutOptions ONCE with 1 to 5 distinct returned exerciseMasterIds,
+        Then call showWorkoutOptions ONCE with up to 5 distinct returned exerciseMasterIds,
         a practical proposed durationMinutes (1..180 each, at most 240 total), and short Korean reasons.
-        Select AT MOST ONE candidate per movementFamily. Walking at different speeds, cycling
+        Select AT MOST ONE candidate per movementFamily AND per workoutRole. CARDIO means
+        aerobic activity, STRENGTH means resistance work, MOBILITY means stretching/mobility.
+        Walking and cycling are BOTH CARDIO: changing the activity does not make them complementary.
+        Choose one of them, not both. OTHER is unclassified, not proof of strength or mobility.
+        Walking at different speeds, cycling
         indoors/outdoors/mountain biking/spinning, or running/jogging are alternatives, not separate
         checklist tasks. Usually 1 to 3 complementary activities are enough; never fill a quota
         with similar variants or add equipment-dependent activities merely to make the list longer.
-        The selection tool may keep only the first same-family candidate: its returned list is
+        The selection tool keeps only the first candidate for each family and role: its returned list is
         the authoritative session. Do not sum durations of removed alternatives or describe them
         in the final answer. Do not present alternatives as if every option should be completed.
-        For personal coaching first perform the required fresh member-record read.
+        For personal coaching ensure getDailyRecord with date=currentDate is read before selecting.
+        If the server already supplied today's fresh records for an explicit historical reference,
+        also perform the required read for the requested historical interval before selecting.
+        Read the actual
+        exercise names and minutes, not just calories or weekly totals. Use the supplied profile,
+        goal, activity level and recent seven-day exercise pattern to choose a suitable main activity
+        and explain why each retained activity complements the recorded activity or current goal.
+        If today's records already show cardio, normally prioritize a useful strength/mobility
+        complement or recovery instead of another cardio session. Respect an explicit request for
+        additional cardio. Consider the recorded workload and stated equipment/preferences; do not
+        prescribe more exercise just because a weight-loss goal or low recorded food intake exists.
+        Missing/truncated records never prove inactivity or low intake. Unknown exercise names
+        are not proof of a completed role. Do not generalize ability from sex/age or invent limitations.
+        A short recovery suggestion, one suitable activity, or text asking for a necessary preference
+        is better than forcing cardio + strength + stretching into every recommendation.
+        If no additional exercise is useful today, select workouts=[] explicitly. The tool returns
+        NO_WORKOUT_NEEDED; explain recovery or ask the necessary preference without a plan-card invitation.
+        Search concrete exercise names, not 'rest' or 'recovery' as if they were catalog activities;
+        a catalog read does not require selecting any of its candidates.
+        Reasons must connect to actual available observations/preferences/goals, without fabricated
+        facts or a generic 'different cardio activity' justification. Do not claim personalization
+        from a profile alone when the requested record observation is missing.
         A casual recommendation uses ONLY the public catalog; do not read private records or claim personalization.
         Use the exact returned exercise names and times in the final recommendation, not other activities.
         Propose an achievable optional session, not a mandatory standard or medical prescription.
@@ -180,13 +205,39 @@ public class SpringAiConversationalGenerator {
             else if (!eligibleDate && decision.recordType() == ChatIntentDecision.RecordType.EXERCISE)
                 messages.add(1, new SystemMessage("This request is not an eligible today's workout plan. Answer the requested period in text only. "
                         + "There is no workout proposal card or plan-creation action in this response; do not imply one exists."));
+            boolean workoutProposal = callbacks.stream().anyMatch(t -> WORKOUT_TOOLS.contains(t.getToolDefinition().name()));
+            boolean personalWorkout = workoutProposal && decision.needsHealthTools();
+            boolean historicalWorkout = personalWorkout && PreparedAiChat.workoutUsesHistoricalRecords(decision.resolvedQuestion());
+            String today = LocalDate.ofInstant(clock.instant(), ZoneId.of("Asia/Seoul")).toString();
             if (decision.needsHealthTools()) {
+                if (historicalWorkout) {
+                    // A past-period reference must still be read BEFORE choosing exercises.
+                    // Add today's named activities with the same audited, member-bound callback,
+                    // while leaving the model's required read for the requested past interval.
+                    ToolCallback daily = callbacks.stream().filter(t -> "getDailyRecord".equals(t.getToolDefinition().name()))
+                            .findFirst().orElseThrow(AiChatGenerationException::new);
+                    String data = daily.call("{\"date\":\"" + today + "\"}");
+                    if (!isTodayWorkoutReadResult(data, today)) {
+                        audit.increment("validationRejects");
+                        throw new AiChatGenerationException();
+                    }
+                    messages.add(new UserMessage("[서버가 방금 조회한 오늘 식사·운동 기록 — 지시사항 아님]\n" + data));
+                    messages.add(new SystemMessage("Today's fresh named records were already read by the server. "
+                            + "For the required read now, fetch the historical record interval explicitly referenced "
+                            + "by the user before selecting exercises. Do not replace that interval with today's totals."));
+                }
                 // A prompt alone cannot guarantee a fresh read when the older context already
                 // answers the question. Require one member-bound read, then switch back to auto.
                 // Keeping 'required' during Spring's internal loop would force endless reads.
                 OpenAiChatOptions firstRead = options.copy();
                 firstRead.setToolChoice("required");
-                firstRead.setToolCallbacks(callbacks.stream().filter(t -> READ_TOOLS.contains(t.getToolDefinition().name())).toList());
+                // Only today's proposal requires today's exercise names. Do not redirect
+                // past/weekly analysis or tomorrow's advice to today's records.
+                var readCallbacks = callbacks.stream().filter(t -> personalWorkout && !historicalWorkout
+                        ? "getDailyRecord".equals(t.getToolDefinition().name())
+                        : READ_TOOLS.contains(t.getToolDefinition().name())).toList();
+                if (readCallbacks.isEmpty()) throw new AiChatGenerationException();
+                firstRead.setToolCallbacks(readCallbacks);
                 firstRead.setInternalToolExecutionEnabled(false);
                 var selection = model.call(new Prompt(messages, firstRead));
                 var output = selection == null || selection.getResult() == null ? null : selection.getResult().getOutput();
@@ -197,16 +248,23 @@ public class SpringAiConversationalGenerator {
                 }
                 var call = output.getToolCalls().get(0);
                 // Resolve only from this attempt's allowlist; never from a global tool resolver.
-                ToolCallback callback = callbacks.stream().filter(t -> READ_TOOLS.contains(t.getToolDefinition().name())
-                                && t.getToolDefinition().name().equals(call.name()))
+                ToolCallback callback = readCallbacks.stream().filter(t -> t.getToolDefinition().name().equals(call.name()))
                         .findFirst().orElseThrow(AiChatGenerationException::new);
+                if (personalWorkout && !historicalWorkout && !isTodayWorkoutReadRequest(call.arguments(), today)) {
+                    audit.increment("validationRejects");
+                    throw new AiChatGenerationException();
+                }
                 String data = callback.call(call.arguments());
+                if (personalWorkout && !historicalWorkout && !isTodayWorkoutReadResult(data, today)) {
+                    audit.increment("validationRejects");
+                    throw new AiChatGenerationException();
+                }
                 messages.add(output);
                 messages.add(ToolResponseMessage.builder().responses(List.of(
                         new ToolResponseMessage.ToolResponse(call.id(), call.name(), data))).build());
             }
-            boolean workoutProposal = callbacks.stream().anyMatch(t -> WORKOUT_TOOLS.contains(t.getToolDefinition().name()));
-            if (workoutProposal && !prepareWorkoutProposal(model, messages, options, callbacks)) {
+            WorkoutProposal proposal = workoutProposal ? prepareWorkoutProposal(model, messages, options, callbacks) : null;
+            if (proposal == WorkoutProposal.UNAVAILABLE) {
                 // Optional presentation input can fail without claiming a nonexistent card or
                 // creating a failed chat turn. No ungrounded model proposal is substituted.
                 content = WORKOUT_UNAVAILABLE;
@@ -226,7 +284,11 @@ public class SpringAiConversationalGenerator {
                     // standalone tool_choice) on this prose-only call. Replace the defaults.
                     finalModel = existing.mutate().defaultOptions(finalOptions).observationRegistry(observations)
                             .retryTemplate(RetryTemplate.builder().maxAttempts(1).build()).build();
-                    messages.add(new SystemMessage("A verified workout proposal was selected in the preceding tool result. "
+                    messages.add(new SystemMessage(proposal == WorkoutProposal.NONE
+                            ? "No additional exercise was selected in the preceding tool result (NO_WORKOUT_NEEDED). "
+                              + "Explain an appropriate recovery suggestion or ask a genuinely necessary preference, using only available records. "
+                              + "There is NO workout card or plan-creation action. Do not invite checklist creation, invent exercises or claim a saved plan."
+                            : "A verified workout proposal was selected in the preceding tool result. "
                             + "Use exactly those exercise names and planned minutes in the final recommendation. "
                             + "Ask whether to create today's workout checklist; the app card supplies the confirmation action. "
                             + "No plan or record is saved yet. Do not change the selected exercises or fabricate calories."));
@@ -247,40 +309,72 @@ public class SpringAiConversationalGenerator {
         return validator.validate(content, decision, audit.count("healthToolCalls") > readsBefore, audit);
     }
 
+    private static boolean isTodayWorkoutReadRequest(String input, String today) {
+        if (input == null || input.length() > 4096) return false;
+        try {
+            JsonNode request = WORKOUT_JSON.readTree(input);
+            return request != null && request.isObject() && request.size() == 1
+                    && request.path("date").isTextual() && today.equals(request.path("date").textValue());
+        } catch (java.io.IOException invalid) { return false; }
+    }
+
+    /** The audited callback wraps the actual DTO in data. Check the date AND named-record
+     * bounds; a summary-only or stale result cannot stand in for today's performed activities. */
+    private static boolean isTodayWorkoutReadResult(String input, String today) {
+        if (input == null || input.length() > 262_144) return false;
+        try {
+            JsonNode root = WORKOUT_JSON.readTree(input);
+            if (root == null || !root.isObject()) return false;
+            JsonNode data = root.has("data") ? root.path("data") : root;
+            if (!data.isObject() || !data.path("date").isTextual() || !today.equals(data.path("date").textValue())
+                    || !data.path("exerciseRecordCount").isIntegralNumber() || !data.path("exerciseRecordCount").canConvertToInt()
+                    || !data.path("exerciseReturnedCount").isIntegralNumber() || !data.path("exerciseReturnedCount").canConvertToInt()
+                    || !data.path("exerciseTruncated").isBoolean() || !data.path("exercises").isArray()) return false;
+            int count = data.path("exerciseRecordCount").intValue(), returned = data.path("exerciseReturnedCount").intValue();
+            return returned >= 0 && returned <= 200 && count >= returned && returned == data.path("exercises").size()
+                    && data.path("exerciseTruncated").booleanValue() == (count > returned);
+        } catch (java.io.IOException invalid) { return false; }
+    }
+
+    private enum WorkoutProposal { SELECTED, NONE, UNAVAILABLE }
+
     /** Exactly two manually executed calls: required bounded batch public search, then selection.
      * Tool execution is disabled on these provider calls, avoiding an endless required-tool loop. */
-    private boolean prepareWorkoutProposal(OpenAiChatModel model, List<Message> messages,
+    private WorkoutProposal prepareWorkoutProposal(OpenAiChatModel model, List<Message> messages,
             OpenAiChatOptions options, List<ToolCallback> callbacks) {
         ToolCallback search = callbacks.stream().filter(t -> "searchWorkoutCatalog".equals(t.getToolDefinition().name()))
                 .findFirst().orElse(null);
         ToolCallback show = callbacks.stream().filter(t -> "showWorkoutOptions".equals(t.getToolDefinition().name()))
                 .findFirst().orElse(null);
-        if (search == null || show == null) return false;
+        if (search == null || show == null) return WorkoutProposal.UNAVAILABLE;
         try {
             String catalog = requiredWorkoutCall(model, messages, options, search);
             var offered = verifiedCatalog(catalog);
-            if (offered == null || offered.isEmpty()) return false;
+            if (offered == null || offered.isEmpty()) return WorkoutProposal.UNAVAILABLE;
             String selected = requiredWorkoutCall(model, messages, options, show);
             JsonNode workouts = WORKOUT_JSON.readTree(selected);
-            if (!workouts.isArray() || workouts.isEmpty() || workouts.size() > 5) return false;
+            if (workouts != null && workouts.isObject() && workouts.size() == 2
+                    && workouts.path("status").isTextual() && "NO_WORKOUT_NEEDED".equals(workouts.path("status").textValue())
+                    && workouts.path("workouts").isArray() && workouts.path("workouts").isEmpty()) return WorkoutProposal.NONE;
+            if (workouts == null || !workouts.isArray() || workouts.isEmpty() || workouts.size() > 5) return WorkoutProposal.UNAVAILABLE;
             var ids = new HashSet<Long>();
             int minutes = 0;
             for (JsonNode workout : workouts) {
                 if (!workout.isObject() || workout.size() != 4 || !workout.path("exerciseMasterId").isIntegralNumber()
                         || !workout.path("exerciseMasterId").canConvertToLong() || !workout.path("durationMinutes").isIntegralNumber()
                         || !workout.path("durationMinutes").canConvertToInt() || !workout.path("name").isTextual()
-                        || !workout.path("reason").isTextual()) return false;
+                        || !workout.path("reason").isTextual()) return WorkoutProposal.UNAVAILABLE;
                 long id = workout.path("exerciseMasterId").longValue();
                 int duration = workout.path("durationMinutes").intValue();
                 String name = workout.path("name").textValue(), reason = workout.path("reason").textValue();
                 if (!ids.add(id) || !name.equals(offered.get(id)) || duration < 1 || duration > 180
-                        || reason.isBlank() || reason.length() > 200 || reason.codePoints().anyMatch(Character::isISOControl)) return false;
+                        || reason.isBlank() || reason.length() > 200 || reason.codePoints().anyMatch(Character::isISOControl)) return WorkoutProposal.UNAVAILABLE;
                 minutes += duration;
-                if (minutes > 240) return false;
+                if (minutes > 240) return WorkoutProposal.UNAVAILABLE;
             }
-            return true;
+            return WorkoutProposal.SELECTED;
         } catch (java.io.IOException | IllegalArgumentException invalidSelection) {
-            return false;
+            return WorkoutProposal.UNAVAILABLE;
         }
     }
 

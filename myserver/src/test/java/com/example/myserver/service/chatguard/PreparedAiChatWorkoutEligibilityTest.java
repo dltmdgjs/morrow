@@ -26,6 +26,20 @@ class PreparedAiChatWorkoutEligibilityTest {
         assertThat(prepared(question).offersWorkoutPlan()).isFalse();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"이번 주 운동 기록을 참고해서 오늘 운동 추천해줘", "지난주 운동 기록을 보고 오늘 운동 추천",
+            "어제 운동 기록을 참고해서 오늘 운동 추천해줘", "최근 7일 기록을 기반으로 오늘 운동 추천"})
+    void historicalReferencePreservesTheExplicitPeriodReadForTodaysRecommendation(String question) {
+        assertThat(PreparedAiChat.workoutUsesHistoricalRecords(question)).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"오늘 건강 목표와 기록으로 오늘 운동 추천해줘", "내 기록으로 운동 추천해줘",
+            "오늘 할 운동", "이번 주 운동 루틴 추천", "주말 운동 추천"})
+    void ordinaryTodayOrCalendarRequestDoesNotInventAnExplicitHistoricalRecordReference(String question) {
+        assertThat(PreparedAiChat.workoutUsesHistoricalRecords(question)).isFalse();
+    }
+
     private PreparedAiChat prepared(String question) {
         var scope = new ScopeDecision(ChatScope.PERSONAL_HEALTH, ScopeDecision.Source.FAST_RULE,
                 ScopeDecision.ReasonCode.PERSONAL_RECORDS, 0, 0, 0);

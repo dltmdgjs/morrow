@@ -11,6 +11,10 @@ import com.example.myserver.knowledge.KnowledgePopulation;
 import com.example.myserver.knowledge.KnowledgeRetrievalRequest;
 import com.example.myserver.knowledge.KnowledgeRetrievalResult;
 import com.example.myserver.knowledge.KnowledgeRetrievalStatus;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
@@ -18,6 +22,7 @@ import org.springframework.ai.tool.function.FunctionToolCallback;
 import org.springframework.ai.tool.metadata.ToolMetadata;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.List;
 import java.util.Locale;
@@ -32,10 +37,21 @@ public class AiChatToolCallbackFactory {
 
     private final AiHealthDataToolService healthData;
     private final HealthKnowledgeRetriever knowledge;
+    private final ObjectMapper results;
 
     public AiChatToolCallbackFactory(AiHealthDataToolService healthData, HealthKnowledgeRetriever knowledge) {
+        this(healthData, knowledge, new ObjectMapper().registerModule(new JavaTimeModule()));
+    }
+
+    @Autowired
+    public AiChatToolCallbackFactory(AiHealthDataToolService healthData, HealthKnowledgeRetriever knowledge,
+            ObjectMapper mapper) {
         this.healthData = healthData;
         this.knowledge = knowledge;
+        // Spring AI's default result converter has its own mapper and serializes LocalDate
+        // as [year,month,day]. Keep every member-bound record date ISO-8601, as the app,
+        // factual registry and fresh-date verification expect; do not mutate the app mapper.
+        this.results = mapper.copy().disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     }
 
     public List<ToolCallback> create(Long memberId) {
@@ -110,7 +126,7 @@ public class AiChatToolCallbackFactory {
                 KnowledgeRetrievalStatus.INVALID_REQUEST));
     }
 
-    private static <I> ToolCallback callback(
+    private <I> ToolCallback callback(
             String name,
             String description,
             Class<I> inputType,
@@ -120,6 +136,10 @@ public class AiChatToolCallbackFactory {
                 .<I, Object>builder(name, function)
                 .description(description)
                 .inputType(inputType)
+                .toolCallResultConverter((value, type) -> {
+                    try { return results.writeValueAsString(value); }
+                    catch (JsonProcessingException invalid) { throw new AiChatGenerationException(); }
+                })
                 .build();
         return new BudgetedToolCallback(delegate, budget);
     }

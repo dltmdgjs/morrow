@@ -50,4 +50,11 @@ public record PreparedAiChat(ScopeDecision scope, KnowledgeSearchIntent intent, 
             normalized = current;
         return !NON_TODAY.matcher(HISTORY_REFERENCE.matcher(normalized).replaceAll("")).find();
     }
+
+    /** Preserve the requested historical-reference read before selecting today's session. */
+    static boolean workoutUsesHistoricalRecords(String question) {
+        String normalized = Normalizer.normalize(question == null ? "" : question, Normalizer.Form.NFKC)
+                .replaceAll("\\p{Cf}", "");
+        return HISTORY_REFERENCE.matcher(normalized).find();
+    }
 }

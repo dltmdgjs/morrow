@@ -58,6 +58,27 @@ class ChatWorkoutPresentationToolsTest {
         assertThat(keywords.path("items").path("type").asText()).isEqualTo("string");
     }
 
+    @Test void deliberateNoWorkoutSelectionIsDistinctFromInvalidInputAndNeverCreatesAPresentation() throws Exception {
+        var attempt = assembler.newAttempt(7L, null);
+        var show = ChatWorkoutPresentationTools.callbacks(attempt, json).get(1);
+        var schema = json.readTree(show.getToolDefinition().inputSchema());
+        assertThat(schema.path("properties").path("workouts").path("minItems").asInt()).isZero();
+        var result = json.readTree(show.call("{\"workouts\":[]}"));
+        assertThat(result.isObject()).isTrue();
+        assertThat(result.size()).isEqualTo(2);
+        assertThat(result.path("status").asText()).isEqualTo("NO_WORKOUT_NEEDED");
+        assertThat(result.path("workouts")).isEmpty();
+        assertThat(attempt.presentation()).isNull();
+        assertThat(json.readTree(show.call("{\"workouts\":[]}"))).isEmpty();
+        verifyNoInteractions(masters);
+        for (String invalid : List.of("[]", "{}", "{\"workouts\":null}", "{\"workouts\":[],\"extra\":true}")) {
+            var other = assembler.newAttempt(7L, null);
+            var rejected = json.readTree(ChatWorkoutPresentationTools.callbacks(other, json).get(1).call(invalid));
+            assertThat(rejected.path("status").asText()).isNotEqualTo("NO_WORKOUT_NEEDED");
+            assertThat(other.presentation()).isNull();
+        }
+    }
+
     @Test void batchSearchCanOfferFifteenDistinctCandidatesAcrossDifferentMovementFamilies() throws Exception {
         when(masters.search("걷기")).thenReturn(candidates(91, "걷기", ExerciseCategory.CARDIO, 7));
         when(masters.search("자전거")).thenReturn(candidates(101, "자전거 타기", ExerciseCategory.CARDIO, 7));
@@ -68,10 +89,11 @@ class ChatWorkoutPresentationToolsTest {
         assertThat(offered.isArray()).isTrue(); assertThat(offered).hasSize(15);
         assertThat(offered).extracting(node -> node.path("id").asLong()).doesNotHaveDuplicates();
         assertThat(offered).allSatisfy(node -> {
-            assertThat(node.size()).isEqualTo(6);
-            for (String field : List.of("id", "name", "category", "met", "inputType", "movementFamily")) assertThat(node.has(field)).isTrue();
+            assertThat(node.size()).isEqualTo(7);
+            for (String field : List.of("id", "name", "category", "met", "inputType", "movementFamily", "workoutRole")) assertThat(node.has(field)).isTrue();
             assertThat(node.path("movementFamily").isTextual()).isTrue();
             assertThat(node.path("movementFamily").asText()).isNotBlank();
+            assertThat(node.path("workoutRole").asText()).isIn("CARDIO", "STRENGTH", "MOBILITY", "OTHER");
             assertThat(node.toString()).doesNotContain("bodyWeight", "caloriesBurned", "memberId", "email");
         });
         verify(masters).search("걷기"); verify(masters).search("자전거"); verify(masters).search("스트레칭");
@@ -131,6 +153,25 @@ class ChatWorkoutPresentationToolsTest {
         assertThat(selected).extracting(node -> node.path("exerciseMasterId").asLong()).containsExactly(91L, 201L);
         assertThat(attempt.presentation().blocks()).singleElement().satisfies(block ->
                 assertThat(block.workouts()).extracting(workout -> workout.exerciseMasterId()).containsExactly(91L, 201L));
+    }
+
+    @Test void publicRolesDistinguishComplementaryTasksAndReduceDifferentCardioFamiliesInModelOrder() throws Exception {
+        when(masters.search("운동")).thenReturn(List.of(candidate(91, "걷기", ExerciseCategory.CARDIO),
+                candidate(92, "자전거", ExerciseCategory.CARDIO), candidate(93, "스쿼트 운동", ExerciseCategory.STRENGTH),
+                candidate(94, "스트레칭", ExerciseCategory.FLEXIBILITY), candidate(95, "플랭크", ExerciseCategory.FLEXIBILITY)));
+        var attempt = assembler.newAttempt(7L, null); var tools = ChatWorkoutPresentationTools.callbacks(attempt, json);
+        var offered = json.readTree(tools.get(0).call("{\"keywords\":[\"운동\"]}"));
+        assertThat(offered).extracting(node -> node.path("workoutRole").asText())
+                .containsExactly("CARDIO", "CARDIO", "STRENGTH", "MOBILITY", "STRENGTH");
+        var selected = json.readTree(tools.get(1).call("{\"workouts\":[{\"exerciseMasterId\":92,\"durationMinutes\":15,\"reason\":\"첫 유산소\"},"
+                + "{\"exerciseMasterId\":91,\"durationMinutes\":20,\"reason\":\"다른 유산소 대안\"},"
+                + "{\"exerciseMasterId\":95,\"durationMinutes\":3,\"reason\":\"근력 활동\"},"
+                + "{\"exerciseMasterId\":93,\"durationMinutes\":5,\"reason\":\"다른 근력 대안\"},"
+                + "{\"exerciseMasterId\":94,\"durationMinutes\":5,\"reason\":\"마무리 이완\"}]}"));
+        assertThat(selected).extracting(node -> node.path("exerciseMasterId").asLong()).containsExactly(92L, 95L, 94L);
+        assertThat(selected).extracting(node -> node.path("durationMinutes").asInt()).containsExactly(15, 3, 5);
+        assertThat(selected).allSatisfy(node -> assertThat(node.has("workoutRole")).isFalse());
+        assertThat(attempt.presentation().version()).isOne();
     }
 
     private static ExerciseMasterSearchResponse candidate(long id, String name, ExerciseCategory category) {

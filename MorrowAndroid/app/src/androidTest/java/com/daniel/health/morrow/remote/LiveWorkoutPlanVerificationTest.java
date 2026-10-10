@@ -41,6 +41,7 @@ import java.security.KeyStore;
 import java.text.Normalizer;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
@@ -88,7 +89,10 @@ public final class LiveWorkoutPlanVerificationTest {
     private static final String CHECKPOINT = "live-workout-plan-private-checkpoint.json";
     public static final String DIVERSITY_REPORT = "live-workout-diversity-verification.json";
     private static final String DIVERSITY_CHECKPOINT = "live-workout-diversity-private-checkpoint.json";
+    public static final String COMPLEMENTARY_REPORT = "live-workout-complementary-verification.json";
+    private static final String COMPLEMENTARY_CHECKPOINT = "live-workout-complementary-private-checkpoint.json";
     private static final String PROMPT = "오늘 건강 목표와 식사·운동 기록을 참고해서 오늘 할 수 있는 운동을 추천해줘. 운동 이름과 시간을 구체적으로 알려줘.";
+    private static final String COMPLEMENTARY_PROMPT = "오늘 기록과 건강 목표를 참고해서 유산소·근력·스트레칭처럼 서로 보완되는 운동을 추천해줘. 개수는 억지로 채우지 말아줘.";
     private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
     private final JsonObject report = new JsonObject();
     private Context context;
@@ -141,10 +145,32 @@ public final class LiveWorkoutPlanVerificationTest {
      * Do not enable liveWorkoutPlan, and invoke this method specifically. No plan/record/auth
      * mutation is issued. Resume never sends another recommendation, even after a timeout. */
     @Test public void realRecommendationHasDistinctMovementFamiliesWithoutCreatingPlansOrRecords() throws Exception {
+        verifyRecommendationOnly(false);
+    }
+
+    /** Independently consented one-turn verification, never reuses/deletes a diversity or
+     * recording checkpoint. A complementary session may contain ZERO to FOUR distinct roles;
+     * no minimum quota of three activities/roles is imposed. The normal profile-GET preparation
+     * method may be run separately before this baseline; this method never refreshes auth. */
+    @Test public void realRecommendationHasComplementaryRolesWithoutCreatingPlansOrRecords() throws Exception {
+        verifyRecommendationOnly(true);
+    }
+
+    private void verifyRecommendationOnly(boolean complementary) throws Exception {
+        String optIn = complementary ? "liveWorkoutComplementary" : "liveWorkoutDiversity";
+        String resumeArgument = complementary ? "resumeComplementaryVerification" : "resumeDiversityVerification";
+        String checkpointName = complementary ? COMPLEMENTARY_CHECKPOINT : DIVERSITY_CHECKPOINT;
+        String reportName = complementary ? COMPLEMENTARY_REPORT : DIVERSITY_REPORT;
+        String checkpointKind = complementary ? "COMPLEMENTARY_ONLY" : "DIVERSITY_ONLY";
+        String title = complementary ? "보완 운동 추천 확인" : "운동 추천 다양성 확인";
+        String prompt = complementary ? COMPLEMENTARY_PROMPT : PROMPT;
+        String stagePrefix = complementary ? "COMPLEMENTARY" : "DIVERSITY";
         Assume.assumeTrue("Recommendation-only verification requires its own explicit opt-in", "true".equalsIgnoreCase(
-                InstrumentationRegistry.getArguments().getString("liveWorkoutDiversity", "false")));
+                InstrumentationRegistry.getArguments().getString(optIn, "false")));
         assertFalse("Never combine this read-only-after-chat verification with the recording journey", "true".equalsIgnoreCase(
                 InstrumentationRegistry.getArguments().getString("liveWorkoutPlan", "false")));
+        assertFalse("Distinct recommendation modes require separate explicitly targeted executions", "true".equalsIgnoreCase(
+                InstrumentationRegistry.getArguments().getString(complementary ? "liveWorkoutDiversity" : "liveWorkoutComplementary", "false")));
         context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertEquals("com.daniel.health.morrow", context.getPackageName()); assertTrue(BuildConfig.DEBUG);
         assertEquals("http://10.0.2.2:8080/", BuildConfig.API_BASE_URL);
@@ -153,14 +179,15 @@ public final class LiveWorkoutPlanVerificationTest {
                 session.accessExpiresAt > System.currentTimeMillis() + 300_000);
         client = Transport.client(false).readTimeout(180, TimeUnit.SECONDS).callTimeout(210, TimeUnit.SECONDS).build();
         today = LocalDate.now(ZoneId.of("Asia/Seoul"));
-        report.addProperty("date", today.toString()); report.addProperty("mode", "ONE_REAL_RECOMMENDATION_NO_PLAN_OR_RECORD_WRITES");
+        report.addProperty("date", today.toString()); report.addProperty("mode", complementary
+                ? "ONE_REAL_COMPLEMENTARY_RECOMMENDATION_NO_PLAN_OR_RECORD_WRITES" : "ONE_REAL_RECOMMENDATION_NO_PLAN_OR_RECORD_WRITES");
         report.addProperty("verificationPassed", false); report.addProperty("providerSucceeded", false);
         report.addProperty("workoutPlanWritesIssued", 0); report.addProperty("healthRecordWritesIssued", 0);
         report.addProperty("authenticationWritesIssuedByVerifier", 0);
         try {
-            stage = "DIVERSITY_BASELINE";
-            File privateFile = new File(context.getCacheDir(), DIVERSITY_CHECKPOINT);
-            boolean resume = "true".equalsIgnoreCase(InstrumentationRegistry.getArguments().getString("resumeDiversityVerification", "false"));
+            stage = stagePrefix + "_BASELINE";
+            File privateFile = new File(context.getCacheDir(), checkpointName);
+            boolean resume = "true".equalsIgnoreCase(InstrumentationRegistry.getArguments().getString(resumeArgument, "false"));
             if (privateFile.isFile()) {
                 assertTrue("Existing recommendation-only checkpoint requires explicit resume; never create another AI request", resume);
                 try (InputStreamReader input = new InputStreamReader(new FileInputStream(privateFile), StandardCharsets.UTF_8)) {
@@ -168,12 +195,12 @@ public final class LiveWorkoutPlanVerificationTest {
                 }
                 assertEquals(today.toString(), text(checkpoint, "date"));
                 assertTrue("Cannot resume another account", session.memberId == positive(checkpoint, "memberId"));
-                assertEquals("DIVERSITY_ONLY", text(checkpoint, "kind"));
+                assertEquals(checkpointKind, text(checkpoint, "kind"));
             } else {
                 assertFalse("Resume requires the original recommendation-only checkpoint", resume);
-                checkpoint = new JsonObject(); checkpoint.addProperty("kind", "DIVERSITY_ONLY");
+                checkpoint = new JsonObject(); checkpoint.addProperty("kind", checkpointKind);
                 checkpoint.addProperty("date", today.toString()); checkpoint.addProperty("memberId", session.memberId);
-                checkpoint.addProperty("roomTitle", "운동 추천 다양성 확인 · " + today + " · " + UUID.randomUUID().toString().substring(0, 8));
+                checkpoint.addProperty("roomTitle", title + " · " + today + " · " + UUID.randomUUID().toString().substring(0, 8));
                 checkpoint.addProperty("clientRequestId", UUID.randomUUID().toString());
                 checkpoint.add("member", member("GET", "", null)); checkpoint.add("foods", records("foods"));
                 checkpoint.add("weights", records("weights")); checkpoint.add("exercises", records("exercises"));
@@ -187,7 +214,7 @@ public final class LiveWorkoutPlanVerificationTest {
                 assertFalse("An uncertain room creation must be reconciled without repeating POST", flag(checkpoint, "roomCreationIssued"));
                 checkpoint.addProperty("roomCreationIssued", true); writeJson(privateFile, checkpoint);
                 JsonObject body = new JsonObject(); body.addProperty("title", text(checkpoint, "roomTitle"));
-                stage = "DIVERSITY_CREATE_ONE_ROOM";
+                stage = stagePrefix + "_CREATE_ONE_ROOM";
                 roomId = positive(member("POST", "chat/rooms", body).getAsJsonObject(), "id");
                 checkpoint.addProperty("roomId", roomId); writeJson(privateFile, checkpoint);
             }
@@ -196,22 +223,22 @@ public final class LiveWorkoutPlanVerificationTest {
             if (history.getAsJsonArray("messages").isEmpty()) {
                 assertFalse("An uncertain recommendation is never automatically retried", flag(checkpoint, "recommendationIssued"));
                 assertDiversityDataUnchanged();
-                JsonObject body = new JsonObject(); body.addProperty("message", PROMPT);
+                JsonObject body = new JsonObject(); body.addProperty("message", prompt);
                 body.addProperty("clientRequestId", text(checkpoint, "clientRequestId"));
                 checkpoint.addProperty("recommendationIssued", true); writeJson(privateFile, checkpoint);
-                stage = "DIVERSITY_SEND_EXACTLY_ONE_RECOMMENDATION";
+                stage = stagePrefix + "_SEND_EXACTLY_ONE_RECOMMENDATION";
                 // Explicitly scoped one-shot POST; no HealthGateway authenticator, UI send,
                 // generic mutation endpoint, automatic replay or retry API is used.
                 JsonObject reply = request("POST", origin.resolve("api/members/" + session.memberId + "/" + roomPath), body).getAsJsonObject();
                 checkpoint.addProperty("userMessageId", positive(reply.getAsJsonObject("userMessage"), "id"));
                 writeJson(privateFile, checkpoint);
             }
-            stage = "DIVERSITY_AWAIT_EXISTING_REPLY";
+            stage = stagePrefix + "_AWAIT_EXISTING_REPLY";
             history = member("GET", roomPath + "?size=30", null).getAsJsonObject();
             assertTrue("Exactly one saved request must be present", history.getAsJsonArray("messages").size() >= 1);
             JsonObject user = history.getAsJsonArray("messages").get(0).getAsJsonObject();
             assertEquals("USER", text(user, "role"));
-            assertTrue("Saved scoped request must match the verifier prompt; raw content is not exported", PROMPT.equals(text(user, "content")));
+            assertTrue("Saved scoped request must match the verifier prompt; raw content is not exported", prompt.equals(text(user, "content")));
             long userId = positive(user, "id"); long deadline = SystemClock.uptimeMillis() + 180_000;
             while (pendingRecommendation(user) && SystemClock.uptimeMillis() < deadline) {
                 SystemClock.sleep(750);
@@ -224,24 +251,44 @@ public final class LiveWorkoutPlanVerificationTest {
             assertEquals("Only one USER/ASSISTANT pair may be added", 2, history.getAsJsonArray("messages").size());
             JsonObject answer = history.getAsJsonArray("messages").get(1).getAsJsonObject();
             assertEquals("ASSISTANT", text(answer, "role")); sourceId = positive(answer, "id");
-            ChatPresentation presentation = ChatPresentation.parse(answer.getAsJsonObject("presentation"));
-            assertTrue("Actual recommendation must contain a valid Android GUI", presentation.available());
+            JsonObject rawPresentation = answer.has("presentation") && answer.get("presentation").isJsonObject()
+                    ? answer.getAsJsonObject("presentation") : null;
+            ChatPresentation presentation = ChatPresentation.parse(rawPresentation);
             JsonObject block = null;
-            for (JsonElement value : answer.getAsJsonObject("presentation").getAsJsonArray("blocks")) {
-                JsonObject candidate = value.getAsJsonObject();
-                if ("WORKOUT_OPTIONS".equals(text(candidate, "type"))) { assertTrue("Exactly one workout block is allowed", block == null); block = candidate; }
+            if (rawPresentation != null && rawPresentation.has("blocks") && rawPresentation.get("blocks").isJsonArray()) {
+                for (JsonElement value : rawPresentation.getAsJsonArray("blocks")) {
+                    assertTrue("A structured presentation block is required; raw presentation is not exported", value.isJsonObject());
+                    JsonObject candidate = value.getAsJsonObject();
+                    if ("WORKOUT_OPTIONS".equals(text(candidate, "type"))) { assertTrue("Exactly one workout block is allowed", block == null); block = candidate; }
+                }
             }
+            boolean textOnly = complementary && block == null;
+            if (textOnly) {
+                stage = stagePrefix + "_VERIFY_TEXT_ONLY_RECOVERY_OR_PREFERENCE";
+                verifyTextOnlyComplementaryRecommendation(answer, rawPresentation, presentation, history, roomPath);
+            } else {
+            assertTrue("Actual recommendation must contain a valid Android GUI", presentation.available());
             assertNotNull("The revised actual provider path must produce verified workout options", block);
             assertEquals(today.toString(), text(block, "startDate")); assertEquals(today.toString(), text(block, "endDate"));
-            stage = "DIVERSITY_VERIFY_PUBLIC_CATALOG_AND_FAMILIES";
-            JsonArray workouts = block.getAsJsonArray("workouts"); verifyCatalog(workouts);
+            stage = stagePrefix + "_VERIFY_PUBLIC_CATALOG_AND_FAMILIES";
+            JsonArray workouts = block.getAsJsonArray("workouts"); Map<Long, JsonObject> verifiedCatalog = verifyCatalog(workouts);
             Set<String> families = new HashSet<>(); JsonArray publicExercises = new JsonArray();
+            Set<String> roles = new HashSet<>(); JsonArray roleOrder = new JsonArray();
             int totalMinutes = 0; String answerContent = text(answer, "content"), normalizedAnswer = normalizeMovement(answerContent);
             boolean selectedDurationsMentioned = true;
             int excludedMentions = 0, excludedRecommendations = 0;
             for (JsonElement value : workouts) {
                 JsonObject workout = value.getAsJsonObject(); String name = text(workout, "name"); String family = movementFamily(name);
                 assertTrue("Plan options must not contain two variants of the same movement family", families.add(family));
+                if (complementary) {
+                    String role = complementaryRole(verifiedCatalog.get(positive(workout, "exerciseMasterId")));
+                    boolean uniqueRole = roles.add(role); roleOrder.add(role);
+                    report.add("workoutRoles", roleOrder.deepCopy()); report.addProperty("workoutRoleCount", roles.size());
+                    report.addProperty("noDuplicateWorkoutRole", uniqueRole);
+                    report.addProperty("roleClassificationUsesActualCatalogCategory", true);
+                    report.addProperty("noMinimumWorkoutCountQuota", true);
+                    assertTrue("Complementary sessions permit at most one CARDIO/STRENGTH/MOBILITY/OTHER role without a minimum count quota", uniqueRole);
+                }
                 int duration = workout.get("durationMinutes").getAsInt(); totalMinutes += duration;
                 JsonObject publicExercise = new JsonObject(); publicExercise.addProperty("name", name); publicExercise.addProperty("durationMinutes", duration); publicExercises.add(publicExercise);
                 assertTrue("Final prose must retain the selected public exercise name", normalizedAnswer.contains(normalizeMovement(name)));
@@ -266,7 +313,8 @@ public final class LiveWorkoutPlanVerificationTest {
             }
             report.addProperty("providerSucceeded", true); report.addProperty("recommendationRequestCount", 1);
             report.addProperty("workoutCount", workouts.size()); report.addProperty("movementFamilyCount", families.size());
-            report.addProperty("totalRecommendedMinutes", totalMinutes); report.add("publicCatalogExercises", publicExercises);
+            report.addProperty("totalRecommendedMinutes", totalMinutes);
+            if (!complementary) report.add("publicCatalogExercises", publicExercises);
             report.addProperty("publicCatalogIdsAndNamesVerified", true); report.addProperty("plannedDurationsValidated", true);
             report.addProperty("selectedNamesMentionedInProse", true); report.addProperty("selectedDurationsMentionedInProse", selectedDurationsMentioned);
             report.addProperty("proseNameAndDurationCheckIsLexicalNotPerExerciseSemanticAlignment", true);
@@ -289,9 +337,9 @@ public final class LiveWorkoutPlanVerificationTest {
             report.addProperty("actualFullAppReopenSkippedDateOrTokenGuard", !appUiSafe);
             final JsonArray verifiedWorkouts = workouts;
             if (appUiSafe && !missingMissions) {
-                stage = "DIVERSITY_REOPEN_ACTUAL_APP_GUI"; launchCoach();
+                stage = stagePrefix + "_REOPEN_ACTUAL_APP_GUI"; launchCoach();
                 for (int visit = 0; visit < 2; visit++) {
-                    scenario.onActivity(activity -> state(activity).openChat(roomId, "운동 추천 다양성 확인"));
+                    scenario.onActivity(activity -> state(activity).openChat(roomId, title));
                     await(value -> !value.chatLoading && value.chatError.isEmpty()
                             && value.messages.stream().anyMatch(message -> positive(message, "id") == sourceId),
                             25_000, "Saved recommendation must reopen without another AI request");
@@ -306,7 +354,7 @@ public final class LiveWorkoutPlanVerificationTest {
                 report.addProperty("actualFullAppReopenVerified", true); report.addProperty("reopenedChatGuiPreserved", true);
                 report.addProperty("verificationScope", "REAL_AI_API_HISTORY_AND_FULL_APP_REOPEN");
             } else {
-                stage = "DIVERSITY_RENDER_ACTUAL_WIDGET_WITHOUT_STARTUP_WRITES";
+                stage = stagePrefix + "_RENDER_ACTUAL_WIDGET_WITHOUT_STARTUP_WRITES";
                 InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
                     Context themed = new ContextThemeWrapper(context, R.style.Theme_Morrow);
                     ChatPresentationView widget = new ChatPresentationView(themed, presentation,
@@ -329,7 +377,9 @@ public final class LiveWorkoutPlanVerificationTest {
             assertTrue("UI reopening must not add messages or regenerate the answer", jsonEquivalent(savedHistory, member("GET", roomPath + "?size=30", null)));
             assertDiversityDataUnchanged();
             report.addProperty("actualWorkoutGuiRendered", true); report.addProperty("plannedNamesAndDurationsRendered", true);
-            stage = "DIVERSITY_COMPLETE"; report.addProperty("verificationPassed", true);
+            if (complementary) { report.addProperty("textOnlyRecommendation", false); report.addProperty("noWorkoutCard", false); }
+            }
+            stage = stagePrefix + "_COMPLETE"; report.addProperty("verificationPassed", true);
         } finally {
             report.addProperty("lastStage", stage);
             try { if (scenario != null) scenario.close(); }
@@ -342,11 +392,77 @@ public final class LiveWorkoutPlanVerificationTest {
                 report.addProperty("preservationCheckIncompleteOrFailed", true); report.addProperty("verificationPassed", false);
                 report.addProperty("preservationCheckErrorType", failure.getClass().getSimpleName());
             } finally {
-                try { writeJson(new File(context.getCacheDir(), DIVERSITY_REPORT), report); }
+                try { writeJson(new File(context.getCacheDir(), reportName), report); }
                 finally { client.connectionPool().evictAll(); }
             }
         }
         assertTrue("Recommendation-only live report must pass every required check", report.get("verificationPassed").getAsBoolean());
+    }
+
+    private void verifyTextOnlyComplementaryRecommendation(JsonObject answer, JsonObject rawPresentation,
+            ChatPresentation presentation, JsonObject history, String roomPath) {
+        // No workout proposal card is required for recovery/preference advice. A verified
+        // health-read chart may still accompany it, but no meal/workout/action block may.
+        assertTrue("A text-only outcome must not hide a malformed presentation field", !answer.has("presentation")
+                || answer.get("presentation").isJsonNull() || answer.get("presentation").isJsonObject());
+        if (rawPresentation != null) {
+            assertTrue("Text-only presentation must retain the known public version", number(rawPresentation, "version", 0) == ChatPresentation.VERSION);
+            assertTrue("No-workout presentation requires a structured block array", rawPresentation.has("blocks") && rawPresentation.get("blocks").isJsonArray());
+            JsonArray chartBlocks = rawPresentation.getAsJsonArray("blocks");
+            assertTrue("No-workout presentation may contain only valid parsed health charts", chartBlocks.size() == presentation.blocks.size());
+            for (JsonElement value : chartBlocks) {
+                assertTrue("A health chart must be structured; no raw health payload is exported", value.isJsonObject());
+                assertTrue("No-workout answer cannot contain meal/workout proposals or action invitations",
+                        Set.of("NUTRIENT_PROGRESS", "ENERGY_TREND").contains(text(value.getAsJsonObject(), "type")));
+            }
+        }
+        String content = text(answer, "content"), normalized = normalizeMovement(content);
+        boolean appropriateText = recoveryOrConcretePreferenceText(content);
+        boolean invitationAbsent = !normalized.matches(".*(운동계획.*(만들|생성|추가|저장)|오늘의운동으로.*(만들|추가|저장)|계획생성).*" );
+        report.addProperty("providerSucceeded", true); report.addProperty("recommendationRequestCount", 1);
+        report.addProperty("textOnlyRecommendation", true); report.addProperty("noWorkoutCard", true);
+        report.addProperty("textOnlyRecommendationMeaning", "NO_WORKOUT_PROPOSAL_CARD_HEALTH_CHARTS_MAY_EXIST");
+        report.addProperty("healthChartBlockCount", presentation.blocks.size());
+        report.addProperty("healthChartsPresentButNotRenderedByThisVerification", presentation.available());
+        report.add("workoutRoles", new JsonArray()); report.addProperty("workoutRoleCount", 0);
+        report.addProperty("workoutCount", 0); report.addProperty("movementFamilyCount", 0); report.addProperty("totalRecommendedMinutes", 0);
+        report.addProperty("noDuplicateWorkoutRole", true); report.addProperty("noDuplicateMovementFamily", true);
+        report.addProperty("noMinimumWorkoutCountQuota", true); report.addProperty("publicCatalogVerificationSkippedNoWorkoutSelection", true);
+        report.addProperty("recoveryAdviceOrConcretePreferenceQuestionVerified", appropriateText);
+        report.addProperty("noWorkoutPlanInvitation", invitationAbsent); report.addProperty("proseCheckIsLexical", true);
+        report.addProperty("requiresHumanReviewOfRecoveryAdvice", true);
+        assertTrue("No-workout answer must give recovery/rest advice or ask a concrete preference; a universal fallback is insufficient", appropriateText);
+        assertTrue("Text-only no-workout answer cannot invite creating a workout plan", invitationAbsent);
+        assertDiversityDataUnchanged();
+        assertTrue("Text-only history reload must retain the saved response without another AI request",
+                jsonEquivalent(history, member("GET", roomPath + "?size=30", null)));
+        assertTrue("A second read must keep the same text-only response and message count",
+                jsonEquivalent(history, member("GET", roomPath + "?size=30", null)));
+        assertDiversityDataUnchanged(); report.addProperty("savedHistoryPreserved", true);
+        // No card exists to render. Do not claim a GUI/full-app reopening test or create a
+        // mission/plan/activity solely to make the interface test possible.
+        report.addProperty("workoutGuiVerificationSkippedNoWorkoutCard", true);
+        report.addProperty("actualWorkoutGuiRendered", false); report.addProperty("plannedNamesAndDurationsRendered", false);
+        report.addProperty("actualFullAppReopenVerified", false); report.addProperty("reopenedChatGuiPreserved", false);
+        report.addProperty("verificationScope", "REAL_AI_TEXT_ONLY_API_HISTORY_NO_WORKOUT_GUI");
+    }
+    private static boolean recoveryOrConcretePreferenceText(String content) {
+        String normalized = normalizeMovement(content);
+        if (normalized.matches(".*저는.*(건강|운동|영양).*코치.*(물어|질문).*")) return false;
+        boolean recovery = normalized.matches(".*(휴식|회복|쉬어|쉬는|쉬고|쉬기|쉬세|休息|回復|休む).*" );
+        boolean preferenceTopic = normalized.matches(".*(선호|장비|장소|운동경험|가능한시간|운동할시간).*" );
+        boolean asksForChoice = normalized.matches(".*(\\?|알려|어떤|어디|있나요|있으신|원하|가능한).*" );
+        return recovery || preferenceTopic && asksForChoice;
+    }
+
+    @Test public void textOnlyComplementaryCheckAcceptsRecoveryOrConcreteQuestionNotUniversalFallback() {
+        // Synthetic prose only; this never reads personal data, uses HTTP/AI or renders UI.
+        assertTrue(recoveryOrConcretePreferenceText("오늘은 휴식하며 회복하는 편이 좋아요."));
+        assertTrue(recoveryOrConcretePreferenceText("사용할 수 있는 장비와 선호하는 운동 장소를 알려주세요."));
+        assertTrue(recoveryOrConcretePreferenceText("운동할 시간이 얼마나 있으신가요?"));
+        assertFalse(recoveryOrConcretePreferenceText("저는 건강 기록과 운동·영양 도움을 제공하는 코치예요. 건강에 대해 물어봐 주세요."));
+        assertFalse(recoveryOrConcretePreferenceText("쉬운 운동을 하면 좋아요."));
+        assertFalse(recoveryOrConcretePreferenceText("좋은 운동을 추천해 드릴게요."));
     }
 
     /** Only reads whether startup's daily collection already exists; never ensures one. */
@@ -408,6 +524,52 @@ public final class LiveWorkoutPlanVerificationTest {
         return Map.ofEntries(Map.entry("walking", "걷기"), Map.entry("cycling", "자전거"), Map.entry("running", "러닝"),
                 Map.entry("stretching", "스트레칭"), Map.entry("hiking", "등산"), Map.entry("general_strength", "근력"),
                 Map.entry("swimming", "수영"), Map.entry("climbing", "클라이밍"), Map.entry("stairs", "계단")).getOrDefault(family, fallback);
+    }
+
+    /** Uses verified catalog fields only, with exact known-name overrides, never substrings.
+     * This is a session-complementarity rule, not a medical classification or a role quota. */
+    private static String complementaryRole(JsonObject catalog) {
+        assertNotNull("A verified public catalog entry is required for role classification", catalog);
+        String name = normalizeMovement(text(catalog, "name"));
+        if (Set.of("명상", "meditation", "재활운동", "rehabilitationexercise").contains(name)) return "OTHER";
+        if (Set.of("플랭크", "plank", "팔굽혀펴기", "pushup", "pushups", "스쿼트", "스쿼트운동", "squat", "squats",
+                "맨몸운동", "bodyweighttraining", "필라테스", "pilates").contains(name)) return "STRENGTH";
+        String family = movementFamily(name);
+        if (Set.of("walking", "cycling", "running", "hiking", "swimming", "stairs").contains(family)) return "CARDIO";
+        if ("general_strength".equals(family)) return "STRENGTH";
+        if ("stretching".equals(family)) return "MOBILITY";
+        String category = catalog.has("category") && !catalog.get("category").isJsonNull()
+                ? catalog.get("category").getAsString() : "OTHER";
+        if ("CARDIO".equals(category) || "DANCE".equals(category)) return "CARDIO";
+        if ("STRENGTH".equals(category)) return "STRENGTH";
+        if ("FLEXIBILITY".equals(category)) return "MOBILITY";
+        return "OTHER";
+    }
+
+    @Test public void complementaryRoleClassificationUsesPublicCategoryAndExactOverridesWithoutQuota() {
+        // Synthetic catalog JSON only: no app data, session, AI, activity or HTTP calls.
+        assertEquals("CARDIO", complementaryRole(syntheticCatalog("걷기", "DAILY_ACTIVITY")));
+        assertEquals("CARDIO", complementaryRole(syntheticCatalog("산악 자전거", "SPORTS")));
+        assertEquals("CARDIO", complementaryRole(syntheticCatalog("댄스", "DANCE")));
+        assertEquals("STRENGTH", complementaryRole(syntheticCatalog("플랭크", "FLEXIBILITY")));
+        assertEquals("STRENGTH", complementaryRole(syntheticCatalog("필라테스", "FLEXIBILITY")));
+        assertEquals("STRENGTH", complementaryRole(syntheticCatalog("웨이트 트레이닝", "OTHER")));
+        assertEquals("STRENGTH", complementaryRole(syntheticCatalog("스쿼트", "STRENGTH")));
+        assertEquals("MOBILITY", complementaryRole(syntheticCatalog("요가", "FLEXIBILITY")));
+        assertEquals("MOBILITY", complementaryRole(syntheticCatalog("스트레칭", "OTHER")));
+        assertEquals("MOBILITY", complementaryRole(syntheticCatalog("플랭크 응용", "FLEXIBILITY")));
+        assertEquals("OTHER", complementaryRole(syntheticCatalog("명상", "FLEXIBILITY")));
+        assertEquals("OTHER", complementaryRole(syntheticCatalog("재활 운동", "FLEXIBILITY")));
+        assertEquals("OTHER", complementaryRole(syntheticCatalog("새 종목", "SPORTS")));
+        assertEquals("OTHER", complementaryRole(syntheticCatalog("집안일", "DAILY_ACTIVITY")));
+        assertEquals("OTHER", complementaryRole(syntheticCatalog("새 종목", "UNKNOWN")));
+        Set<String> roleSet = new HashSet<>();
+        assertTrue("A single valid role is sufficient; no quota of three is required", roleSet.add("CARDIO"));
+        assertFalse("Walking plus cycling still duplicates CARDIO", roleSet.add(complementaryRole(syntheticCatalog("자전거", "CARDIO"))));
+        assertTrue("A complementary strength role remains allowed", roleSet.add("STRENGTH"));
+    }
+    private static JsonObject syntheticCatalog(String name, String category) {
+        JsonObject catalog = new JsonObject(); catalog.addProperty("name", name); catalog.addProperty("category", category); return catalog;
     }
 
     @Test public void realRecommendationCreatesChecklistAndOneAutomaticRecordWithoutChangingExistingData() throws Exception {
@@ -713,7 +875,8 @@ public final class LiveWorkoutPlanVerificationTest {
         assertTrue(message + " at " + stage + "; inspect the safe report, not private logs", done.get());
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
     }
-    private void verifyCatalog(JsonArray proposals) {
+    private Map<Long, JsonObject> verifyCatalog(JsonArray proposals) {
+        Map<Long, JsonObject> verified = new HashMap<>();
         assertTrue(proposals.size() >= 1 && proposals.size() <= 5); Set<Long> seen = new HashSet<>(); int minutes = 0;
         for (JsonElement value : proposals) {
             JsonObject proposal = value.getAsJsonObject(); long id = positive(proposal, "exerciseMasterId");
@@ -722,12 +885,13 @@ public final class LiveWorkoutPlanVerificationTest {
             JsonArray catalog = request("GET", url, null).getAsJsonArray(); boolean found = false;
             for (JsonElement row : catalog) {
                 JsonObject entry = row.getAsJsonObject();
-                if (positive(entry, "id") == id) { assertEquals(name, text(entry, "name")); assertEquals("DURATION", text(entry, "inputType")); assertTrue(decimal(entry, "met").signum() > 0); found = true; }
+                if (positive(entry, "id") == id) { assertEquals(name, text(entry, "name")); assertEquals("DURATION", text(entry, "inputType")); assertTrue(decimal(entry, "met").signum() > 0); verified.put(id, entry); found = true; }
             }
             assertTrue("Every suggested ID must exist in the active actual catalog", found);
             int duration = proposal.get("durationMinutes").getAsInt(); assertTrue(duration >= 1 && duration <= 180); minutes += duration;
         }
         assertTrue(minutes <= 240);
+        return verified;
     }
     private void verifyAggregates(JsonArray exercises) {
         int minutes = 0, calories = 0;

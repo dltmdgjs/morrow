@@ -175,29 +175,101 @@ class SpringAiConversationalGeneratorTest {
         setupModel();
         var fixture = workoutFixture();
         var audit = new ChatAttemptAudit();
-        var read = callback("getExerciseRecords");
-        when(read.call("{}")).thenAnswer(invocation -> { audit.increment("healthToolCalls"); return "fresh owned record fixture"; });
+        var read = callback("getDailyRecord");
+        when(read.call("{\"date\":\"2026-09-23\"}")).thenAnswer(invocation -> { audit.increment("healthToolCalls"); return todayWorkoutData(); });
         mockWorkoutModel("{\"workouts\":[{\"exerciseMasterId\":91,\"durationMinutes\":20,\"reason\":\"기록을 참고한 가벼운 활동\"}]}",
                 "걷기 20분을 제안해요. 오늘의 운동으로 만들어 볼까요?");
         var callbacks = new ArrayList<ToolCallback>(); callbacks.add(read); callbacks.addAll(fixture.tools());
-        var decision = new ChatIntentDecision(ChatIntent.PERSONAL_COACHING, RecordType.EXERCISE, false, "이번 주 기록을 참고해서 오늘 운동 추천해줘");
+        var decision = new ChatIntentDecision(ChatIntent.PERSONAL_COACHING, RecordType.EXERCISE, false, "내 건강 목표와 오늘 기록을 참고해서 오늘 운동 추천해줘");
         assertThat(generator.generate("owned profile context", history(decision.resolvedQuestion()), callbacks, decision, audit)).contains("20분");
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(isolated, times(4)).call(prompts.capture());
-        assertRequiredOnly(prompts.getAllValues().get(0), "getExerciseRecords");
+        assertRequiredOnly(prompts.getAllValues().get(0), "getDailyRecord");
         assertRequiredOnly(prompts.getAllValues().get(1), "searchWorkoutCatalog");
         assertRequiredOnly(prompts.getAllValues().get(2), "showWorkoutOptions");
         assertThat(((OpenAiChatOptions) prompts.getAllValues().get(3).getOptions()).getToolCallbacks())
-                .extracting(tool -> tool.getToolDefinition().name()).containsExactly("getExerciseRecords");
-        verify(read).call("{}");
+                .extracting(tool -> tool.getToolDefinition().name()).containsExactly("getDailyRecord");
+        verify(read).call("{\"date\":\"2026-09-23\"}");
         assertThat(audit.count("healthToolCalls")).isOne();
         assertThat(audit.count("mainProviderCalls")).isEqualTo(4);
         assertThat(fixture.attempt().presentation()).isNotNull();
     }
 
+    @Test void historicalReferenceKeepsTheRequestedRangeReadAndAddsTodaysReadWithoutAnotherProviderCall() {
+        setupModel(); var fixture = workoutFixture(); var audit = new ChatAttemptAudit();
+        var past = callback("getExerciseRecords"); var today = callback("getDailyRecord");
+        when(past.call("{}")).thenAnswer(invocation -> { audit.increment("healthToolCalls"); return "{\"records\":[],\"truncated\":false}"; });
+        when(today.call("{\"date\":\"2026-09-23\"}")).thenAnswer(invocation -> { audit.increment("healthToolCalls"); return todayWorkoutData(); });
+        mockWorkoutModel("{\"workouts\":[{\"exerciseMasterId\":91,\"durationMinutes\":20,\"reason\":\"기록을 참고한 가벼운 활동\"}]}",
+                "걷기 20분을 제안해요. 오늘의 운동으로 만들어 볼까요?");
+        var callbacks = new ArrayList<ToolCallback>(); callbacks.add(past); callbacks.add(today); callbacks.addAll(fixture.tools());
+        var decision = new ChatIntentDecision(ChatIntent.PERSONAL_COACHING, RecordType.EXERCISE, false, "이번 주 운동 기록을 참고해서 오늘 운동 추천해줘");
+        assertThat(generator.generate("owned profile context", history(decision.resolvedQuestion()), callbacks, decision, audit)).contains("20분");
+        var prompts = ArgumentCaptor.forClass(Prompt.class); verify(isolated, times(4)).call(prompts.capture());
+        var first = (OpenAiChatOptions) prompts.getAllValues().get(0).getOptions();
+        assertThat(first.getToolChoice()).isEqualTo("required");
+        assertThat(first.getToolCallbacks()).extracting(tool -> tool.getToolDefinition().name()).containsExactly("getExerciseRecords", "getDailyRecord");
+        assertRequiredOnly(prompts.getAllValues().get(1), "searchWorkoutCatalog");
+        assertRequiredOnly(prompts.getAllValues().get(2), "showWorkoutOptions");
+        assertThat(prompts.getAllValues().get(1).getInstructions()).anySatisfy(message ->
+                assertThat(message.getText()).contains("2026-09-23", "exerciseRecordCount"));
+        verify(past).call("{}"); verify(today).call("{\"date\":\"2026-09-23\"}");
+        assertThat(audit.count("healthToolCalls")).isEqualTo(2);
+        assertThat(audit.count("mainProviderCalls")).isEqualTo(4);
+        assertThat(fixture.attempt().presentation()).isNotNull();
+    }
+
+    @Test void todayWorkoutCannotReplaceTheMandatoryDailyReadWithARangeOrSummaryTool() {
+        setupModel(); var fixture = workoutFixture(); var daily = callback("getDailyRecord"); var range = callback("getExerciseRecords");
+        when(isolated.call(any(Prompt.class))).thenAnswer(invocation -> observe(invocation.getArgument(0),
+                () -> toolSelection("getExerciseRecords", "{}")));
+        var callbacks = new ArrayList<ToolCallback>(); callbacks.add(range); callbacks.add(daily); callbacks.addAll(fixture.tools());
+        var decision = new ChatIntentDecision(ChatIntent.PERSONAL_COACHING, RecordType.EXERCISE, false, "내 기록으로 오늘 운동 추천해줘");
+        assertThatThrownBy(() -> generator.generate("owned profile context", history(decision.resolvedQuestion()), callbacks, decision, new ChatAttemptAudit()))
+                .isInstanceOf(AiChatGenerationException.class);
+        assertRequiredOnly(capturePrompt(), "getDailyRecord");
+        verify(range, never()).call(anyString()); verify(daily, never()).call(anyString());
+        assertThat(fixture.attempt().presentation()).isNull(); verifyNoInteractions(fixture.masters());
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"{\"workouts\":[]}",
-            "{\"workouts\":[{\"exerciseMasterId\":999,\"durationMinutes\":20,\"reason\":\"미확인 운동\"}]}",
+    @ValueSource(strings = {"{}", "{\"date\":\"2026-09-22\"}", "{\"date\":\"2026-09-24\"}"})
+    void todayWorkoutRejectsMissingPastOrFutureDateBeforeCallingTheMemberTool(String arguments) {
+        setupModel(); var fixture = workoutFixture(); var daily = callback("getDailyRecord");
+        when(isolated.call(any(Prompt.class))).thenAnswer(invocation -> observe(invocation.getArgument(0),
+                () -> toolSelection("getDailyRecord", arguments)));
+        var callbacks = new ArrayList<ToolCallback>(); callbacks.add(daily); callbacks.addAll(fixture.tools());
+        var decision = new ChatIntentDecision(ChatIntent.PERSONAL_COACHING, RecordType.EXERCISE, false, "내 기록으로 오늘 운동 추천해줘");
+        assertThatThrownBy(() -> generator.generate("owned profile context", history(decision.resolvedQuestion()), callbacks, decision, new ChatAttemptAudit()))
+                .isInstanceOf(AiChatGenerationException.class);
+        verify(daily, never()).call(anyString()); assertThat(fixture.attempt().presentation()).isNull();
+        verifyNoInteractions(fixture.masters()); verify(isolated, times(1)).call(any(Prompt.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"not-json", "{}", "[]",
+            "{\"data\":{\"date\":\"2026-09-22\",\"exerciseRecordCount\":0,\"exerciseReturnedCount\":0,\"exerciseTruncated\":false,\"exercises\":[]}}",
+            "{\"data\":{\"date\":\"2026-09-23\",\"exercise\":{\"totalDurationMinutes\":20}}}",
+            "{\"data\":{\"date\":\"2026-09-23\",\"exerciseRecordCount\":-1,\"exerciseReturnedCount\":0,\"exerciseTruncated\":false,\"exercises\":[]}}",
+            "{\"data\":{\"date\":\"2026-09-23\",\"exerciseRecordCount\":0,\"exerciseReturnedCount\":1,\"exerciseTruncated\":false,\"exercises\":[]}}",
+            "{\"data\":{\"date\":\"2026-09-23\",\"exerciseRecordCount\":1,\"exerciseReturnedCount\":0,\"exerciseTruncated\":false,\"exercises\":[]}}",
+            "{\"data\":{\"date\":\"2026-09-23\",\"exerciseRecordCount\":0,\"exerciseReturnedCount\":0,\"exerciseTruncated\":true,\"exercises\":[]}}",
+            "{\"data\":{\"date\":\"2026-09-23\",\"exerciseRecordCount\":0,\"exerciseReturnedCount\":0,\"exerciseTruncated\":false,\"exercises\":null}}"})
+    void missingMalformedStaleOrInconsistentDailyFactsCannotAdvanceToWorkoutSearch(String result) {
+        setupModel(); var fixture = workoutFixture(); var audit = new ChatAttemptAudit(); var daily = callback("getDailyRecord");
+        when(daily.call("{\"date\":\"2026-09-23\"}")).thenAnswer(invocation -> { audit.increment("healthToolCalls"); return result; });
+        when(isolated.call(any(Prompt.class))).thenAnswer(invocation -> observe(invocation.getArgument(0),
+                () -> toolSelection("getDailyRecord", "{\"date\":\"2026-09-23\"}")));
+        var callbacks = new ArrayList<ToolCallback>(); callbacks.add(daily); callbacks.addAll(fixture.tools());
+        var decision = new ChatIntentDecision(ChatIntent.PERSONAL_COACHING, RecordType.EXERCISE, false, "내 기록으로 오늘 운동 추천해줘");
+        assertThatThrownBy(() -> generator.generate("owned profile context", history(decision.resolvedQuestion()), callbacks, decision, audit))
+                .isInstanceOf(AiChatGenerationException.class);
+        assertThat(fixture.attempt().presentation()).isNull(); verifyNoInteractions(fixture.masters());
+        verify(isolated, times(1)).call(any(Prompt.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"workouts\":[{\"exerciseMasterId\":999,\"durationMinutes\":20,\"reason\":\"미확인 운동\"}]}",
             "{\"workouts\":[{\"exerciseMasterId\":91,\"durationMinutes\":20.5,\"reason\":\"소수 시간\"}]}",
             "{\"workouts\":[{\"exerciseMasterId\":91,\"durationMinutes\":20,\"reason\":\"가벼운 활동\",\"caloriesBurned\":999}]}"})
     void invalidWorkoutSelectionReturnsFixedNaturalFallbackWithoutCardOrAnotherProviderCall(String arguments) {
@@ -210,6 +282,39 @@ class SpringAiConversationalGeneratorTest {
                 .doesNotContain("만들어 볼까요", "THIS_MUST_NOT_BE_CALLED");
         assertThat(fixture.attempt().presentation()).isNull();
         verify(isolated, times(2)).call(any(Prompt.class));
+    }
+
+    @Test void deliberateRecoverySelectionProducesNaturalTextWithoutACardPlanInviteOrExtraProviderCall() {
+        setupModel(); var fixture = workoutFixture(); var audit = new ChatAttemptAudit();
+        mockWorkoutModel("{\"workouts\":[]}", "오늘은 편안하게 쉬어도 괜찮아요. 추가 운동을 무리해서 채우지 않아도 돼요.");
+        var decision = new ChatIntentDecision(ChatIntent.CASUAL_COACHING, RecordType.EXERCISE, false, "오늘 운동 추천해줘");
+        assertThat(generator.generate("private context must not appear", history(decision.resolvedQuestion()), fixture.tools(), decision, audit))
+                .contains("쉬어도 괜찮아요").doesNotContain("찾지 못했어요", "만들어 볼까요", "완료");
+        var prompts = ArgumentCaptor.forClass(Prompt.class); verify(isolated, times(3)).call(prompts.capture());
+        assertRequiredOnly(prompts.getAllValues().get(0), "searchWorkoutCatalog");
+        assertRequiredOnly(prompts.getAllValues().get(1), "showWorkoutOptions");
+        assertThat(((OpenAiChatOptions) prompts.getAllValues().get(2).getOptions()).getToolCallbacks()).isEmpty();
+        assertThat(((OpenAiChatOptions) prompts.getAllValues().get(2).getOptions()).getToolChoice()).isNull();
+        assertThat(fixture.attempt().presentation()).isNull();
+        assertThat(audit.count("mainProviderCalls")).isEqualTo(3); assertThat(audit.count("healthToolCalls")).isZero();
+    }
+
+    @Test void personalRecoverySelectionStillReadsTodayAndUsesFourCallsWithoutCreatingAWorkoutCard() {
+        setupModel(); var fixture = workoutFixture(); var audit = new ChatAttemptAudit(); var daily = callback("getDailyRecord");
+        when(daily.call("{\"date\":\"2026-09-23\"}")).thenAnswer(invocation -> { audit.increment("healthToolCalls"); return todayWorkoutData(); });
+        mockWorkoutModel("{\"workouts\":[]}", "오늘은 편안하게 쉬어도 괜찮아요. 추가 운동을 무리해서 채우지 않아도 돼요.");
+        var callbacks = new ArrayList<ToolCallback>(); callbacks.add(daily); callbacks.addAll(fixture.tools());
+        var decision = new ChatIntentDecision(ChatIntent.PERSONAL_COACHING, RecordType.EXERCISE, false, "내 기록으로 오늘 운동 추천해줘");
+        assertThat(generator.generate("owned profile context", history(decision.resolvedQuestion()), callbacks, decision, audit))
+                .contains("쉬어도 괜찮아요").doesNotContain("찾지 못했어요", "만들어 볼까요");
+        var prompts = ArgumentCaptor.forClass(Prompt.class); verify(isolated, times(4)).call(prompts.capture());
+        assertRequiredOnly(prompts.getAllValues().get(0), "getDailyRecord");
+        assertRequiredOnly(prompts.getAllValues().get(1), "searchWorkoutCatalog");
+        assertRequiredOnly(prompts.getAllValues().get(2), "showWorkoutOptions");
+        assertThat(((OpenAiChatOptions) prompts.getAllValues().get(3).getOptions()).getToolCallbacks())
+                .extracting(tool -> tool.getToolDefinition().name()).containsExactly("getDailyRecord");
+        assertThat(fixture.attempt().presentation()).isNull();
+        assertThat(audit.count("mainProviderCalls")).isEqualTo(4); assertThat(audit.count("healthToolCalls")).isOne();
     }
 
     @ParameterizedTest
@@ -255,7 +360,7 @@ class SpringAiConversationalGeneratorTest {
 
     @Test void workoutProposalToolsCannotReplaceTheMandatoryPersonalRecordRead() {
         setupModel();
-        var read = callback("getExerciseRecords"); var show = callback("showWorkoutOptions");
+        var read = callback("getDailyRecord"); var show = callback("showWorkoutOptions");
         when(isolated.call(any(Prompt.class))).thenAnswer(invocation -> observe(invocation.getArgument(0), () -> toolSelection("showWorkoutOptions")));
         var decision = new ChatIntentDecision(ChatIntent.PERSONAL_COACHING, RecordType.EXERCISE, false, "내 기록으로 운동 추천해줘");
         assertThatThrownBy(() -> generator.generate("", history("내 기록으로 운동 추천해줘"), List.of(read, show), decision, new ChatAttemptAudit()))
@@ -576,11 +681,17 @@ class SpringAiConversationalGeneratorTest {
             if (!"required".equals(options.getToolChoice())) return response(answer);
             String name = options.getToolCallbacks().get(0).getToolDefinition().name();
             return toolSelection(name, switch (name) {
+                case "getDailyRecord" -> "{\"date\":\"2026-09-23\"}";
                 case "searchWorkoutCatalog" -> "{\"keyword\":\"걷기\"}";
                 case "showWorkoutOptions" -> selectionArguments;
                 default -> "{}";
             });
         }));
+    }
+
+    private static String todayWorkoutData() {
+        return "{\"data\":{\"date\":\"2026-09-23\",\"exerciseRecordCount\":0,\"exerciseReturnedCount\":0,"
+                + "\"exerciseTruncated\":false,\"exercises\":[]},\"semantics\":\"App records only; NO_APP_RECORDS is not actual inactivity\"}";
     }
 
     private static void assertRequiredOnly(Prompt prompt, String toolName) {
