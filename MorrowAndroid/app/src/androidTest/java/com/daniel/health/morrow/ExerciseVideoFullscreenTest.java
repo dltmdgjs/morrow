@@ -3,6 +3,9 @@ package com.daniel.health.morrow;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.ComponentName;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.os.SystemClock;
 import android.view.InputDevice;
@@ -33,6 +36,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
+import org.junit.Before;
 import org.junit.runner.RunWith;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
@@ -62,6 +66,88 @@ public final class ExerciseVideoFullscreenTest {
     private static final String FIXTURE = "{\"status\":\"READY\",\"exercises\":[{"
             + "\"exerciseName\":\"스쿼트\",\"title\":\"스쿼트 자세\","
             + "\"videoUrl\":\"https://media.kspo.or.kr/fixture/squat.mp4\"}]}";
+
+    @Before public void requireDisposableOrientationHost() {
+        assertEquals("Orientation tests must not run against the user's installed app",
+                "com.daniel.health.morrow.e2e",
+                InstrumentationRegistry.getInstrumentation().getTargetContext().getPackageName());
+    }
+
+    @Test public void productionChatHostHandlesOrientationWithoutRecreatingConversation() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        ActivityInfo declaration = context.getPackageManager().getActivityInfo(new ComponentName(context, LiveActivity.class), 0);
+        assertEquals(ActivityInfo.CONFIG_ORIENTATION | ActivityInfo.CONFIG_SCREEN_SIZE,
+                declaration.configChanges & (ActivityInfo.CONFIG_ORIENTATION | ActivityInfo.CONFIG_SCREEN_SIZE));
+        assertFalse("The real account screen remains internal", declaration.exported);
+    }
+
+    @Test public void fixedPortraitPolicySurvivesRepeatedFullscreenRotationWithoutNewPlayer() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.host.onActivity(activity -> activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
+            fixture.awaitConfiguration(Configuration.ORIENTATION_PORTRAIT);
+            fixture.play();
+            fixture.host.onActivity(activity -> {
+                fixture.media.player(0).pause(); fixture.media.player(0).seekTo(13_000);
+            });
+            for (int cycle = 0; cycle < 2; cycle++) {
+                PlayerView expanded = fixture.expand();
+                fixture.host.onActivity(activity -> {
+                    assertSame(fixture.media.player(0), expanded.getPlayer()); assertPausedAt(expanded.getPlayer(), 13_000);
+                    assertEquals(1, fixture.media.createdCount()); assertFalse(fixture.media.released(0));
+                });
+                fixture.collapse(); fixture.assertFullscreenClosed(); fixture.awaitHostCardReady();
+                fixture.host.onActivity(activity -> {
+                    assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, activity.getRequestedOrientation());
+                    assertSame(fixture.media.player(0), fixture.inline.get().getPlayer());
+                    assertPausedAt(fixture.inline.get().getPlayer(), 13_000); assertNull(expanded.getPlayer());
+                    assertEquals(1, fixture.media.createdCount()); assertTrue(fixture.navigation.isEmpty());
+                });
+            }
+        }
+    }
+
+    @Test public void lowerPortraitCardSurvivesOldLandscapeViewportDuringCollapse() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.host.onActivity(activity -> activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
+            fixture.awaitConfiguration(Configuration.ORIENTATION_PORTRAIT);
+            await(() -> {
+                AtomicBoolean measured = new AtomicBoolean();
+                fixture.host.onActivity(activity -> measured.set(fixture.screen.get().scroll.getWidth() > 0));
+                return measured.get();
+            }, "Portrait viewport did not become measured");
+            fixture.host.onActivity(activity -> {
+                View spacer = new View(activity);
+                fixture.screen.get().content.addView(spacer, 0, new ViewGroup.LayoutParams(-1,
+                        fixture.screen.get().scroll.getWidth() * 5 / 4));
+                fixture.screen.get().scroll.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            });
+            fixture.play();
+            fixture.host.onActivity(activity -> {
+                Rect source = new Rect(); assertTrue(fixture.card.get().getGlobalVisibleRect(source));
+                assertTrue("The source must be below the height of the future landscape viewport",
+                        source.top > fixture.screen.get().scroll.getWidth());
+                assertTrue(source.height() >= DesignUi.dp(activity, 48));
+                fixture.media.player(0).pause(); fixture.media.player(0).seekTo(16_000);
+            });
+            PlayerView expanded = fixture.expand();
+            fixture.host.onActivity(activity -> fixture.screen.get().scroll.scrollTo(0, 0));
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            fixture.host.onActivity(activity -> {
+                Rect oldViewport = new Rect();
+                assertFalse("The old landscape viewport must not expose the lower portrait card",
+                        fixture.card.get().getGlobalVisibleRect(oldViewport)
+                                && oldViewport.height() >= DesignUi.dp(activity, 48));
+                assertSame(fixture.media.player(0), expanded.getPlayer()); assertFalse(fixture.media.released(0));
+            });
+            fixture.collapse(); fixture.assertFullscreenClosed(); fixture.awaitHostCardReady();
+            fixture.host.onActivity(activity -> {
+                assertSame(fixture.media.player(0), fixture.inline.get().getPlayer());
+                assertPausedAt(fixture.inline.get().getPlayer(), 16_000);
+                assertFalse(fixture.media.released(0)); assertEquals(1, fixture.media.createdCount());
+                assertTrue(fixture.navigation.isEmpty());
+            });
+        }
+    }
 
     @Test public void pausedVideoExpandsAndCollapsesWithSamePlayerAndPosition() throws Exception {
         try (Fixture fixture = new Fixture()) {
@@ -164,6 +250,7 @@ public final class ExerciseVideoFullscreenTest {
             fixture.host.onActivity(activity -> {
                 assertTrue(fixture.media.released(0)); assertNull(fixture.inline.get().getPlayer());
                 assertNull(fullscreen.getPlayer());
+                assertEquals(fixture.previousRequestedOrientation, activity.getRequestedOrientation());
             });
             fixture.host.moveToState(Lifecycle.State.RESUMED);
             fixture.assertFullscreenClosed();
@@ -217,6 +304,7 @@ public final class ExerciseVideoFullscreenTest {
                 fixture.host.onActivity(activity -> released.set(fixture.media.released(0)));
                 return released.get();
             }, "Offscreen card must release after collapsing fullscreen");
+            fixture.assertFullscreenClosed();
         }
     }
 
@@ -316,6 +404,8 @@ public final class ExerciseVideoFullscreenTest {
         final AtomicReference<MainActivity> hostActivity = new AtomicReference<>();
         final AtomicReference<PlayerView> fullscreen = new AtomicReference<>();
         final List<Intent> navigation = new ArrayList<>();
+        int previousRequestedOrientation;
+        int previousConfigurationOrientation;
 
         Fixture() {
             host.onActivity(activity -> {
@@ -349,17 +439,43 @@ public final class ExerciseVideoFullscreenTest {
             }, "Playback card did not become visible/resumed");
             awaitStableTouchTarget(card.get().findViewWithTag("exercise-guide-video-0"), true);
             onView(withTagValue(is("exercise-guide-video-0"))).perform(click());
-            host.onActivity(activity -> assertNotNull(inline.get().getPlayer()));
+            host.onActivity(activity -> {
+                if (inline.get().getPlayer() != null) return;
+                View preview = card.get().findViewWithTag("exercise-guide-video-0");
+                Rect cardBounds = new Rect(); Rect previewBounds = new Rect(); Rect viewport = new Rect();
+                boolean cardVisible = card.get().getGlobalVisibleRect(cardBounds);
+                boolean previewVisible = preview.getGlobalVisibleRect(previewBounds);
+                screen.get().scroll.getGlobalVisibleRect(viewport);
+                int created = media.createdCount();
+                assertNotNull("One preview click must start the native player: created=" + created
+                        + ", latestReleased=" + (created > 0 && media.released(created - 1))
+                        + ", cardVisible=" + cardVisible + " " + cardBounds
+                        + ", previewVisible=" + previewVisible + " " + previewBounds
+                        + ", viewport=" + viewport + ", scrollY=" + screen.get().scroll.getScrollY()
+                        + ", policy=" + activity.getRequestedOrientation()
+                        + ", configuration=" + activity.getResources().getConfiguration().orientation
+                        + ", lifecycle=" + activity.getLifecycle().getCurrentState()
+                        + ", focused=" + activity.hasWindowFocus()
+                        + ", cardAttached=" + card.get().isAttachedToWindow()
+                        + ", cardShown=" + card.get().isShown()
+                        + ", cardWindowVisibility=" + card.get().getWindowVisibility()
+                        + ", layoutRequested=" + card.get().isLayoutRequested(), inline.get().getPlayer());
+            });
         }
 
         PlayerView expand() throws Exception {
-            host.onActivity(activity -> inline.get().showController());
+            host.onActivity(activity -> {
+                previousRequestedOrientation = activity.getRequestedOrientation();
+                previousConfigurationOrientation = activity.getResources().getConfiguration().orientation;
+                inline.get().showController();
+            });
             onView(withTagValue(is(EXPAND))).perform(scrollTo());
             // The keyboard case deliberately keeps the real IME open here. Its animation and
             // the target's geometry must settle, but hidden IME is not an expansion precondition.
             awaitStableTouchTarget(card.get().findViewWithTag(EXPAND), false);
             onView(withTagValue(is(EXPAND))).check(matches(isDisplayed())).perform(click());
             ExerciseVideoFullscreenSystemPrompt.acknowledgeFirstUseEducation();
+            awaitConfiguration(Configuration.ORIENTATION_LANDSCAPE);
             AtomicReference<PlayerView> fullscreen = new AtomicReference<>();
             fullscreenView(FULLSCREEN).check((view, missing) -> {
                 if (missing != null) throw missing;
@@ -370,6 +486,13 @@ public final class ExerciseVideoFullscreenTest {
             // native controls again if their normal timeout elapsed during that OS check.
             host.onActivity(activity -> fullscreen.get().showController());
             awaitStableTouchTarget(fullscreen.get().findViewWithTag(COLLAPSE), true);
+            host.onActivity(activity -> {
+                Rect bounds = new Rect(); assertTrue(fullscreen.get().getGlobalVisibleRect(bounds));
+                assertTrue("Fullscreen must actually be a wide landscape window", bounds.width() > bounds.height());
+                assertSame("Rotation must retain the current chat Activity", hostActivity.get(), activity);
+                assertSame(hostDecor.get(), activity.getWindow().getDecorView());
+                assertTrue("The original answer view must remain attached through rotation", card.get().isAttachedToWindow());
+            });
             return fullscreen.get();
         }
 
@@ -401,6 +524,15 @@ public final class ExerciseVideoFullscreenTest {
 
         void assertFullscreenClosed() throws Exception {
             await(() -> {
+                AtomicBoolean restored = new AtomicBoolean();
+                host.onActivity(activity -> {
+                    assertSame("Collapse must retain the original chat Activity", hostActivity.get(), activity);
+                    restored.set(activity.getRequestedOrientation() == previousRequestedOrientation
+                            && activity.getResources().getConfiguration().orientation == previousConfigurationOrientation);
+                });
+                return restored.get();
+            }, 10_000, "Fullscreen did not restore the original orientation policy and display configuration");
+            await(() -> {
                 AtomicBoolean focused = new AtomicBoolean();
                 host.onActivity(activity -> focused.set(activity.hasWindowFocus()));
                 return focused.get();
@@ -408,6 +540,17 @@ public final class ExerciseVideoFullscreenTest {
             // A dismissed Dialog no longer has a matching fullscreen root. Verify absence in
             // the now-focused, explicitly selected host window instead of Espresso's default root.
             onView(withTagValue(is(ROOT))).inRoot(withDecorView(is(hostDecor.get()))).check(doesNotExist());
+        }
+
+        void awaitConfiguration(int orientation) throws Exception {
+            await(() -> {
+                AtomicBoolean configured = new AtomicBoolean();
+                host.onActivity(activity -> {
+                    assertSame("Screen rotation must not recreate the chat host", hostActivity.get(), activity);
+                    configured.set(activity.getResources().getConfiguration().orientation == orientation);
+                });
+                return configured.get();
+            }, 10_000, "Requested screen orientation did not become a real configuration change: " + orientation);
         }
 
         void awaitHostCardReady() throws Exception {
@@ -433,6 +576,10 @@ public final class ExerciseVideoFullscreenTest {
                 InputMethodManager keyboard = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
                 if (keyboard != null) keyboard.hideSoftInputFromWindow(hostDecor.get().getWindowToken(), 0);
             });
+            // A single normal close delivers real pause/destroy cleanup and restores any active
+            // fullscreen lease. Test-only fixed policies belong to this disposable Activity, not
+            // to device settings. A preceding moveToState(CREATED) would start test-core's helper
+            // Activity twice and incur a redundant 45-second broadcast wait on this API level.
             host.close();
         }
     }
@@ -502,7 +649,10 @@ public final class ExerciseVideoFullscreenTest {
 
     private interface Condition { boolean met(); }
     private static void await(Condition condition, String message) throws InterruptedException {
-        long end = android.os.SystemClock.elapsedRealtime() + 5_000;
+        await(condition, 5_000, message);
+    }
+    private static void await(Condition condition, long timeout, String message) throws InterruptedException {
+        long end = android.os.SystemClock.elapsedRealtime() + timeout;
         while (android.os.SystemClock.elapsedRealtime() < end) {
             if (condition.met()) return;
             Thread.sleep(100);

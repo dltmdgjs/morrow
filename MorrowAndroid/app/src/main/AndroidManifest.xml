@@ -18,7 +18,9 @@
         <activity android:name=".ExerciseVideoActivity" android:exported="false"
             android:theme="@style/Theme.Morrow.ExerciseVideo" />
         <activity android:name=".MainActivity" android:exported="false" />
-        <activity android:name=".LiveActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <!-- Video fullscreen rotates this host without recreating the chat or native player. -->
+        <activity android:name=".LiveActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize" />
         <activity android:name=".RecordActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".ProfileActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".AuthActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />

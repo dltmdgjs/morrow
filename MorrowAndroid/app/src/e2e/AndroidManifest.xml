@@ -1,3 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
-    <application android:usesCleartextTraffic="true" tools:replace="android:usesCleartextTraffic" />
+    <application android:usesCleartextTraffic="true" tools:replace="android:usesCleartextTraffic">
+        <!-- The account-free media fixture matches the production LiveActivity rotation contract. -->
+        <activity android:name=".MainActivity" android:configChanges="orientation|screenSize" />
+    </application>
 </manifest>
