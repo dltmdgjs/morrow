@@ -214,6 +214,8 @@ public final class HealthGatewayTest {
         assertEquals(7, response.get("exerciseMasterId").getAsInt());
         assertEquals(23, response.get("durationMinutes").getAsInt());
         assertEquals(68.4, response.get("bodyWeightUsed").getAsDouble(), 0);
+        assertFalse(response.has("bodyWeightRecordedDate"));
+        assertFalse(response.has("bodyWeightSource"));
         RecordedRequest request = take();
         assertEquals("POST", request.getMethod());
         assertEquals("/api/members/17/exercises/estimate", request.getPath());
@@ -225,6 +227,135 @@ public final class HealthGatewayTest {
         assertFalse(gateway.currentMember().has("estimatedCalories"));
         assertFalse(gateway.currentMember().has("bodyWeightUsed"));
         assertEquals(1, server.getRequestCount());
+    }
+
+    @Test public void exerciseEstimatePreservesAllSupportedWeightBasisMetadataWithoutCachingIt() throws Exception {
+        seed(); SessionSnapshot sessionBefore = store.current();
+        JsonObject memberBefore = gateway.currentMember();
+        LocalDate exerciseDay = LocalDate.now().minusDays(10);
+        LocalDate[] recordedDays = {exerciseDay, exerciseDay.minusDays(2), exerciseDay.plusDays(2)};
+        String[] sources = {"SAME_DAY", "PREVIOUS_RECORD", "NEXT_RECORD"};
+        for (int index = 0; index < sources.length; index++) {
+            JsonObject proposal = new JsonObject();
+            proposal.addProperty("date", exerciseDay.toString());
+            proposal.addProperty("exerciseMasterId", 7);
+            proposal.addProperty("durationMinutes", 23);
+            JsonObject estimate = object("{\"exerciseMasterId\":7,\"durationMinutes\":23,\"estimatedCalories\":184,\"bodyWeightUsed\":68.4}");
+            estimate.addProperty("bodyWeightRecordedDate", recordedDays[index].toString());
+            estimate.addProperty("bodyWeightSource", sources[index]);
+            server.enqueue(json(estimate.toString()));
+            Result<JsonObject> result = new Result<>(); gateway.estimateExercise(proposal, result);
+            JsonObject response = result.success();
+            assertEquals(estimate, response);
+            assertEquals(recordedDays[index].toString(), response.get("bodyWeightRecordedDate").getAsString());
+            assertEquals(sources[index], response.get("bodyWeightSource").getAsString());
+            RecordedRequest request = take();
+            assertEquals("POST", request.getMethod());
+            assertEquals("/api/members/17/exercises/estimate", request.getPath());
+            assertEquals(proposal, body(request));
+        }
+        assertSame(sessionBefore, store.current());
+        assertEquals(memberBefore, gateway.currentMember());
+        assertFalse(gateway.currentMember().has("bodyWeightRecordedDate"));
+        assertFalse(gateway.currentMember().has("bodyWeightSource"));
+        assertEquals(3, server.getRequestCount());
+    }
+
+    @Test public void exerciseEstimateWeightRequired422RetainsOnlyTheSupportedRecoveryCode() throws Exception {
+        seed(); SessionSnapshot sessionBefore = store.current();
+        JsonObject proposal = new JsonObject();
+        proposal.addProperty("date", LocalDate.now().minusDays(1).toString());
+        proposal.addProperty("exerciseMasterId", 7);
+        proposal.addProperty("durationMinutes", 30);
+        String message = "체중 기록이 없어 소모 칼로리를 계산할 수 없습니다. 먼저 체중을 기록해 주세요.";
+        JsonObject failure = new JsonObject();
+        failure.addProperty("code", ApiError.EXERCISE_WEIGHT_REQUIRED);
+        failure.addProperty("message", message);
+        server.enqueue(json(failure.toString()).setResponseCode(422));
+        Result<JsonObject> result = new Result<>(); gateway.estimateExercise(proposal, result);
+        ApiError error = result.failure();
+        assertEquals(422, error.status);
+        assertEquals(ApiError.EXERCISE_WEIGHT_REQUIRED, error.code);
+        assertEquals(message, error.message);
+        assertTrue(error.isExerciseWeightRequired());
+        assertFalse(error.isUnauthorized());
+        RecordedRequest request = take();
+        assertEquals("POST", request.getMethod());
+        assertEquals("/api/members/17/exercises/estimate", request.getPath());
+        assertEquals(proposal, body(request));
+        assertSame(sessionBefore, store.current());
+        assertEquals(1, server.getRequestCount());
+    }
+
+    @Test public void exerciseRecoveryCodeWhitelistRequiresExactCodeAnd422Status() throws Exception {
+        seed();
+        JsonObject proposal = new JsonObject();
+        proposal.addProperty("date", LocalDate.now().minusDays(1).toString());
+        proposal.addProperty("exerciseMasterId", 7);
+        proposal.addProperty("durationMinutes", 30);
+        String message = "먼저 체중을 기록해 주세요.";
+        int count = 0;
+        for (int status : new int[]{400, 404, 409, 500}) {
+            JsonObject failure = new JsonObject();
+            failure.addProperty("code", ApiError.EXERCISE_WEIGHT_REQUIRED);
+            failure.addProperty("message", message);
+            server.enqueue(json(failure.toString()).setResponseCode(status));
+            Result<JsonObject> result = new Result<>(); gateway.estimateExercise(proposal, result);
+            ApiError error = result.failure();
+            assertEquals(status, error.status);
+            assertEquals("HTTP_ERROR", error.code);
+            assertFalse(error.isExerciseWeightRequired());
+            assertEquals(message, error.message);
+            assertEquals("/api/members/17/exercises/estimate", take().getPath());
+            assertEquals(++count, server.getRequestCount());
+        }
+        for (String code : new String[]{"OTHER_VALIDATION_ERROR", "exercise_weight_required", "EXERCISE_WEIGHT_REQUIRED ", ""}) {
+            JsonObject failure = new JsonObject();
+            failure.addProperty("code", code);
+            failure.addProperty("message", message);
+            server.enqueue(json(failure.toString()).setResponseCode(422));
+            Result<JsonObject> result = new Result<>(); gateway.estimateExercise(proposal, result);
+            ApiError error = result.failure();
+            assertEquals(422, error.status);
+            assertEquals("HTTP_ERROR", error.code);
+            assertFalse(error.isExerciseWeightRequired());
+            assertEquals(message, error.message);
+            assertEquals("/api/members/17/exercises/estimate", take().getPath());
+            assertEquals(++count, server.getRequestCount());
+        }
+        for (String code : new String[]{"null", "true", "23", "{}", "[]"}) {
+            JsonObject failure = new JsonObject();
+            failure.add("code", JsonParser.parseString(code));
+            failure.addProperty("message", message);
+            server.enqueue(json(failure.toString()).setResponseCode(422));
+            Result<JsonObject> result = new Result<>(); gateway.estimateExercise(proposal, result);
+            ApiError error = result.failure();
+            assertEquals(422, error.status);
+            assertEquals("HTTP_ERROR", error.code);
+            assertFalse(error.isExerciseWeightRequired());
+            assertEquals("/api/members/17/exercises/estimate", take().getPath());
+            assertEquals(++count, server.getRequestCount());
+        }
+        server.enqueue(json("{\"message\":\"먼저 체중을 기록해 주세요.\"}").setResponseCode(422));
+        Result<JsonObject> noCode = new Result<>(); gateway.estimateExercise(proposal, noCode);
+        assertEquals("HTTP_ERROR", noCode.failure().code);
+        assertFalse(noCode.failure().isExerciseWeightRequired());
+        assertEquals("/api/members/17/exercises/estimate", take().getPath());
+        assertEquals(++count, server.getRequestCount());
+        assertTrue(gateway.hasSession());
+    }
+
+    @Test public void directExerciseRecoveryClassificationRequires422AndExactCode() {
+        assertTrue(new ApiError(422, ApiError.EXERCISE_WEIGHT_REQUIRED, "체중 필요").isExerciseWeightRequired());
+        for (ApiError error : new ApiError[]{
+                new ApiError(404, ApiError.EXERCISE_WEIGHT_REQUIRED, "체중 필요"),
+                new ApiError(500, ApiError.EXERCISE_WEIGHT_REQUIRED, "체중 필요"),
+                new ApiError(422, "OTHER_VALIDATION_ERROR", "체중 필요"),
+                new ApiError(422, "exercise_weight_required", "체중 필요"),
+                new ApiError(422, "EXERCISE_WEIGHT_REQUIRED ", "체중 필요"),
+                new ApiError(422, null, "체중 필요"),
+                ApiError.network(false), ApiError.network(true), ApiError.unauthorized()})
+            assertFalse(error.isExerciseWeightRequired());
     }
 
     @Test public void exerciseEstimateWithoutSessionDoesNotReachServer() throws Exception {
@@ -241,11 +372,13 @@ public final class HealthGatewayTest {
         server.enqueue(json("{\"message\":\"Not found\"}").setResponseCode(404));
         Result<JsonObject> missing = new Result<>(); gateway.estimateExercise(proposal, missing);
         assertEquals(404, missing.failure().status);
+        assertFalse(missing.failure().isExerciseWeightRequired());
         assertEquals("/api/members/17/exercises/estimate", take().getPath());
         assertEquals(1, server.getRequestCount());
         server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST));
         Result<JsonObject> disconnected = new Result<>(); gateway.estimateExercise(proposal, disconnected);
         assertEquals("NETWORK_ERROR", disconnected.failure().code);
+        assertFalse(disconnected.failure().isExerciseWeightRequired());
         RecordedRequest request = take();
         assertEquals("POST", request.getMethod());
         assertEquals("/api/members/17/exercises/estimate", request.getPath());

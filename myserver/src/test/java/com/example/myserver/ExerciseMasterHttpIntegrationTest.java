@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.mockito.Mockito.when;
 
 import com.example.myserver.domain.exercise.ExerciseCategory;
 import com.example.myserver.domain.exercise.ExerciseInputType;
@@ -20,7 +21,9 @@ import com.example.myserver.service.MemberService;
 import com.example.myserver.service.WeightRecordService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -28,19 +31,28 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
 
-@SpringBootTest
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:exercise-weight-http;MODE=MySQL;DB_CLOSE_DELAY=-1",
+        "spring.datasource.driver-class-name=org.h2.Driver",
+        "spring.datasource.username=sa", "spring.datasource.password=",
+        "spring.jpa.hibernate.ddl-auto=create-drop"
+})
 @AutoConfigureMockMvc
 @Transactional
 class ExerciseMasterHttpIntegrationTest {
     private static final LocalDate DATE = LocalDate.of(2026, 8, 12);
+    private static final LocalDate TODAY = DATE.plusDays(10);
+    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
 
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper objectMapper;
     @Autowired ExerciseMasterRepository masters;
     @Autowired MemberService members;
     @Autowired WeightRecordService weights;
+    @MockitoBean Clock clock;
 
     Long memberId;
     Long otherId;
@@ -49,6 +61,8 @@ class ExerciseMasterHttpIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        when(clock.getZone()).thenReturn(SEOUL);
+        when(clock.instant()).thenReturn(TODAY.atTime(12, 0).atZone(SEOUL).toInstant());
         memberId = member("exercise-http@example.com", "HTTP회원");
         otherId = member("exercise-http-other@example.com", "다른회원");
         noWeightMemberId = member("exercise-http-no-weight@example.com", "체중없는회원");
@@ -118,7 +132,9 @@ class ExerciseMasterHttpIntegrationTest {
                 .andExpect(jsonPath("$.met").value(8.5))
                 .andExpect(jsonPath("$.durationMinutes").value(30))
                 .andExpect(jsonPath("$.bodyWeightUsed").value(70))
-                .andExpect(jsonPath("$.estimatedCalories").value(312));
+                .andExpect(jsonPath("$.estimatedCalories").value(312))
+                .andExpect(jsonPath("$.bodyWeightRecordedDate").value(DATE.toString()))
+                .andExpect(jsonPath("$.bodyWeightSource").value("SAME_DAY"));
 
         String createResponse = mvc.perform(post(
                                 "/api/members/{memberId}/exercises/from-master", memberId)
@@ -132,6 +148,8 @@ class ExerciseMasterHttpIntegrationTest {
                 .andExpect(jsonPath("$.exerciseMasterId").value(running.getId()))
                 .andExpect(jsonPath("$.metSnapshot").value(8.5))
                 .andExpect(jsonPath("$.bodyWeightUsed").value(70))
+                .andExpect(jsonPath("$.bodyWeightRecordedDate").doesNotExist())
+                .andExpect(jsonPath("$.bodyWeightSource").doesNotExist())
                 .andReturn().getResponse().getContentAsString();
         long recordId = objectMapper.readTree(createResponse).get("id").asLong();
 
@@ -151,33 +169,136 @@ class ExerciseMasterHttpIntegrationTest {
     }
 
     @Test
+    void laterWeightFallbackReportsMetadataAndSupportsCatalogCreateAndUpdate() throws Exception {
+        weights.save(noWeightMemberId, new WeightRecordRequest(DATE.plusDays(3), new BigDecimal("80")));
+        var measurement = weights.save(noWeightMemberId,
+                new WeightRecordRequest(DATE.plusDays(1), new BigDecimal("70")));
+
+        mvc.perform(post("/api/members/{memberId}/exercises/estimate", noWeightMemberId)
+                        .with(asMember(noWeightMemberId)).contentType(MediaType.APPLICATION_JSON)
+                        .content(body(running.getId(), 30)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bodyWeightUsed").value(70))
+                .andExpect(jsonPath("$.estimatedCalories").value(312))
+                .andExpect(jsonPath("$.bodyWeightRecordedDate").value(DATE.plusDays(1).toString()))
+                .andExpect(jsonPath("$.bodyWeightSource").value("NEXT_RECORD"));
+
+        String createResponse = mvc.perform(post("/api/members/{memberId}/exercises/from-master", noWeightMemberId)
+                        .with(asMember(noWeightMemberId)).contentType(MediaType.APPLICATION_JSON)
+                        .content(body(running.getId(), 30)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.bodyWeightUsed").value(70))
+                .andExpect(jsonPath("$.caloriesBurned").value(312))
+                .andExpect(jsonPath("$.bodyWeightRecordedDate").doesNotExist())
+                .andExpect(jsonPath("$.bodyWeightSource").doesNotExist())
+                .andReturn().getResponse().getContentAsString();
+        long recordId = objectMapper.readTree(createResponse).get("id").asLong();
+
+        mvc.perform(put("/api/members/{memberId}/exercises/{id}/from-master", noWeightMemberId, recordId)
+                        .with(asMember(noWeightMemberId)).contentType(MediaType.APPLICATION_JSON)
+                        .content(body(running.getId(), 60)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bodyWeightUsed").value(70))
+                .andExpect(jsonPath("$.caloriesBurned").value(625))
+                .andExpect(jsonPath("$.bodyWeightRecordedDate").doesNotExist())
+                .andExpect(jsonPath("$.bodyWeightSource").doesNotExist());
+
+        weights.delete(noWeightMemberId, measurement.id());
+        mvc.perform(get("/api/members/{memberId}/exercises", noWeightMemberId)
+                        .with(asMember(noWeightMemberId)).param("date", DATE.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].bodyWeightUsed").value(70))
+                .andExpect(jsonPath("$[0].caloriesBurned").value(625))
+                .andExpect(jsonPath("$[0].bodyWeightRecordedDate").doesNotExist())
+                .andExpect(jsonPath("$[0].bodyWeightSource").doesNotExist());
+    }
+
+    @Test
+    void weightRequiredCodeIsAlsoReturnedByCatalogCreateAndUpdate() throws Exception {
+        mvc.perform(post("/api/members/{memberId}/exercises/from-master", noWeightMemberId)
+                        .with(asMember(noWeightMemberId)).contentType(MediaType.APPLICATION_JSON)
+                        .content(body(running.getId(), 30)))
+                .andExpect(status().is(422))
+                .andExpect(jsonPath("$.status").value(422))
+                .andExpect(jsonPath("$.message").isNotEmpty())
+                .andExpect(jsonPath("$.errors").isMap())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.code").value("EXERCISE_WEIGHT_REQUIRED"));
+
+        String manualResponse = mvc.perform(post("/api/members/{memberId}/exercises", noWeightMemberId)
+                        .with(asMember(noWeightMemberId)).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"date":"2026-08-12","exerciseName":"직접 입력","duration":20,
+                                 "caloriesBurned":100}
+                                """))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        long recordId = objectMapper.readTree(manualResponse).get("id").asLong();
+        mvc.perform(put("/api/members/{memberId}/exercises/{id}/from-master", noWeightMemberId, recordId)
+                        .with(asMember(noWeightMemberId)).contentType(MediaType.APPLICATION_JSON)
+                        .content(body(running.getId(), 30)))
+                .andExpect(status().is(422))
+                .andExpect(jsonPath("$.status").value(422))
+                .andExpect(jsonPath("$.errors").isMap())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.code").value("EXERCISE_WEIGHT_REQUIRED"));
+
+        // The failed recalculation must not mutate the existing manual snapshot.
+        mvc.perform(get("/api/members/{memberId}/exercises", noWeightMemberId)
+                        .with(asMember(noWeightMemberId)).param("date", DATE.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].exerciseName").value("직접 입력"))
+                .andExpect(jsonPath("$[0].caloriesBurned").value(100))
+                .andExpect(jsonPath("$[0].bodyWeightUsed").doesNotExist());
+    }
+
+    @Test
+    void laterFallbackRejectsOnlyMeasurementsBeyondTodayAndDoesNotBorrowOtherMemberWeight() throws Exception {
+        weights.save(noWeightMemberId, new WeightRecordRequest(TODAY.plusDays(1), new BigDecimal("90")));
+        weights.save(otherId, new WeightRecordRequest(DATE.plusDays(1), new BigDecimal("70")));
+
+        mvc.perform(post("/api/members/{memberId}/exercises/estimate", noWeightMemberId)
+                        .with(asMember(noWeightMemberId)).contentType(MediaType.APPLICATION_JSON)
+                        .content(body(running.getId(), 30)))
+                .andExpect(status().is(422))
+                .andExpect(jsonPath("$.code").value("EXERCISE_WEIGHT_REQUIRED"));
+    }
+
+    @Test
     void catalogEndpointsRejectMissingWeightMasterMemberAndInvalidDuration() throws Exception {
         mvc.perform(post("/api/members/{memberId}/exercises/estimate", noWeightMemberId)
                         .with(asMember(noWeightMemberId))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body(running.getId(), 30)))
                 .andExpect(status().is(422))
-                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("체중 기록")));
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("체중 기록")))
+                .andExpect(jsonPath("$.status").value(422))
+                .andExpect(jsonPath("$.errors").isMap())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.code").value("EXERCISE_WEIGHT_REQUIRED"));
         mvc.perform(post("/api/members/{memberId}/exercises/estimate", memberId)
                         .with(asMember(memberId))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body(999_999L, 30)))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").doesNotExist());
         mvc.perform(post("/api/members/{memberId}/exercises/estimate", 999_999L)
                         .with(asMember(999_999L))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body(running.getId(), 30)))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").doesNotExist());
         mvc.perform(post("/api/members/{memberId}/exercises/from-master", memberId)
                         .with(asMember(memberId))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body(running.getId(), 0)))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").doesNotExist());
         mvc.perform(post("/api/members/{memberId}/exercises/from-master", memberId)
                         .with(asMember(memberId))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body(running.getId(), 1441)))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").doesNotExist());
     }
 
     @Test

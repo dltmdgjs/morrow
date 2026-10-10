@@ -11,6 +11,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.TextView;
+import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.test.core.app.ActivityScenario;
@@ -156,6 +157,35 @@ public final class ExerciseEditorPreviewJourneyTest {
         });
         awaitValue("140 kcal");assertEquals(1,estimates.get());
         scenario.onActivity(activity->{assertEquals("20",duration(activity).getText().toString());assertTrue(root(activity).findViewWithTag("record-save").isEnabled());});
+    }
+
+    @Test public void failedSaveWhileStoppedWaitsForResumeBeforeRestartingThePreview() {
+        java.util.concurrent.atomic.AtomicReference<HealthGateway.Callback<JsonObject>> saveFailure=
+                new java.util.concurrent.atomic.AtomicReference<>();
+        scenario.onActivity(activity->{
+            duration(activity).setText("20");
+            RecordActivity.Editor editor=new ViewModelProvider(activity).get(RecordActivity.Editor.class);
+            ((ExerciseCaloriePreview)get(editor,"exercisePreviewController")).stop();set(editor,"busy",true);
+            try {
+                java.lang.reflect.Method method=editor.getClass().getDeclaredMethod("saveCallback");method.setAccessible(true);
+                @SuppressWarnings("unchecked") HealthGateway.Callback<JsonObject> callback=
+                        (HealthGateway.Callback<JsonObject>)method.invoke(editor);
+                saveFailure.set(callback);
+            }catch(Exception failure){throw new AssertionError(failure);}
+        });
+        scenario.moveToState(Lifecycle.State.CREATED); // onStop has run; the editor remains alive.
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(()->
+                saveFailure.get().onError(new ApiError(503,"SYNTHETIC_SAVE_FAILURE","검사 자료의 저장 실패")));
+        idleFor(400);
+        assertEquals("An off-screen save failure must not start a preview request",0,estimates.get());
+        scenario.moveToState(Lifecycle.State.RESUMED);
+        awaitValue("140 kcal");idleFor(350);
+        assertEquals("Resuming must restart the cancelled preview exactly once",1,estimates.get());
+        scenario.onActivity(activity->{
+            assertEquals("20",duration(activity).getText().toString());
+            assertTrue(root(activity).findViewWithTag("record-save").isEnabled());
+            assertEquals(false,get(new ViewModelProvider(activity).get(RecordActivity.Editor.class),"busy"));
+        });
     }
 
     private void awaitValue(String expected){awaitText("exercise-calorie-value",expected);}

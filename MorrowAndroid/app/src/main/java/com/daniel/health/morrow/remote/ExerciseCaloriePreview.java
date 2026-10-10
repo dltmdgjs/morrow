@@ -5,6 +5,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -16,14 +17,31 @@ public final class ExerciseCaloriePreview {
     public interface Scheduler { Cancel schedule(Runnable action, long delayMillis); }
     public interface Estimator { Cancel estimate(JsonObject request, HealthGateway.Callback<JsonObject> callback); }
     public enum Status { PROMPT, INVALID, LOADING, READY, ERROR }
+    public enum WeightSource { SAME_DAY, PREVIOUS_RECORD, NEXT_RECORD }
     public static final class Snapshot {
         public final Status status;
         public final Integer calories;
         public final BigDecimal bodyWeight;
         public final String message;
         public final boolean unauthorized;
+        public final boolean weightRequired;
+        public final LocalDate bodyWeightRecordedDate;
+        public final WeightSource bodyWeightSource;
         private Snapshot(Status status, Integer calories, BigDecimal weight, String message, boolean unauthorized) {
+            this(status,calories,weight,message,unauthorized,false,null,null);
+        }
+        private Snapshot(Status status,Integer calories,BigDecimal weight,String message,boolean unauthorized,
+                         boolean weightRequired,LocalDate recordedDate,WeightSource source) {
             this.status=status;this.calories=calories;this.bodyWeight=weight;this.message=message;this.unauthorized=unauthorized;
+            this.weightRequired=weightRequired;this.bodyWeightRecordedDate=recordedDate;this.bodyWeightSource=source;
+        }
+        public String description() {
+            if(status!=Status.READY)return message;
+            String weight=bodyWeight.stripTrailingZeros().toPlainString()+" kg";
+            if(bodyWeightSource==null)return "계산에 사용한 체중 "+weight+" · 실제 소모량과 다를 수 있어요.";
+            String basis=bodyWeightRecordedDate.format(DateTimeFormatter.ofPattern("yyyy.M.d"))+" 체중 "+weight+" 기준";
+            return bodyWeightSource==WeightSource.NEXT_RECORD?basis+"\n이전 기록이 없어 가장 가까운 이후 체중으로 계산했어요."
+                    :basis+" · 실제 소모량과 다를 수 있어요.";
         }
     }
     private final Scheduler scheduler;
@@ -69,12 +87,22 @@ public final class ExerciseCaloriePreview {
                         int calories=number(value,"estimatedCalories").intValueExact();
                         BigDecimal weight=number(value,"bodyWeightUsed");
                         if (calories<0||weight.signum()<=0) throw new IllegalArgumentException();
-                        listener.accept(new Snapshot(Status.READY,calories,weight,"추정 소모량",false));
+                        LocalDate recordedDate=null;WeightSource source=null;
+                        if(value.has("bodyWeightSource")||value.has("bodyWeightRecordedDate")) {
+                            source=WeightSource.valueOf(string(value,"bodyWeightSource"));
+                            recordedDate=LocalDate.parse(string(value,"bodyWeightRecordedDate"));
+                            // The server owns the measurement-date cutoff (Asia/Seoul). A device
+                            // in another time zone must not reject the server's valid "today".
+                            if(source==WeightSource.SAME_DAY&&!recordedDate.equals(date)
+                                    ||source==WeightSource.PREVIOUS_RECORD&&!recordedDate.isBefore(date)
+                                    ||source==WeightSource.NEXT_RECORD&&!recordedDate.isAfter(date))throw new IllegalArgumentException();
+                        }
+                        listener.accept(new Snapshot(Status.READY,calories,weight,"추정 소모량",false,false,recordedDate,source));
                     } catch (RuntimeException invalid) { publish(Status.ERROR,"소모 칼로리를 확인하지 못했어요. 활동 시간을 다시 입력해주세요.",false); }
                 }
                 public void onError(ApiError error) {
                     if (!current(epoch)) return;
-                    request=null;publish(Status.ERROR,error.message,error.isUnauthorized());
+                    request=null;listener.accept(new Snapshot(Status.ERROR,null,null,error.message,error.isUnauthorized(),error.isExerciseWeightRequired(),null,null));
                 }
             });
             if (epoch==generation) request=launched; else if (launched!=null) launched.cancel();
@@ -100,5 +128,10 @@ public final class ExerciseCaloriePreview {
         JsonElement field=value==null?null:value.get(key);
         if (field==null||!field.isJsonPrimitive()||!field.getAsJsonPrimitive().isNumber()) throw new IllegalArgumentException();
         return field.getAsBigDecimal();
+    }
+    private static String string(JsonObject value,String key) {
+        JsonElement field=value.get(key);
+        if(field==null||!field.isJsonPrimitive()||!field.getAsJsonPrimitive().isString())throw new IllegalArgumentException();
+        return field.getAsString();
     }
 }

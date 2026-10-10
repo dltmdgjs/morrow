@@ -1,8 +1,10 @@
 package com.daniel.health.morrow.remote;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -40,6 +42,42 @@ public final class ExerciseCaloriePreviewTest {
         assertEquals(Integer.valueOf(156), fixture.last().calories);
         assertEquals(new BigDecimal("77.50"), fixture.last().bodyWeight);
         assertFalse(fixture.last().unauthorized);
+        assertFalse(fixture.last().weightRequired);
+        assertNull(fixture.last().bodyWeightRecordedDate);
+        assertNull(fixture.last().bodyWeightSource);
+        assertEquals("계산에 사용한 체중 77.5 kg · 실제 소모량과 다를 수 있어요.", fixture.last().description());
+    }
+
+    @Test public void sameDayWeightMetadataShowsActualDateAndWeightWithoutFallbackWarning() {
+        Fixture fixture = requested("20");
+        fixture.request(0).success(responseWithBasis(DAY, "SAME_DAY"));
+        assertEquals(ExerciseCaloriePreview.Status.READY, fixture.last().status);
+        assertEquals(DAY, fixture.last().bodyWeightRecordedDate);
+        assertEquals(ExerciseCaloriePreview.WeightSource.SAME_DAY, fixture.last().bodyWeightSource);
+        assertEquals(displayDate(DAY) + " 체중 77.5 kg 기준 · 실제 소모량과 다를 수 있어요.", fixture.last().description());
+        assertFalse(fixture.last().weightRequired);
+    }
+
+    @Test public void previousWeightMetadataShowsItsActualHistoricalDateRatherThanExerciseDate() {
+        LocalDate recordedDate = DAY.minusDays(30);
+        Fixture fixture = requested("20");
+        fixture.request(0).success(responseWithBasis(recordedDate, "PREVIOUS_RECORD"));
+        assertEquals(ExerciseCaloriePreview.Status.READY, fixture.last().status);
+        assertEquals(recordedDate, fixture.last().bodyWeightRecordedDate);
+        assertEquals(ExerciseCaloriePreview.WeightSource.PREVIOUS_RECORD, fixture.last().bodyWeightSource);
+        assertEquals(displayDate(recordedDate) + " 체중 77.5 kg 기준 · 실제 소모량과 다를 수 있어요.", fixture.last().description());
+        assertFalse(fixture.last().weightRequired);
+    }
+
+    @Test public void nextWeightMetadataShowsActualDateAndWhyLaterWeightWasUsed() {
+        LocalDate recordedDate = LocalDate.now();
+        Fixture fixture = requested("20");
+        fixture.request(0).success(responseWithBasis(recordedDate, "NEXT_RECORD"));
+        assertEquals(ExerciseCaloriePreview.Status.READY, fixture.last().status);
+        assertEquals(recordedDate, fixture.last().bodyWeightRecordedDate);
+        assertEquals(ExerciseCaloriePreview.WeightSource.NEXT_RECORD, fixture.last().bodyWeightSource);
+        assertEquals(displayDate(recordedDate) + " 체중 77.5 kg 기준\n이전 기록이 없어 가장 가까운 이후 체중으로 계산했어요.", fixture.last().description());
+        assertFalse(fixture.last().weightRequired);
     }
 
     @Test public void normalZeroCaloriesAreReadyNotUnknownOrAnError() {
@@ -259,7 +297,54 @@ public final class ExerciseCaloriePreviewTest {
         fixture.assertEmpty(ExerciseCaloriePreview.Status.ERROR);
         assertEquals(message, fixture.last().message);
         assertFalse(fixture.last().unauthorized);
+        assertFalse(fixture.last().weightRequired);
         assertFalse(fixture.last().message.contains("저장 여부"));
+    }
+
+    @Test public void explicitWeightRequiredErrorEnablesRecoveryWithoutFabricatingCalories() {
+        Fixture fixture = requested("20");
+        String message = "체중 기록이 없어 소모 칼로리를 계산할 수 없습니다. 먼저 체중을 기록해 주세요.";
+        fixture.request(0).error(new ApiError(422, ApiError.EXERCISE_WEIGHT_REQUIRED, message));
+        fixture.assertEmpty(ExerciseCaloriePreview.Status.ERROR);
+        assertTrue(fixture.last().weightRequired);
+        assertFalse(fixture.last().unauthorized);
+        assertEquals(message, fixture.last().description());
+    }
+
+    @Test public void unrelatedErrorsNeverEnableWeightRecoveryEvenWithSimilarMessageOrCode() {
+        String message = "먼저 체중을 기록해 주세요.";
+        for (ApiError error : new ApiError[]{
+                new ApiError(404, ApiError.EXERCISE_WEIGHT_REQUIRED, message),
+                new ApiError(500, ApiError.EXERCISE_WEIGHT_REQUIRED, message),
+                new ApiError(422, "HTTP_ERROR", message),
+                new ApiError(422, "OTHER_VALIDATION_ERROR", message),
+                new ApiError(422, "exercise_weight_required", message),
+                ApiError.network(false), ApiError.network(true)}) {
+            Fixture fixture = requested("20");
+            fixture.request(0).error(error);
+            fixture.assertEmpty(ExerciseCaloriePreview.Status.ERROR);
+            assertFalse(fixture.last().weightRequired);
+            assertFalse(fixture.last().unauthorized);
+        }
+    }
+
+    @Test public void weightRecoveryFlagClearsWhenInputIsClearedOrFreshEstimateSucceeds() {
+        Fixture fixture = requested("20");
+        fixture.request(0).error(new ApiError(422, ApiError.EXERCISE_WEIGHT_REQUIRED, "체중을 기록해주세요."));
+        assertTrue(fixture.last().weightRequired);
+        fixture.update("");
+        fixture.assertEmpty(ExerciseCaloriePreview.Status.PROMPT);
+        assertFalse(fixture.last().weightRequired);
+        fixture.update("30");
+        fixture.assertEmpty(ExerciseCaloriePreview.Status.LOADING);
+        assertFalse(fixture.last().weightRequired);
+        fixture.scheduler.advance(250);
+        JsonObject response = response(MASTER, 30, "120", "77.5");
+        response.addProperty("bodyWeightRecordedDate", DAY.toString());
+        response.addProperty("bodyWeightSource", "SAME_DAY");
+        fixture.request(1).success(response);
+        assertEquals(ExerciseCaloriePreview.Status.READY, fixture.last().status);
+        assertFalse(fixture.last().weightRequired);
     }
 
     @Test public void networkFailureIsAnEstimateErrorAndChangedInputCanTryAgain() {
@@ -267,6 +352,7 @@ public final class ExerciseCaloriePreviewTest {
         fixture.request(0).error(ApiError.network(false));
         fixture.assertEmpty(ExerciseCaloriePreview.Status.ERROR);
         assertFalse(fixture.last().unauthorized);
+        assertFalse(fixture.last().weightRequired);
         assertFalse(fixture.last().message.contains("저장 여부"));
         fixture.update("30");
         fixture.scheduler.advance(250);
@@ -307,6 +393,68 @@ public final class ExerciseCaloriePreviewTest {
             assertInvalidResponse(response(MASTER, 20, calories, "70"));
         for (String weight : new String[]{"0", "-1"})
             assertInvalidResponse(response(MASTER, 20, "80", weight));
+    }
+
+    @Test public void partialWeightMetadataIsRejectedInsteadOfSilentlyUsingLegacyDescription() {
+        for (String field : new String[]{"bodyWeightRecordedDate", "bodyWeightSource"}) {
+            JsonObject response = responseWithBasis(DAY, "SAME_DAY");
+            response.remove(field);
+            assertInvalidResponse(response);
+        }
+    }
+
+    @Test public void nullOrWronglyTypedWeightMetadataIsRejected() {
+        for (String field : new String[]{"bodyWeightRecordedDate", "bodyWeightSource"}) {
+            for (String invalid : new String[]{"null", "true", "23", "{}", "[]"}) {
+                JsonObject response = responseWithBasis(DAY, "SAME_DAY");
+                response.add(field, JsonParser.parseString(invalid));
+                assertInvalidResponse(response);
+            }
+        }
+        JsonObject bothNull = responseWithBasis(DAY, "SAME_DAY");
+        bothNull.add("bodyWeightRecordedDate", null);
+        bothNull.add("bodyWeightSource", null);
+        assertInvalidResponse(bothNull);
+    }
+
+    @Test public void malformedRecordedWeightDatesAreRejected() {
+        for (String invalid : new String[]{"", "not-a-date", "2026-02-30", " " + DAY, DAY + "T12:00:00"}) {
+            JsonObject response = responseWithBasis(DAY, "SAME_DAY");
+            response.addProperty("bodyWeightRecordedDate", invalid);
+            assertInvalidResponse(response);
+        }
+    }
+
+    @Test public void unknownWeightSourcesAreRejectedRatherThanInventingABasis() {
+        for (String invalid : new String[]{"", "LATEST", "INITIAL_PROFILE", "next_record", "NEXT_RECORD "}) {
+            JsonObject response = responseWithBasis(DAY, "SAME_DAY");
+            response.addProperty("bodyWeightSource", invalid);
+            assertInvalidResponse(response);
+        }
+    }
+
+    @Test public void recordedDateMustAgreeWithSourceRelativeToExerciseDate() {
+        assertInvalidResponse(responseWithBasis(DAY.minusDays(1), "SAME_DAY"));
+        assertInvalidResponse(responseWithBasis(DAY.plusDays(1), "SAME_DAY"));
+        assertInvalidResponse(responseWithBasis(DAY, "PREVIOUS_RECORD"));
+        assertInvalidResponse(responseWithBasis(DAY.plusDays(1), "PREVIOUS_RECORD"));
+        assertInvalidResponse(responseWithBasis(DAY, "NEXT_RECORD"));
+        assertInvalidResponse(responseWithBasis(DAY.minusDays(1), "NEXT_RECORD"));
+    }
+
+    @Test public void serverValidatedNextRecordIsAcceptedEvenWhenDeviceDateCallsItTomorrow() {
+        // The server validates its own calendar. A device in another time zone can be a day behind.
+        LocalDate serverRecordedDate = LocalDate.now().plusDays(1);
+        Fixture fixture = requested("20");
+        fixture.request(0).success(responseWithBasis(serverRecordedDate, "NEXT_RECORD"));
+        assertEquals(ExerciseCaloriePreview.Status.READY, fixture.last().status);
+        assertEquals(Integer.valueOf(156), fixture.last().calories);
+        assertEquals(new BigDecimal("77.50"), fixture.last().bodyWeight);
+        assertEquals(serverRecordedDate, fixture.last().bodyWeightRecordedDate);
+        assertEquals(ExerciseCaloriePreview.WeightSource.NEXT_RECORD, fixture.last().bodyWeightSource);
+        assertEquals(displayDate(serverRecordedDate) + " 체중 77.5 kg 기준\n이전 기록이 없어 가장 가까운 이후 체중으로 계산했어요.", fixture.last().description());
+        assertFalse(fixture.last().weightRequired);
+        assertFalse(fixture.last().unauthorized);
     }
 
     @Test public void invalidSessionBeforeInputDoesNotScheduleOrRequest() {
@@ -358,6 +506,7 @@ public final class ExerciseCaloriePreviewTest {
         fixture.request(0).success(response);
         fixture.assertEmpty(ExerciseCaloriePreview.Status.ERROR);
         assertFalse(fixture.last().unauthorized);
+        assertFalse(fixture.last().weightRequired);
     }
 
     private static Fixture requested(String minutes) {
@@ -377,6 +526,17 @@ public final class ExerciseCaloriePreviewTest {
         return response;
     }
 
+    private static JsonObject responseWithBasis(LocalDate recordedDate, String source) {
+        JsonObject response = response(MASTER, 20, "156", "77.50");
+        response.addProperty("bodyWeightRecordedDate", recordedDate.toString());
+        response.addProperty("bodyWeightSource", source);
+        return response;
+    }
+
+    private static String displayDate(LocalDate date) {
+        return date.format(DateTimeFormatter.ofPattern("yyyy.M.d"));
+    }
+
     private static final class Fixture {
         final FakeScheduler scheduler = new FakeScheduler();
         final FakeEstimator estimator = new FakeEstimator();
@@ -392,11 +552,15 @@ public final class ExerciseCaloriePreviewTest {
             assertEquals(status, last().status);
             assertNull(last().calories);
             assertNull(last().bodyWeight);
+            assertNull(last().bodyWeightRecordedDate);
+            assertNull(last().bodyWeightSource);
             assertFalse(last().message.trim().isEmpty());
+            assertEquals(last().message, last().description());
         }
         void assertUnauthorized() {
             assertEmpty(ExerciseCaloriePreview.Status.ERROR);
             assertTrue(last().unauthorized);
+            assertFalse(last().weightRequired);
         }
     }
 

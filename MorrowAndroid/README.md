@@ -173,7 +173,7 @@ adb shell am instrument -w -r \
 
 운동 검색 결과를 선택하고 활동 시간(1~1,440분의 정수)을 입력하면 별도 계산 버튼 없이 `예상 소모 칼로리` 카드가 갱신됩니다. 빠른 연속 입력은 250ms 동안 합쳐 마지막 유효 입력만 계산합니다. 날짜·운동·시간·입력 방식 변경은 이전 요청을 취소하고 늦은 응답을 무시합니다. 빈 값·잘못된 시간·미확인 응답은 `— kcal`로 표시하며 0으로 대신하지 않습니다. 실제 서버가 반환한 0은 `0 kcal`로 표시합니다. 직접 입력은 기존 수동 칼로리 입력을 유지합니다.
 
-기존 `POST /api/members/{memberId}/exercises/estimate`를 그대로 사용합니다. 요청은 `date`·`exerciseMasterId`·`durationMinutes`만 포함하며 서버의 해당 날짜 당일 또는 이전 최신 체중 기준을 유지합니다. 현재 회원 체중으로 임의 대체하지 않습니다. 서버·DB 변경은 없으며 미리보기는 기록을 저장하지 않습니다. 실제 저장은 기존 from-master API가 다시 계산합니다.
+기존 `POST /api/members/{memberId}/exercises/estimate`를 그대로 사용합니다. 요청은 `date`·`exerciseMasterId`·`durationMinutes`만 포함하며 체중 선택과 계산은 서버가 수행합니다. 미리보기는 기록을 저장하지 않고 실제 저장은 기존 from-master API가 다시 계산합니다. 체중 선택의 후속 보완은 다음 절을 따릅니다.
 
 미리보기 상태와 저장 상태를 분리하고 결과 카드만 갱신하여 입력칸·포커스·커서를 유지합니다. 계산 중에도 입력·저장이 가능하며, 저장/삭제 시작·화면 중단/종료 시 미리보기만 취소합니다. 저장 실패 후에는 미리보기를 자동으로 재개합니다. 회전 후 입력값을 유지하며 다시 계산합니다. 체중 기록 없음·네트워크 오류는 미리보기 안내로 표시하고, 인증 만료/교체 세션은 기존 로그인 전환을 따릅니다.
 
@@ -184,6 +184,30 @@ adb shell am instrument -w -r \
 ```bash
 adb shell am instrument -w -r \
   -e class com.daniel.health.morrow.remote.ExerciseEditorPreviewJourneyTest,com.daniel.health.morrow.remote.FoodEditorPreviewJourneyTest,com.daniel.health.morrow.FoodEditorStateTest,com.daniel.health.morrow.WeightEditorStateTest \
+  com.daniel.health.morrow.e2e.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### 운동 · 체중 기록이 없는 날짜의 계산과 입력 복구
+
+초기 설정의 현재 체중은 별도 Member 체중 필드가 아닌 일반 `WeightRecord`로 저장됩니다. 따라서 목표 체중이나 앱의 캐시를 실제 측정값으로 대신 사용하지 않고, 서버의 미리보기·운동 생성·수정 공통 계산 경로에서 다음 순서를 적용합니다.
+
+1. 운동일 당일 체중, 없으면 가장 최근 이전 체중을 사용합니다.
+2. 이전 기록이 없으면 운동일 이후부터 서버의 실제 오늘(Asia/Seoul)까지 가장 이른 체중을 사용합니다. 초기 설정 체중도 이 범위에 포함될 수 있습니다. 과거 기록이 있으면 더 가까운 이후 기록이 있어도 기존 과거 기준을 우선 유지합니다. 새 fallback 조회는 오늘 이후에 입력된 체중을 사용하지 않습니다.
+3. 사용할 체중이 없으면 422 `EXERCISE_WEIGHT_REQUIRED`를 반환합니다. 운동 화면의 `체중 기록하기`로 같은 날짜의 체중 눈금 화면을 열고, 사용자가 직접 확인·저장한 뒤 원래 운동 화면으로 돌아와 다시 계산합니다. 운동·활동 시간은 유지하며 체중 입력을 취소하면 아무 기록도 생성하지 않습니다. 기본 70.0 kg 시작 눈금을 실제 기록으로 자동 저장하지 않습니다.
+
+estimate 응답에 `bodyWeightRecordedDate`와 `bodyWeightSource`(`SAME_DAY`·`PREVIOUS_RECORD`·`NEXT_RECORD`)를 추가하여 사용한 측정일·체중을 표시합니다. 이후 체중으로 대체한 경우 이유를 함께 안내합니다. 날짜의 실제 오늘 기준은 서버가 검증하고, Android는 기기 시간대의 오늘로 정상 응답을 다시 거부하지 않습니다. 두 메타데이터가 모두 없는 이전 서버 응답은 기존 체중 안내로 표시하며 부분·잘못된 메타데이터는 계산 완료로 표시하지 않습니다. 일반 422·네트워크 오류에는 체중 입력 버튼을 표시하지 않습니다.
+
+체중 기록 후 자동 재계산은 화면에 돌아왔을 때 수행합니다. 화면 중단 시 미리보기를 취소하고, 숨겨진 화면에서 저장 실패가 도착해도 계산 요청을 다시 시작하지 않습니다. 기존 저장 운동의 `bodyWeightUsed`·`metSnapshot`·`caloriesBurned`는 유지하며 이후 체중 수정·삭제로 과거 저장값을 재계산하지 않습니다. 운동의 측정일 메타데이터는 미리보기 응답에만 추가하고 과거 저장 기록의 출처를 새로 추정하지 않습니다.
+
+API 주소·DB 스키마·하루 하나의 체중 제약·직접 입력 운동은 그대로입니다. **이 보완을 실제 앱에 적용하려면 Spring 서버를 새 코드로 다시 실행하고 Android 앱도 다시 빌드·실행해야 합니다.** 실행 중인 사용자 서버를 자동 재시작하거나 실제 DB/앱 데이터를 삭제하지 않습니다.
+
+2026-10-08 검증: Android 전체 단위 **418개 통과**, 격리 에뮬레이터 **40개 통과**(체중 복구 실제 화면·HTTP 4·운동 편집 6·식사 편집 4·식사 상태 15·체중 상태 11), debug/e2e/AndroidTest APK 빌드 성공, lint 오류 0개·기존 경고 12개입니다. 복구 화면 검사는 `.e2e` 패키지에서 127.0.0.1 임시 MockWebServer와 메모리 세션만 사용합니다. 실제 체중 화면·확인창·POST·Activity 결과 복귀·312 kcal 재표시, 취소 시 무저장·입력 유지, 이후 체중 날짜·이유 표시와 일반 422 CTA 숨김을 확인했습니다. 합성 화면 캡처는 실제 계정의 기록이 아닙니다. Backend 관련 **31개 통과**(정책 단위 7·칼로리 계산 4·서비스 통합 11·HTTP 통합 8·일일 기록/통계/HealthSummary 회귀 1): 별도 검사 JVM의 H2 메모리 DB, 비활성 CSV 가져오기·AI로 실행했습니다. 실제 사용자 서버·MySQL·Google·AI End-to-End 검사와 구분하며 본 앱 설치·데이터 삭제·사용자 서버 재시작은 하지 않았습니다.
+
+일반 debug 단위/lint 빌드와 `-PmorrowTestBuildType=e2e` 검사 빌드는 별도 실행합니다. `.e2e` 및 검사 APK만 설치한 뒤 아래로 재현할 수 있습니다. 선택적 `-e exerciseWeightRecoveryScreenshots true`는 합성 캡처를 검증용 앱의 임시 파일에 저장하며 저장소에 포함하지 않습니다.
+
+```bash
+adb shell am instrument -w -r \
+  -e class com.daniel.health.morrow.remote.ExerciseWeightRecoveryJourneyTest,com.daniel.health.morrow.remote.ExerciseEditorPreviewJourneyTest,com.daniel.health.morrow.remote.FoodEditorPreviewJourneyTest,com.daniel.health.morrow.FoodEditorStateTest,com.daniel.health.morrow.WeightEditorStateTest \
   com.daniel.health.morrow.e2e.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
