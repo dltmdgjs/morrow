@@ -29,6 +29,30 @@ public final class ChatIntentPlanner {
     private static final Pattern QUANTITY_FOLLOWUP = pattern("^(?:그럼|그러면|그렇다면)\\s*(?:일주일|하루|한\\s*주)?(?:에는|에|는)?\\s*(?:몇\\s*(?:번|분|회|일)|며칠|얼마나)(?:이야|인가요|일까요|해야\\s*(?:해|하나요))?[.!?~ ]*$|^(?:then|and)\\s+how\\s+(?:many\\s+(?:days?|minutes?|times?)(?:\\s+(?:per|a)\\s+(?:week|day))?|often|much)[.!? ]*$");
     private static final Pattern COACH_FOLLOWUP = pattern("^(?:(?:그럼|그러면|그렇다면)\\s*)?(?:다른\\s*(?:거|것|메뉴|운동)|또\\s*다른\\s*거).{0,14}(?:추천(?:해\\s*줘|해주세요)?|알려(?:줘|주세요)?|있어|있을까|어때)[.!?~ ]*$|^(?:then |and )?(?:another|a different|other) (?:one|option|meal|idea)(?: please)?[.!? ]*$|^(?:then |and )?(?:can you |could you )?(?:suggest|recommend) (?:something else|another (?:one|option|meal|idea))[.!? ]*$");
     private static final Pattern RECORD_FOLLOWUP = pattern("^(?:러닝|달리기|걷기|수영|자전거|스쿼트|running|ran|walking|walked|swimming|cycling).{0,12}\\d+(?:[.]\\d+)?\\s*(?:분|시간|minutes?|mins?|hours?)(?:\\s*(?:했어|했어요|했음))?[.!? ]*$");
+    // A referenced record is not necessarily the requested recommendation. Keep these
+    // direct target patterns narrow: "식사 기록을 참고해서 운동을 추천" targets exercise,
+    // while "운동 기록을 참고해서 식단 추천" targets food. No scope/private-read decision
+    // changes here, and non-coaching requests keep the existing generic record type.
+    private static final String FOOD_TARGET_KO = "(?:식사|식단|음식|메뉴|아침|점심|저녁)";
+    private static final String EXERCISE_TARGET_KO = "(?:운동|근력|러닝|달리기|걷기|수영|자전거|스쿼트)";
+    private static final String FOOD_TARGET_EN = "(?:foods?|meals?|diets?|menus?|breakfast|lunch|dinner)\\b";
+    private static final String EXERCISE_TARGET_EN = "(?:exercises?|workouts?|activities|activity|running|walking|swimming|runs?|walks?|strength\\s+training)\\b";
+    private static final String TARGET_RECOMMENDATION_KO = "(?:을|를|은|는|도)?\\s*"
+            + "(?:(?:하나|한\\s*가지|몇\\s*개|가볍게|구체적으로|좀|루틴|계획|프로그램|둘\\s*다|모두|함께)\\s*){0,2}(?:추천|아이디어)";
+    private static final String TARGET_MODIFIERS_EN = "(?:(?:a|an|one|some|another|different|gentle|light|suitable|simple|easy|today['’]s)\\s+){0,4}";
+    private static final String TARGET_RECOMMENDATION_EN = "\\b(?:recommend|suggest)\\s+" + TARGET_MODIFIERS_EN;
+    private static final Pattern FOOD_RECOMMENDATION = pattern(FOOD_TARGET_KO + TARGET_RECOMMENDATION_KO
+            + "|" + TARGET_RECOMMENDATION_EN + FOOD_TARGET_EN);
+    private static final Pattern EXERCISE_RECOMMENDATION = pattern(EXERCISE_TARGET_KO + TARGET_RECOMMENDATION_KO
+            + "|" + TARGET_RECOMMENDATION_EN + EXERCISE_TARGET_EN
+            + "|\\bwhat\\s+(?:exercise|activity|workout)\\s+(?:should|can|could)\\s+i\\s+do\\b");
+    private static final String TARGET_JOIN_KO = "\\s*(?:과|와|랑|하고|및|[·/,])\\s*";
+    private static final String TARGET_JOIN_EN = "\\s*(?:and|&)\\s*" + TARGET_MODIFIERS_EN;
+    private static final Pattern COMBINED_RECOMMENDATION = pattern(
+            FOOD_TARGET_KO + TARGET_JOIN_KO + EXERCISE_TARGET_KO + TARGET_RECOMMENDATION_KO
+                    + "|" + EXERCISE_TARGET_KO + TARGET_JOIN_KO + FOOD_TARGET_KO + TARGET_RECOMMENDATION_KO
+                    + "|" + TARGET_RECOMMENDATION_EN + FOOD_TARGET_EN + TARGET_JOIN_EN + EXERCISE_TARGET_EN
+                    + "|" + TARGET_RECOMMENDATION_EN + EXERCISE_TARGET_EN + TARGET_JOIN_EN + FOOD_TARGET_EN);
 
     public ChatIntentDecision plan(List<ChatMessageContext> history, ScopeDecision scope) {
         var users = AssistantChoiceContinuation.userTurns(history);
@@ -84,7 +108,16 @@ public final class ChatIntentPlanner {
             else if (personal) intent = COACHING.matcher(query).find() ? PERSONAL_COACHING : PERSONAL_RECORD_QUERY;
             else intent = COACHING.matcher(query).find() ? CASUAL_COACHING : GENERAL_HEALTH_CHAT;
         }
-        return new ChatIntentDecision(intent, type(question), false, question);
+        ChatIntentDecision.RecordType recordType = type(question);
+        if (intent == CASUAL_COACHING || intent == PERSONAL_COACHING) {
+            boolean food = FOOD_RECOMMENDATION.matcher(query).find();
+            boolean exercise = EXERCISE_RECOMMENDATION.matcher(query).find();
+            if (food && exercise || COMBINED_RECOMMENDATION.matcher(query).find())
+                recordType = ChatIntentDecision.RecordType.UNKNOWN;
+            else if (exercise) recordType = EXERCISE;
+            else if (food) recordType = FOOD;
+        }
+        return new ChatIntentDecision(intent, recordType, false, question);
     }
 
     private static ChatIntentDecision.RecordType type(String text) {
