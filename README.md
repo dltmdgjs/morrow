@@ -63,6 +63,32 @@ adb shell am instrument -w -e class com.daniel.health.morrow.remote.LiveWorkoutP
 
 앱 cache의 `live-workout-plan-verification.json`만 비식별 결과 보고서로 내보낼 수 있습니다. 개인 기록 원본과 식별자를 가진 `live-workout-plan-private-checkpoint.json`은 내보내거나 Git에 등록하지 않습니다. 실제 적용의 백업·원본 로그·테이블 해시·로컬 결과·완료 항목 캡처는 Git에서 제외된 `myserver/verification/workout-live/`에만 보관합니다. 중단 후 재개 검사에서 발견된 JSON nullable 속성 생략 문제는 값·ID·배열 순서를 보존하는 비교로 수정했고, 최초 건강 데이터 기준을 다시 설정하지 않았습니다.
 
+#### 운동 추천의 유사 항목 중복 보정 (2026-10-10)
+
+오늘의 운동 카드는 대안 중 하나를 고르는 목록이 아니라 확인 후 모두 계획으로 저장되는 한 회차의 운동입니다. 운동 ID만 다른 걷기 속도별·자전거 종류별 후보를 동시에 제시하던 문제를 신규 추천 생성 단계에서 보정합니다.
+
+- 일반 추천은 적합한 주 운동 하나와 필요한 경우의 보완 근력·이완 활동을 찾습니다. 특정 운동 요청은 그 운동 하나만 추천할 수 있으며, 보통 1~3개로 구성하되 정해진 개수를 억지로 채우지 않습니다.
+- 한 번의 카탈로그 도구 호출에서 최대 3개 검색어를 함께 검색하고 실제 후보 최대 15개를 반환합니다. 같은 검색어·운동 ID는 중복 조회/반환하지 않으며 AI 호출 단계는 늘리지 않습니다. 전체 검색어 예산은 3개입니다.
+- `WorkoutRecommendationPolicy`의 검수된 이름·동의어 묶음으로 같은 운동 계열은 모델 선택 순서의 첫 한 개만 남깁니다. 걷기 속도·자전거 장비/장소·러닝/조깅·일반 근력·스트레칭 변형 등이 해당합니다. 제외한 후보의 시간은 더하지 않으며 최종 본문도 실제 남은 도구 결과의 이름·시간만 사용하도록 안내합니다. 카드·계획은 서버에서 검증하지만 자유 서술 전체의 일치는 프롬프트에 의존합니다.
+- 넓은 `CARDIO`·`STRENGTH` 범주 전체를 하나로 합치거나, 모르는 운동을 이름 일부로 추정하지 않습니다. 미분류 이름은 전체 정규화 이름으로 구분하며 카탈로그 확장 때 이름 묶음도 검수해야 합니다. 운동 ID·시간·이유·원래 총 시간에 대한 기존 검증을 모두 통과한 뒤에만 중복을 줄입니다.
+- 저장된 이전 답변·계획·완료 기록은 소급 필터링·삭제·덮어쓰지 않습니다. 기존 HTTP API와 `presentation` v1은 같고, 앱 재설치나 DB 마이그레이션은 필요하지 않습니다. 새로 생성하는 추천부터 적용됩니다.
+
+서버 검사: 관련 89개와 전체 1,587개 중 1,581개가 통과했습니다. 기존 PostgreSQL 환경 검사 6개 제외, 실패·오류 0개이며 `bootJar` 빌드도 성공했습니다. H2 HTTP 검사에서 걷기 변형 3개가 카드·저장 계획 1개로 정리되고 완료/중복 완료 후 운동 기록도 1건만 생기는 것을 확인했습니다. 실제 OpenAI가 아닌 loopback 제공자 검사에서 일괄 검색·필터 결과 전달·기존 호출 수와 개인정보 경계를 확인했습니다.
+
+개발 서버에 `ai,knowledge` 설정을 유지해 적용했습니다. 임시 포트 사전 검증과 실제 재시작 모두 `ddl-auto=validate`, 카탈로그 가져오기 비활성화로 수행했고 재시작 전후 MySQL 18개 테이블의 전체 건수·해시가 같았습니다. 앱 실행 코드와 APK는 변경하지 않았습니다.
+
+실제 검증 (2026-10-11): 별도 동의를 받은 현재 계정으로 추천 1회를 요청하여 `빠른 걷기 30분`·`실내 자전거 20분` 두 운동을 확인했습니다. 동일 운동 계열 중복 0개, 제거된 변형 추천 표현 0개, 실제 카탈로그 ID·이름 및 시간 범위 검증 성공입니다. 본문의 선택 이름·시간 언급은 제한된 문자열 검사로 확인했으며 모든 향후 답변의 의미적 일치를 보장하지는 않습니다. 서버 감사에서 개인화 경로·새 기록 조회 1회·제공자 호출 4회·재생성 0회를 확인했습니다.
+
+저장 이력 재조회와 실제 Android `ChatPresentationView`의 이름·시간·계획 초대 표시/렌더를 검사했습니다. 자정 이후 새날 미션이 없는 상태여서 전체 앱 재진입은 생략하고 위젯만 렌더했습니다. 검증용 채팅방 1개와 USER/ASSISTANT 메시지 2개만 추가됐으며, 나머지 16개 MySQL 테이블의 전체 건수·해시와 기존 건강 기록·운동 계획이 유지됐습니다. 검사 전에 만료된 세션은 앱의 정상 `HealthGateway.member` 조회/자동 로그인 경로로 갱신했고, 본 검증 중 인증 세션은 변경하지 않았습니다. 초기 토큰 여유 검사에서는 AI 요청 전에 중단됐으며, 세션 준비와 실제 추천 검사 재실행은 각각 통과했습니다. 검사 APK만 업데이트하고 실사용 APK 재설치·앱 데이터 초기화는 하지 않았습니다.
+
+추천만 검사하는 opt-in 경로는 기존 기록 생성 여정과 분리됩니다. 매번 새 동의를 받고 아래 메서드만 실행하며 `liveWorkoutPlan` 인자를 함께 사용하지 않습니다. 불확실한 생성/전송은 자동 재요청하지 않으며, 이미 체크포인트가 있으면 `resumeDiversityVerification=true`로 같은 응답만 다시 검사합니다.
+
+```bash
+adb shell am instrument -w -e class 'com.daniel.health.morrow.remote.LiveWorkoutPlanVerificationTest#realRecommendationHasDistinctMovementFamiliesWithoutCreatingPlansOrRecords' -e liveWorkoutDiversity true com.daniel.health.morrow.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+토큰 여유가 부족하면 AI 요청 전에 멈춥니다. 이 경우 별도 `restoreExistingSessionWithNormalMemberReadBeforeDiversityVerification` 메서드에 `liveWorkoutDiversityPrepare=true`를 지정해 정상 회원 조회/인증 갱신만 먼저 수행할 수 있습니다. 미션·AI·건강 기록 API는 호출하지 않습니다. 결과는 앱 cache의 `live-workout-diversity-verification.json`에 저장되며, `live-workout-diversity-private-checkpoint.json`에는 개인 기준 자료가 있어 내보내거나 커밋하지 않습니다. 비식별 결과 보고서만 확인하세요.
+
 ### 코치 기록 분석 선택 (2026-10-09)
 
 코치 단축 버튼은 `기록 분석`입니다. 새 채팅에서 코치가 오늘·주간·월간 식사/운동 분석 선택지를 먼저 제시하며, 이 선택 단계에서는 개인 기록을 조회하거나 모델에 분석을 요청하지 않습니다. 선택지와 날짜 범위는 답변과 함께 저장되어 다시 열어도 복원됩니다.
