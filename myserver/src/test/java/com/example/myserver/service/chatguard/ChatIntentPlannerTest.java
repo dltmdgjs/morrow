@@ -74,6 +74,72 @@ class ChatIntentPlannerTest {
         assertThat(knowledge.planForChat(result).shouldSearch()).isFalse();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "오늘 건강 목표와 식사·운동 기록을 참고해서 오늘 할 수 있는 운동을 추천해줘. 운동 이름과 시간을 구체적으로 알려줘.",
+            "오늘 식사 기록을 참고해서 운동 추천해줘.",
+            "오늘 먹은 것을 보고 걷기를 추천해줘.",
+            "Based on my food records, recommend a gentle workout I can do today.",
+            "Based on my meal records, suggest walking today.",
+            "Based on my food history, what exercise could I do today?"})
+    void exerciseRecommendationTargetWinsOverReferencedFoodRecords(String question) {
+        var result = plan(ChatScope.PERSONAL_HEALTH, question);
+        assertThat(result.intent()).isEqualTo(ChatIntent.PERSONAL_COACHING);
+        assertThat(result.recordType()).isEqualTo(ChatIntentDecision.RecordType.EXERCISE);
+        assertThat(result.needsHealthTools()).isTrue();
+        assertThat(knowledge.planForChat(result).shouldSearch()).isFalse();
+        // Exercise date tests formerly supplied EXERCISE directly, hiding this routing defect.
+        assertThat(prepared(ChatScope.PERSONAL_HEALTH, result).offersWorkoutPlan()).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"오늘 운동 기록을 참고해서 식단 추천해줘.",
+            "오늘 운동량과 체중을 보고 저녁 메뉴 하나 추천해줘.",
+            "Based on my workout history, recommend a meal for today.",
+            "Based on my exercise records, suggest one dinner idea."})
+    void foodRecommendationTargetDoesNotBecomeExerciseBecauseOfReferencedWorkoutRecords(String question) {
+        var result = plan(ChatScope.PERSONAL_HEALTH, question);
+        assertThat(result.intent()).isEqualTo(ChatIntent.PERSONAL_COACHING);
+        assertThat(result.recordType()).isEqualTo(ChatIntentDecision.RecordType.FOOD);
+        assertThat(prepared(ChatScope.PERSONAL_HEALTH, result).offersWorkoutPlan()).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"오늘 식사·운동 기록을 참고해서 식단과 운동을 추천해줘.",
+            "오늘 기록을 참고해서 운동과 식단을 추천해줘.",
+            "오늘 기록을 참고해서 식단을 추천하고 운동도 추천해줘.",
+            "Based on my records, recommend a meal and a workout for today.",
+            "Based on my records, suggest one workout and one meal for today."})
+    void combinedRecommendationsDoNotAcquireAnExerciseOnlyCreationAction(String question) {
+        var result = plan(ChatScope.PERSONAL_HEALTH, question);
+        assertThat(result.intent()).isEqualTo(ChatIntent.PERSONAL_COACHING);
+        assertThat(result.recordType()).isEqualTo(ChatIntentDecision.RecordType.UNKNOWN);
+        assertThat(prepared(ChatScope.PERSONAL_HEALTH, result).offersWorkoutPlan()).isFalse();
+    }
+
+    @Test void targetSelectionDoesNotRelaxScopeKnowledgeActionOrFutureDateGuards() {
+        String mixed = "오늘 식사 기록을 참고해서 오늘 운동을 추천해줘.";
+        for (ChatScope blocked : List.of(ChatScope.OUT_OF_SCOPE, ChatScope.MEDICAL_HIGH_RISK, ChatScope.UNCERTAIN)) {
+            var result = plan(blocked, mixed);
+            assertThat(result.intent()).isEqualTo(ChatIntent.UNKNOWN);
+            assertThat(prepared(blocked, result).offersWorkoutPlan()).isFalse();
+        }
+        var official = plan(ChatScope.PERSONAL_HEALTH, "오늘 식사 기록과 공식 권장 기준으로 오늘 운동을 추천해줘.");
+        assertThat(official.intent()).isEqualTo(ChatIntent.PERSONAL_KNOWLEDGE_COMPARISON);
+        assertThat(prepared(ChatScope.PERSONAL_HEALTH, official).offersWorkoutPlan()).isFalse();
+        var future = plan(ChatScope.PERSONAL_HEALTH, "오늘 식사 기록을 참고해서 내일 할 운동을 추천해줘.");
+        assertThat(future.recordType()).isEqualTo(ChatIntentDecision.RecordType.EXERCISE);
+        assertThat(prepared(ChatScope.PERSONAL_HEALTH, future).offersWorkoutPlan()).isFalse();
+        var action = plan(ChatScope.APP_HEALTH_SUPPORT, "오늘 식사 기록 참고하고 운동 기록해줘.");
+        assertThat(action.intent()).isEqualTo(ChatIntent.RECORD_ACTION);
+        assertThat(action.recordType()).isEqualTo(ChatIntentDecision.RecordType.FOOD);
+        assertThat(prepared(ChatScope.APP_HEALTH_SUPPORT, action).offersWorkoutPlan()).isFalse();
+        var query = plan(ChatScope.PERSONAL_HEALTH, "오늘 식사와 운동 기록 알려줘.");
+        assertThat(query.intent()).isEqualTo(ChatIntent.PERSONAL_RECORD_QUERY);
+        assertThat(query.recordType()).isEqualTo(ChatIntentDecision.RecordType.FOOD);
+        assertThat(prepared(ChatScope.PERSONAL_HEALTH, query).offersWorkoutPlan()).isFalse();
+    }
+
     @Test void implicitNormativeQuestionAndEnglishFollowupRetainMuscleTopic() {
         var result = plan(ChatScope.HEALTH_GENERAL, "How much strength training should adults do?", "Then how many days per week?");
         assertThat(result.intent()).isEqualTo(ChatIntent.KNOWLEDGE_QUESTION);
@@ -204,6 +270,11 @@ class ChatIntentPlannerTest {
     private ChatIntentDecision planHistory(ChatScope scope, List<ChatMessageContext> history) {
         return planner.plan(history,
                 new ScopeDecision(scope, ScopeDecision.Source.FAST_RULE, ScopeDecision.ReasonCode.GENERAL_HEALTH, 0, 0, 0));
+    }
+
+    private PreparedAiChat prepared(ChatScope scope, ChatIntentDecision result) {
+        return new PreparedAiChat(new ScopeDecision(scope, ScopeDecision.Source.FAST_RULE,
+                ScopeDecision.ReasonCode.GENERAL_HEALTH, 0, 0, 0), knowledge.planForChat(result), new ChatAttemptAudit(), result);
     }
 
     private static ChatMessageContext user(String text) { return new ChatMessageContext(ChatMessageRole.USER, text); }

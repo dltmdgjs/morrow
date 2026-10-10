@@ -20,6 +20,8 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -86,9 +88,12 @@ class WorkoutRecommendationChatIntegrationTest {
                 });
     }
 
-    @Test void personalRecommendationSurvivesReopenAndOnlyCompletionWritesAnExercise() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"오늘 기록을 참고해서 오늘 할 운동을 추천해줘.",
+            "오늘 건강 목표와 식사·운동 기록을 참고해서 오늘 할 수 있는 운동을 추천해줘. 운동 이름과 시간을 구체적으로 알려줘."})
+    void personalRecommendationSurvivesReopenAndOnlyCompletionWritesAnExercise(String question) throws Exception {
         long room = room();
-        JsonNode sent = send(room, "오늘 기록을 참고해서 오늘 할 운동을 추천해줘.");
+        JsonNode sent = send(room, question);
         long sourceId = sent.path("assistantMessage").path("id").asLong();
         JsonNode presentation = sent.path("assistantMessage").path("presentation");
         assertWorkout(presentation);
