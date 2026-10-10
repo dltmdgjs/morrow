@@ -22,7 +22,7 @@
 - 운동 검색 → 시간 → 근거 체중과 소모량 추정 → 저장.
 - 7일·30일 체중 추세, 기록한 날의 평균 칼로리, 날짜별 빈 기록.
 - 오늘의 실천 요청·상세·종류별 기록 진입·완료 확인·지연 시 복구.
-- 목표 대비 실제 열량·탄단지 섭취 게이지, 상단 기록 연속 일수, 커스텀 달력·선택·토글·하단 탐색.
+- 목표 대비 실제 열량·탄단지 섭취 게이지, 기록된 운동 소모량을 반영한 남은 섭취 칼로리, 상단 기록 연속 일수, 커스텀 달력·선택·토글·하단 탐색.
 - 코치 채팅방 생성·목록·삭제, 방별 대화 조회·전송·진행 상태 확인·실패 재시도. 이전 기본 대화는 별도 진입.
 - 답변의 제목·목록·표를 선택 가능한 텍스트 카드로 표시. 음식·운동·영양소 질문 바로가기.
 - 명시적 위치 동의 → 주변 식당 검색 → 한 화면에서 Google 지도·좌우 카드 탐색. **실제 지도 사용은 별도 Google 키 설정이 필요합니다.**
@@ -111,6 +111,24 @@
   -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true \
   -Pandroid.injected.androidTest.uninstallIncompatibleApks=false \
   -Pandroid.testInstrumentationRunnerArguments.class=com.daniel.health.morrow.HomeMacroIntakeLayoutTest,com.daniel.health.morrow.FoodNutritionPreviewLayoutTest,com.daniel.health.morrow.remote.FoodEditorPreviewJourneyTest,com.daniel.health.morrow.LiveStateGuardTest
+```
+
+### 홈 · 운동 소모량을 반영한 남은 칼로리
+
+남은 섭취 칼로리는 **저장된 하루 목표 − 오늘 섭취 칼로리 + 오늘 기록된 운동 소모 칼로리**로 표시합니다. 예를 들어 2,000 − 1,500 + 300이면 `남은 섭취 800 kcal`와 작은 회색 `운동 소모 300 kcal 반영`을 보여줍니다. 운동 소모량이 실제 0인 날은 기존 목표−섭취 계산과 같으며 추가 설명 줄을 숨깁니다. 계산 결과가 0이면 그대로 0을 표시하고, 음수이면 그 절댓값을 `200 kcal 초과`처럼 표시합니다.
+
+홈의 `todayRecord.nutritionSummary.totalCalories`와 `todayRecord.exerciseSummary.totalCaloriesBurned`를 한 번씩 사용합니다. 과거 선택 날짜나 최근 기간 합계는 사용하지 않으며, 음식 섭취 기록에서 운동값을 빼거나 기본 목표·탄단지 목표를 수정하지 않습니다. 원형 게이지는 여전히 실제 섭취량/기본 하루 목표를 비교하고, 운동을 반영한 남은 칼로리는 그 아래에 별도로 표시합니다. 운동 생성·수정·삭제 후 기존 기록 재조회에서 같이 갱신하므로 새 API나 추가 조회는 필요하지 않습니다. 이 계산은 기록된 운동값을 사용하는 앱 계획용 표시이며 의학적인 섭취 허용 한도가 아닙니다.
+
+누락되거나 잘못된 칼로리는 0으로 대신하지 않습니다. 목표를 확인할 수 없으면 `목표 미설정`, 섭취·운동 값이 미확인이면 `칼로리 기록 미확인`으로 표시합니다. 운동값만 확인된 상태에서는 알려진 값만 표시하고 계산에 반영했다고 안내하지 않습니다. 합계 계산은 정수 덧셈 범위를 넘더라도 넘치지 않게 처리합니다. 기존 서버의 일일 응답 계약·DB·실행 중 서버는 변경하지 않습니다.
+
+2026-10-08 검증: 전체 단위 테스트 **312개 통과**, `lintDebug` 오류 0개(기존 경고 12개), debug·격리 e2e·e2e AndroidTest APK 빌드 성공. 격리 패키지에서 `HomeCalorieBalanceLayoutTest` 3개 + `HomeMacroIntakeLayoutTest` 4개 + `LiveStateGuardTest` 2개, 총 **9개 통과**. 새 화면 검사는 합성 일일 응답으로 정상/0/초과/미확인 상태, 운동 설명의 갱신, 320dp·글꼴 배율 1.8에서 잘림과 기존 가로형 영양소 배치 유지를 확인합니다. 실제 계정의 운동 기록 저장이나 HTTP·MySQL End-to-End 검증과는 구분합니다. 본 앱은 재설치하지 않았으며 데이터 삭제·실행 중 서버 재시작도 하지 않았습니다.
+
+단위 테스트·정적 검사는 `./gradlew --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`로 실행합니다. 격리 빌드는 별도로 `./gradlew --offline :app:assembleE2e :app:assembleE2eAndroidTest -PmorrowTestBuildType=e2e`를 사용합니다. 격리 APK만 설치한 뒤 아래 명령으로 선택 검사를 재현할 수 있습니다.
+
+```bash
+adb shell am instrument -w -r \
+  -e class com.daniel.health.morrow.HomeCalorieBalanceLayoutTest,com.daniel.health.morrow.HomeMacroIntakeLayoutTest,com.daniel.health.morrow.LiveStateGuardTest \
+  com.daniel.health.morrow.e2e.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 ## 실행
