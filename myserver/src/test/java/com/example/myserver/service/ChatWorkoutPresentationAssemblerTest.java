@@ -84,6 +84,90 @@ class ChatWorkoutPresentationAssemblerTest {
         assertThat(snapshot(List.of(new ChatPresentationResponse.WorkoutOption(91L, "걷기", 181, "편하게 시작"))).isValid()).isFalse();
     }
 
+    @Test void walkingSpeedAlternativesKeepTheFirstModelChoiceWithoutAddingTheirMinutes() {
+        when(masters.search("걷기")).thenReturn(List.of(master(91L, "걷기"), master(92L, "천천히 걷기"), master(93L, "빠른 걷기")));
+        var attempt = assembler.newAttempt(7L, null); attempt.searchWorkoutCandidates("걷기");
+        var selected = attempt.selectWorkouts(List.of(
+                new ChatPresentationAssembler.WorkoutSelection(93L, 15, "모델이 먼저 고른 활동이에요."),
+                selection(92L, 25), selection(91L, 20)));
+        assertThat(selected).singleElement().satisfies(workout -> {
+            assertThat(workout.exerciseMasterId()).isEqualTo(93L);
+            assertThat(workout.name()).isEqualTo("빠른 걷기");
+            assertThat(workout.durationMinutes()).isEqualTo(15);
+            assertThat(workout.reason()).isEqualTo("모델이 먼저 고른 활동이에요.");
+        });
+        assertThat(attempt.presentation().blocks().get(0).workouts()).isEqualTo(selected);
+        verifyNoInteractions(foods, health);
+    }
+
+    @Test void indoorOutdoorAndMountainCyclingAreAlternativesNotThreeChecklistItems() {
+        when(masters.search("자전거")).thenReturn(List.of(master(91L, "실내 자전거"), master(92L, "자전거"), master(93L, "산악 자전거")));
+        var attempt = assembler.newAttempt(7L, null); attempt.searchWorkoutCandidates("자전거");
+        assertThat(attempt.selectWorkouts(List.of(selection(91L, 20), selection(92L, 25), selection(93L, 30))))
+                .singleElement().satisfies(workout -> {
+                    assertThat(workout.exerciseMasterId()).isEqualTo(91L);
+                    assertThat(workout.durationMinutes()).isEqualTo(20);
+                });
+        verifyNoInteractions(foods, health);
+    }
+
+    @Test void runningJoggingStretchingAndGeneralStrengthVariantsReduceWithinTheirOwnFamilies() {
+        for (List<String> names : List.of(List.of("러닝", "조깅", "가벼운 러닝"),
+                List.of("스트레칭", "가벼운 스트레칭"),
+                List.of("근력 운동 일반", "고강도 근력 운동", "웨이트 트레이닝"))) {
+            when(masters.search("운동")).thenReturn(java.util.stream.IntStream.range(0, names.size())
+                    .mapToObj(index -> master(91L + index, names.get(index))).toList());
+            var attempt = assembler.newAttempt(7L, null); attempt.searchWorkoutCandidates("운동");
+            var selected = attempt.selectWorkouts(java.util.stream.IntStream.range(0, names.size())
+                    .mapToObj(index -> selection(91L + index, 10 + index)).toList());
+            assertThat(selected).singleElement().satisfies(workout -> {
+                assertThat(workout.name()).isEqualTo(names.get(0));
+                assertThat(workout.durationMinutes()).isEqualTo(10);
+            });
+        }
+        verifyNoInteractions(foods, health);
+    }
+
+    @Test void walkingSquatsAndStretchingStayDistinctAndASingleWorkoutIsStillValid() {
+        when(masters.search("운동")).thenReturn(List.of(master(91L, "걷기"), master(92L, "스쿼트 운동"), master(93L, "스트레칭")));
+        var attempt = assembler.newAttempt(7L, null); attempt.searchWorkoutCandidates("운동");
+        assertThat(attempt.selectWorkouts(List.of(selection(91L, 20), selection(92L, 5), selection(93L, 5))))
+                .extracting(ChatPresentationResponse.WorkoutOption::name).containsExactly("걷기", "스쿼트 운동", "스트레칭");
+        assertThat(attempt.presentation().isValid()).isTrue();
+        var single = assembler.newAttempt(7L, null); single.searchWorkoutCandidates("운동");
+        assertThat(single.selectWorkouts(List.of(selection(92L, 5)))).singleElement();
+        assertThat(single.presentation().isValid()).isTrue();
+        verifyNoInteractions(foods, health);
+    }
+
+    @Test void familyReductionNeverHidesAnInvalidIdDurationReasonOrOriginalTotal() {
+        when(masters.search("걷기")).thenReturn(List.of(master(91L, "걷기"), master(92L, "빠른 걷기")));
+        for (var input : List.of(
+                List.of(selection(91L, 20), selection(999L, 20)),
+                List.of(selection(91L, 20), selection(92L, 0)),
+                List.of(selection(91L, 20), selection(92L, 181)),
+                List.of(selection(91L, 100), selection(92L, 180)),
+                List.of(selection(91L, 20), new ChatPresentationAssembler.WorkoutSelection(92L, 20, " ")),
+                List.of(selection(91L, 20), selection(91L, 25)))) {
+            var attempt = assembler.newAttempt(7L, null); attempt.searchWorkoutCandidates("걷기");
+            assertThat(attempt.selectWorkouts(input)).isEmpty();
+            assertThat(attempt.presentation()).isNull();
+        }
+        verifyNoInteractions(foods, health);
+    }
+
+    @Test void storedLegacyVariantCardsStillDecodeUnchangedAfterNewRecommendationPolicy() {
+        var old = snapshot(List.of(new ChatPresentationResponse.WorkoutOption(91L, "걷기", 20, "기존 추천"),
+                new ChatPresentationResponse.WorkoutOption(92L, "천천히 걷기", 15, "기존 추천"),
+                new ChatPresentationResponse.WorkoutOption(93L, "빠른 걷기", 10, "기존 추천")));
+        assertThat(old.isValid()).isTrue();
+        String encoded = ChatPresentationCodec.encode(old);
+        assertThat(encoded).isNotNull();
+        assertThat(ChatPresentationCodec.decode(encoded)).isEqualTo(old);
+        assertThat(ChatPresentationCodec.historyContext(encoded)).contains("걷기", "천천히 걷기", "빠른 걷기");
+        verifyNoInteractions(foods, health, masters);
+    }
+
     private static ChatPresentationResponse snapshot(List<ChatPresentationResponse.WorkoutOption> workouts) {
         return new ChatPresentationResponse(1, List.of(new ChatPresentationResponse.Block("WORKOUT_OPTIONS", "추천 운동",
                 "2026-10-10", "2026-10-10", null, null, List.of(), List.of(), List.of(), workouts)));

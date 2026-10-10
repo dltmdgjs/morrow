@@ -36,6 +36,8 @@ import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.retry.support.RetryTemplate;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -43,6 +45,7 @@ import static org.mockito.Mockito.*;
 class SpringAiWorkoutProposalTransportTest {
     private static final String MODEL = "loopback-workout-model";
     private static final String ANSWER = "걷기 20분을 가볍게 해보세요. 오늘의 운동으로 만들어 볼까요?";
+    private static final String BATCH_ANSWER = "걷기 20분, 자전거 15분, 스트레칭 5분을 차례로 해보세요. 오늘의 운동으로 만들어 볼까요?";
     private final ObjectMapper json = new ObjectMapper();
     private final List<JsonNode> requests = Collections.synchronizedList(new ArrayList<>());
     private HttpServer server;
@@ -51,6 +54,8 @@ class SpringAiWorkoutProposalTransportTest {
     private ExerciseMasterService masters;
     private ChatPresentationAssembler.Attempt attempt;
     private volatile boolean tomorrow;
+    private volatile boolean batchSearch;
+    private volatile boolean personal;
 
     @BeforeEach @SuppressWarnings("unchecked")
     void startProvider() throws Exception {
@@ -122,6 +127,86 @@ class SpringAiWorkoutProposalTransportTest {
         verifyNoInteractions(masters);
     }
 
+    @Test void batchCatalogLargerThanFiveFiltersSameFamilyBeforeFinalProseWithoutExtraProviderCalls() throws Exception {
+        batchSearch = true;
+        when(masters.search("걷기")).thenReturn(candidates(91, "걷기", ExerciseCategory.CARDIO));
+        when(masters.search("자전거")).thenReturn(candidates(101, "자전거 타기", ExerciseCategory.CARDIO));
+        when(masters.search("스트레칭")).thenReturn(candidates(201, "스트레칭", ExerciseCategory.FLEXIBILITY));
+        var audit = new ChatAttemptAudit(); String question = "오늘 걷기와 자전거, 스트레칭으로 운동을 추천해줘";
+        assertThat(generator.generate("PRIVATE_CONTEXT_MUST_NOT_BE_SENT", history(question), ChatWorkoutPresentationTools.callbacks(attempt, json),
+                decision(question), audit)).isEqualTo(BATCH_ANSWER);
+        assertThat(requests).hasSize(3);
+        assertRequiredTool(requests.get(0), "searchWorkoutCatalog"); assertRequiredTool(requests.get(1), "showWorkoutOptions");
+        assertProseOnly(requests.get(2));
+        var searchSchema = requests.get(0).path("tools").get(0).path("function").path("parameters");
+        assertThat(searchSchema.path("properties").path("keywords").path("type").asText()).isEqualTo("array");
+        assertThat(searchSchema.path("properties").path("keywords").path("maxItems").asInt()).isEqualTo(3);
+        JsonNode offered = toolResult(requests.get(1), "tool-1");
+        assertThat(offered).hasSize(15);
+        assertThat(offered).allSatisfy(candidate -> {
+            assertThat(candidate.size()).isEqualTo(6);
+            assertThat(candidate.path("movementFamily").asText()).isNotBlank();
+            assertThat(candidate.toString()).doesNotContain("bodyWeight", "caloriesBurned", "memberId");
+        });
+        assertThat(offered).extracting(candidate -> candidate.path("id").asLong()).doesNotHaveDuplicates();
+        JsonNode selected = toolResult(requests.get(2), "tool-2");
+        assertThat(selected).extracting(workout -> workout.path("exerciseMasterId").asLong()).containsExactly(91L, 101L, 201L);
+        assertThat(selected).extracting(workout -> workout.path("durationMinutes").asInt()).containsExactly(20, 15, 5);
+        assertThat(selected.toString()).doesNotContain("대체 걷기");
+        assertThat(attempt.presentation().blocks()).singleElement().satisfies(block -> {
+            assertThat(block.type()).isEqualTo("WORKOUT_OPTIONS");
+            assertThat(block.workouts()).extracting(workout -> workout.exerciseMasterId()).containsExactly(91L, 101L, 201L);
+        });
+        assertThat(requests).allSatisfy(body -> assertThat(body.toString()).doesNotContain("PRIVATE_CONTEXT_MUST_NOT_BE_SENT"));
+        assertThat(audit.count("mainProviderCalls")).isEqualTo(3); assertThat(audit.count("healthToolCalls")).isZero();
+        verify(masters).search("걷기"); verify(masters).search("자전거"); verify(masters).search("스트레칭"); verifyNoMoreInteractions(masters);
+    }
+
+    @Test void personalBatchProposalKeepsOneFreshReadAndFourProviderCallsWithoutRestoringProposalTools() throws Exception {
+        personal = true; batchSearch = true;
+        when(masters.search("걷기")).thenReturn(candidates(91, "걷기", ExerciseCategory.CARDIO));
+        when(masters.search("자전거")).thenReturn(candidates(101, "자전거 타기", ExerciseCategory.CARDIO));
+        when(masters.search("스트레칭")).thenReturn(candidates(201, "스트레칭", ExerciseCategory.FLEXIBILITY));
+        var audit = new ChatAttemptAudit();
+        var readDefinition = ToolDefinition.builder().name("getExerciseRecords").description("Synthetic read-only exercise fixture")
+                .inputSchema("{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}").build();
+        ToolCallback read = new ToolCallback() {
+            @Override public ToolDefinition getToolDefinition() { return readDefinition; }
+            @Override public String call(String input) { audit.increment("healthToolCalls"); return "{\"records\":[],\"synthetic\":true}"; }
+        };
+        var callbacks = new ArrayList<ToolCallback>(); callbacks.add(read); callbacks.addAll(ChatWorkoutPresentationTools.callbacks(attempt, json));
+        String question = "이번 주 기록을 참고해서 오늘 운동을 추천해줘";
+        var decision = new ChatIntentDecision(ChatIntent.PERSONAL_COACHING, ChatIntentDecision.RecordType.EXERCISE, false, question);
+        assertThat(generator.generate("SYNTHETIC_CONTEXT_ONLY_NO_PERSONAL_DATA", history(question), callbacks, decision, audit)).isEqualTo(BATCH_ANSWER);
+        assertThat(requests).hasSize(4);
+        assertRequiredTool(requests.get(0), "getExerciseRecords");
+        assertRequiredTool(requests.get(1), "searchWorkoutCatalog"); assertRequiredTool(requests.get(2), "showWorkoutOptions");
+        var finalRequest = requests.get(3);
+        assertThat(finalRequest.path("tools")).hasSize(1);
+        assertThat(finalRequest.path("tools").get(0).path("function").path("name").asText()).isEqualTo("getExerciseRecords");
+        assertThat(finalRequest.path("tool_choice").asText()).isEqualTo("auto");
+        assertThat(toolResult(requests.get(2), "tool-2")).hasSize(15);
+        assertThat(toolResult(finalRequest, "tool-3")).extracting(workout -> workout.path("exerciseMasterId").asLong()).containsExactly(91L, 101L, 201L);
+        assertThat(audit.count("healthToolCalls")).isOne(); assertThat(audit.count("mainProviderCalls")).isEqualTo(4);
+        verify(masters).search("걷기"); verify(masters).search("자전거"); verify(masters).search("스트레칭"); verifyNoMoreInteractions(masters);
+    }
+
+    private JsonNode toolResult(JsonNode request, String callId) throws IOException {
+        for (JsonNode message : request.path("messages")) if ("tool".equals(message.path("role").asText())
+                && callId.equals(message.path("tool_call_id").asText())) return json.readTree(message.path("content").asText());
+        throw new AssertionError("A bounded tool response must be supplied to the following provider step");
+    }
+
+    private static List<ExerciseMasterSearchResponse> candidates(long firstId, String name, ExerciseCategory category) {
+        List<String> aliases = name.equals("걷기") ? List.of("걷기", "천천히 걷기", "빠른 걷기", "편안한 걷기", "가벼운 걷기")
+                : name.equals("자전거 타기") ? List.of("자전거", "실내 자전거", "산악 자전거", "스피닝", "자전거 타기")
+                : List.of("스트레칭", "가벼운 스트레칭", "stretching", "light stretching", "Stretching");
+        var result = new ArrayList<ExerciseMasterSearchResponse>();
+        for (int index = 0; index < 5; index++) result.add(new ExerciseMasterSearchResponse(firstId + index,
+                aliases.get(index), category, new BigDecimal("3.5"), ExerciseInputType.DURATION));
+        return result;
+    }
+
     private void assertRequiredTool(JsonNode body, String name) {
         assertThat(body.path("tool_choice").asText()).isEqualTo("required");
         assertThat(body.path("parallel_tool_calls").asBoolean()).isFalse();
@@ -140,21 +225,31 @@ class SpringAiWorkoutProposalTransportTest {
         JsonNode body = json.readTree(exchange.getRequestBody());
         requests.add(body);
         int index = requests.size();
+        int proposalStep = personal ? index - 1 : index;
         Map<String, Object> message;
         String finish;
-        if (!tomorrow && index < 3) {
-            String name = index == 1 ? "searchWorkoutCatalog" : "showWorkoutOptions";
-            String arguments = index == 1 ? "{\"keyword\":\"걷기\"}" :
-                    "{\"workouts\":[{\"exerciseMasterId\":91,\"durationMinutes\":20,\"reason\":\"가볍게 시작해요\"}]}";
+        if (personal && index == 1) {
+            message = Map.of("role", "assistant", "content", "", "tool_calls", List.of(Map.of("id", "tool-" + index,
+                    "type", "function", "function", Map.of("name", "getExerciseRecords", "arguments", "{}"))));
+            finish = "tool_calls";
+        } else if (!tomorrow && proposalStep < 3) {
+            String name = proposalStep == 1 ? "searchWorkoutCatalog" : "showWorkoutOptions";
+            String arguments = proposalStep == 1 ? (batchSearch ? "{\"keywords\":[\"걷기\",\"자전거\",\"스트레칭\"]}" : "{\"keyword\":\"걷기\"}") :
+                    (batchSearch ? "{\"workouts\":[{\"exerciseMasterId\":91,\"durationMinutes\":20,\"reason\":\"가벼운 걷기\"},{\"exerciseMasterId\":92,\"durationMinutes\":30,\"reason\":\"대체 걷기\"},{\"exerciseMasterId\":101,\"durationMinutes\":15,\"reason\":\"다른 유산소 활동\"},{\"exerciseMasterId\":201,\"durationMinutes\":5,\"reason\":\"마무리 이완\"}]}" :
+                    "{\"workouts\":[{\"exerciseMasterId\":91,\"durationMinutes\":20,\"reason\":\"가볍게 시작해요\"}]}");
             message = Map.of("role", "assistant", "content", "", "tool_calls", List.of(Map.of("id", "tool-" + index,
                     "type", "function", "function", Map.of("name", name, "arguments", arguments))));
             finish = "tool_calls";
         } else {
-            message = Map.of("role", "assistant", "content", tomorrow ? "내일은 가벼운 걷기를 해보세요." : ANSWER);
+            message = Map.of("role", "assistant", "content", tomorrow ? "내일은 가벼운 걷기를 해보세요." : batchSearch ? BATCH_ANSWER : ANSWER);
             finish = "stop";
         }
         // Match providers which reject standalone tool_choice on a prose-only request.
-        boolean invalidFinal = (tomorrow || index == 3) && (body.hasNonNull("tools") || body.hasNonNull("tool_choice"));
+        boolean invalidFinal = (tomorrow || proposalStep == 3) && !personal && (body.hasNonNull("tools") || body.hasNonNull("tool_choice"));
+        if (personal && proposalStep == 3) for (JsonNode tool : body.path("tools")) {
+            String name = tool.path("function").path("name").asText();
+            if ("searchWorkoutCatalog".equals(name) || "showWorkoutOptions".equals(name)) invalidFinal = true;
+        }
         byte[] bytes = json.writeValueAsBytes(invalidFinal ? Map.of("error", Map.of("message", "tool_choice without tools",
                 "code", "unsupported_parameter", "param", "tool_choice")) : Map.of("id", "loopback-workout-completion",
                 "object", "chat.completion", "created", 1, "model", MODEL,
