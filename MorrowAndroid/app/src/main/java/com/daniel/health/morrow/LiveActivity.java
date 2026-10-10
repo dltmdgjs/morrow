@@ -20,6 +20,7 @@ import com.daniel.health.morrow.data.CalendarRecordSummary;
 import com.daniel.health.morrow.data.StatisticsChartData;
 import com.daniel.health.morrow.data.MissionCollection;
 import com.daniel.health.morrow.data.ChatScrollPolicy;
+import com.daniel.health.morrow.data.ChatPresentation;
 import com.daniel.health.morrow.remote.*;
 import com.daniel.health.morrow.ui.*;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
@@ -314,7 +315,11 @@ public final class LiveActivity extends AppCompatActivity {
     private void conversation(LinearLayout page){
         if(state.hasMore)add(page,link("이전 메시지",()->state.loadChat(true)),0);
         if(state.messages.isEmpty() && !state.chatLoading){add(page,t("무엇을 도와드릴까요?",24,INK,true),24);add(page,t("질문마다 채팅이 저장됩니다.\n건강 기록은 이 계정의 데이터만 참고합니다.",13,MUTED,false),12);add(page,link("오늘 운동 추천",()->sendChat("오늘 할 운동을 추천해줘.")),20);add(page,link("오늘 식단 추천",()->sendChat("오늘 기록을 참고해서 식단을 추천해줘.")),4);add(page,link("주변 식당 찾기",()->startActivity(new Intent(this,NearbyRestaurantsActivity.class))),4);}
-        for(JsonObject message:state.messages){boolean user="USER".equals(str(message,"role"));LinearLayout wrap=column(this);wrap.setTag("chat-message-"+id(message));if(user){TextView bubble=t(str(message,"content"),15,WHITE,false);bubble.setTextIsSelectable(true);bubble.setPadding(d(15),d(12),d(15),d(12));bubble.setBackground(round(this,BLUE,18,0));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.gravity=Gravity.END;p.leftMargin=d(36);wrap.addView(bubble,p);}else{wrap.addView(t("코치",11,MUTED,true));long assistantId=id(message);add(wrap,new CoachAnswerView(this,str(message,"content"),state.exerciseGuides(assistantId),()->state.retryExerciseGuides(assistantId)),7);}add(page,wrap,16);
+        for(JsonObject message:state.messages){boolean user="USER".equals(str(message,"role"));LinearLayout wrap=column(this);wrap.setTag("chat-message-"+id(message));if(user){TextView bubble=t(str(message,"content"),15,WHITE,false);bubble.setTextIsSelectable(true);bubble.setPadding(d(15),d(12),d(15),d(12));bubble.setBackground(round(this,BLUE,18,0));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.gravity=Gravity.END;p.leftMargin=d(36);wrap.addView(bubble,p);}else{wrap.addView(t("코치",11,MUTED,true));long assistantId=id(message);
+            ChatPresentation visual=ChatPresentation.parse(object(message,"presentation"));
+            if(!visual.blocks.isEmpty())add(wrap,new ChatPresentationView(this,visual,this::prepareMealRecord),10);
+            add(wrap,new CoachAnswerView(this,str(message,"content"),state.exerciseGuides(assistantId),()->state.retryExerciseGuides(assistantId)),7);
+        }add(page,wrap,16);
             if(user && "FAILED".equals(str(message,"responseStatus")))add(page,link("답변 다시 요청",()->state.retryChat(id(message))),6);}
         if(state.chatLoading || state.chatSending || state.pendingUserId!=null){LinearLayout busy=card(SOFT,14);busy.addView(t(state.chatLoading?"대화를 불러오는 중":state.pollPaused?"답변이 지연되고 있습니다.":"답변 작성 중  · · ·",13,BLUE,true));if(state.pendingUserId!=null)add(busy,link("답변 상태 확인",state::resumeChatPolling),4);add(page,busy,16);}
         if(!state.chatError.isEmpty()){add(page,t(state.chatError,13,0xff9B4033,false),12);if(state.pendingUserId!=null)add(page,link("답변 상태 확인",state::checkChat),4);else if(state.roomId!=null)add(page,link("대화 새로고침",()->state.loadChat(false)),4);}
@@ -339,6 +344,12 @@ public final class LiveActivity extends AppCompatActivity {
     private void leaveChat(){if(state.creatingRoom){Toast.makeText(this,"채팅 준비 중입니다. 잠시만 기다려주세요.",Toast.LENGTH_SHORT).show();return;}if(!state.draft.isEmpty() && !state.chatSending)ConfirmSheet.show(this,"코치로 돌아갈까요?","입력 중인 내용은 지워집니다.","이동","계속 작성",false,state::closeChat);else state.closeChat();}
     private void recordChooser(LocalDate date){ChoiceSheet.show(this,"기록 추가",date.format(DAY),new String[]{"식사","운동","체중"},-1,i->openRecord(new String[]{"FOOD","EXERCISE","WEIGHT"}[i],date,null));}
     private void openRecord(String type,LocalDate date,JsonObject record){Intent i=new Intent(this,RecordActivity.class).putExtra("type",type).putExtra("date",date.toString());if(record!=null)i.putExtra("record",record.toString());editor.launch(i);}
+    private void prepareMealRecord(ChatPresentation.Meal meal){
+        // This is navigation only. The editor resolves current catalog data and requires explicit save.
+        editor.launch(new Intent(this,RecordActivity.class).putExtra("type","FOOD")
+                .putExtra("date",meal.date.toString()).putExtra("suggestedFoodMasterId",meal.foodMasterId)
+                .putExtra("suggestedAmount",meal.amount.doubleValue()).putExtra("suggestedUnit",meal.unit));
+    }
     private void profile(){ChoiceSheet.show(this,str(state.member,"name","내 계정"),str(state.member,"email"),new String[]{"건강 정보와 목표","앱 안내","로그아웃"},-1,i->{
         if(i==0)editor.launch(new Intent(this,ProfileActivity.class).putExtra("edit_mode",true));
         else if(i==1)ConfirmSheet.info(this,"morrow","식사·운동·체중 기록과 건강 코칭\n개발 버전 "+BuildConfig.VERSION_NAME+"\n코치의 답변은 진단·치료를 대신하지 않습니다.","확인");

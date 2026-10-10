@@ -8,6 +8,7 @@ import com.example.myserver.domain.member.Member;
 import com.example.myserver.dto.chat.ChatHistoryResponse;
 import com.example.myserver.dto.chat.ChatMessageContext;
 import com.example.myserver.dto.chat.ChatMessageResponse;
+import com.example.myserver.dto.chat.ChatPresentationResponse;
 import com.example.myserver.dto.chat.ChatSendResponse;
 import com.example.myserver.dto.chat.ChatRoomResponse;
 import com.example.myserver.dto.chat.ChatRoomsResponse;
@@ -204,6 +205,17 @@ public class AiChatPersistenceService {
             Long userMessageId,
             String attemptToken,
             String content) {
+        return completeAttempt(memberId, conversationId, userMessageId, attemptToken, content, null);
+    }
+
+    @Transactional
+    public PersistedOutcome completeAttempt(
+            Long memberId,
+            Long conversationId,
+            Long userMessageId,
+            String attemptToken,
+            String content,
+            ChatPresentationResponse presentation) {
         ChatMessage userMessage = requireOwnedUserForUpdate(
                 memberId, conversationId, userMessageId);
         ChatMessage existingAssistant = messages
@@ -221,7 +233,8 @@ public class AiChatPersistenceService {
         LocalDateTime now = LocalDateTime.now(clock);
         ChatMessage assistant = messages.save(
                 ChatMessage.assistant(
-                        userMessage.getConversation(), userMessage, content, now));
+                        userMessage.getConversation(), userMessage, content, now,
+                        ChatPresentationCodec.encode(presentation)));
         userMessage.getConversation().touch(now);
         return outcome(userMessage, assistant);
     }
@@ -293,7 +306,8 @@ public class AiChatPersistenceService {
         List<ChatMessageContext> chronological = new ArrayList<>(newestFirst.size());
         for (ChatMessage message : newestFirst) {
             chronological.add(new ChatMessageContext(
-                    message.getRole(), message.getContent()));
+                    message.getRole(), message.getContent(), message.getRole() == ChatMessageRole.ASSISTANT
+                            ? ChatPresentationCodec.historyContext(message.getPresentationJson()) : null));
         }
         Collections.reverse(chronological);
         return new PreparedChat(
@@ -365,7 +379,9 @@ public class AiChatPersistenceService {
                 message.getContent(),
                 message.getClientRequestId(),
                 status,
-                message.getCreatedAt());
+                message.getCreatedAt(),
+                message.getRole() == ChatMessageRole.ASSISTANT
+                        ? ChatPresentationCodec.decode(message.getPresentationJson()) : null);
     }
 
     private ChatMessage requireOwnedUserForUpdate(

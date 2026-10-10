@@ -1,0 +1,195 @@
+package com.daniel.health.morrow.data;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.TreeMap;
+
+/** Optional, versioned assistant snapshot. Never extracts nutrition from answer prose. */
+public final class ChatPresentation {
+    public static final int VERSION = 1;
+    public enum Type { NUTRIENT_PROGRESS, ENERGY_TREND, MEAL_OPTIONS }
+    public final List<Block> blocks;
+    private ChatPresentation(List<Block> blocks) { this.blocks = Collections.unmodifiableList(blocks); }
+    public boolean available() { return !blocks.isEmpty(); }
+
+    public static final class Nutrition {
+        public final BigDecimal calories, carbohydrate, protein, fat;
+        private Nutrition(JsonObject value) {
+            calories = number(value, "calories", false, 10_000_000);
+            carbohydrate = number(value, "carbohydrate", false, 10_000_000);
+            protein = number(value, "protein", false, 10_000_000);
+            fat = number(value, "fat", false, 10_000_000);
+        }
+        public BigDecimal at(int index) {
+            return index == 0 ? calories : index == 1 ? carbohydrate : index == 2 ? protein : fat;
+        }
+        public boolean hasKnownValue() {
+            return calories != null || carbohydrate != null || protein != null || fat != null;
+        }
+    }
+
+    public static final class Point {
+        public final LocalDate date;
+        public final BigDecimal consumedCalories, burnedCalories, carbohydrate, protein, fat;
+        public final boolean foodRecorded, exerciseRecorded;
+        private Point(LocalDate date, JsonObject value) {
+            this.date = date;
+            foodRecorded = bool(value, "foodRecorded");
+            exerciseRecorded = bool(value, "exerciseRecorded");
+            // A numerical zero supplied with an absent record flag is still an unrecorded day.
+            consumedCalories = foodRecorded ? number(value, "consumedCalories", false, 10_000_000) : null;
+            burnedCalories = exerciseRecorded ? number(value, "burnedCalories", false, 10_000_000) : null;
+            carbohydrate = foodRecorded ? number(value, "carbohydrate", false, 10_000_000) : null;
+            protein = foodRecorded ? number(value, "protein", false, 10_000_000) : null;
+            fat = foodRecorded ? number(value, "fat", false, 10_000_000) : null;
+        }
+        public BigDecimal at(int index) {
+            return index == 0 ? consumedCalories : index == 1 ? carbohydrate : index == 2 ? protein : fat;
+        }
+    }
+
+    public static final class Meal {
+        public final long foodMasterId;
+        public final LocalDate date;
+        public final String name, unit, reason, sourceLabel;
+        public final BigDecimal amount;
+        public final Nutrition nutrition;
+        private Meal(long foodMasterId, LocalDate date, String name, BigDecimal amount, String unit,
+                     Nutrition nutrition, String reason, String sourceLabel) {
+            this.foodMasterId = foodMasterId; this.date = date; this.name = name; this.amount = amount;
+            this.unit = unit; this.nutrition = nutrition; this.reason = reason; this.sourceLabel = sourceLabel;
+        }
+    }
+
+    public static final class Block {
+        public final Type type;
+        public final String title;
+        public final LocalDate startDate, endDate;
+        public final Nutrition consumed, targets;
+        public final List<Point> points;
+        public final List<Meal> meals;
+        private Block(Type type, String title, LocalDate start, LocalDate end, Nutrition consumed,
+                      Nutrition targets, List<Point> points, List<Meal> meals) {
+            this.type = type; this.title = title; startDate = start; endDate = end;
+            this.consumed = consumed; this.targets = targets;
+            this.points = Collections.unmodifiableList(points); this.meals = Collections.unmodifiableList(meals);
+        }
+    }
+
+    /** Malformed or future payloads cannot prevent the original text from being shown. */
+    public static ChatPresentation parse(JsonObject value) {
+        List<Block> blocks = new ArrayList<>();
+        if (value == null || integer(value, "version") != VERSION) return new ChatPresentation(blocks);
+        JsonArray array = array(value, "blocks");
+        if (array == null || array.size() > 3) return new ChatPresentation(blocks);
+        for (JsonElement element : array) {
+            if (!element.isJsonObject()) continue;
+            try {
+                Block block = block(element.getAsJsonObject());
+                if (block != null) blocks.add(block);
+            } catch (IllegalArgumentException ignored) { /* Keep existing answer text. */ }
+        }
+        return new ChatPresentation(blocks);
+    }
+
+    private static Block block(JsonObject value) {
+        String typeText = text(value, "type", 40);
+        if (typeText.isEmpty()) return null;
+        Type type = Type.valueOf(typeText);
+        LocalDate start = date(value, "startDate"), end = date(value, "endDate");
+        if (start == null || end == null || end.isBefore(start) || ChronoUnit.DAYS.between(start, end) > 30) return null;
+        Nutrition consumed = new Nutrition(object(value, "consumed"));
+        Nutrition targets = new Nutrition(object(value, "targets"));
+        String title = text(value, "title", 100);
+        List<Point> points = new ArrayList<>(); List<Meal> meals = new ArrayList<>();
+        if (type == Type.NUTRIENT_PROGRESS) {
+            if (!start.equals(end) || !consumed.hasKnownValue()) return null;
+        } else if (type == Type.ENERGY_TREND) {
+            JsonArray rows = array(value, "points");
+            if (rows == null || rows.size() == 0 || rows.size() > 31) return null;
+            TreeMap<LocalDate, Point> byDate = new TreeMap<>();
+            for (JsonElement row : rows) {
+                if (!row.isJsonObject()) return null;
+                JsonObject point = row.getAsJsonObject(); LocalDate day = date(point, "date");
+                if (day == null || day.isBefore(start) || day.isAfter(end) || byDate.containsKey(day)) return null;
+                byDate.put(day, new Point(day, point));
+            }
+            // Fill only the date axis, never missing measurements.
+            for (LocalDate day = start; !day.isAfter(end); day = day.plusDays(1))
+                points.add(byDate.containsKey(day) ? byDate.get(day) : new Point(day, null));
+        } else {
+            if (!start.equals(end)) return null;
+            JsonArray rows = array(value, "meals");
+            if (rows == null || rows.size() == 0 || rows.size() > 3) return null;
+            List<Long> seen = new ArrayList<>();
+            for (JsonElement row : rows) {
+                if (!row.isJsonObject()) continue;
+                JsonObject meal = row.getAsJsonObject();
+                long id = integer(meal, "foodMasterId");
+                String name = text(meal, "name", 160), unit = text(meal, "unit", 4);
+                BigDecimal amount = number(meal, "amount", true, 2_000);
+                if (id <= 0 || name.isEmpty() || amount == null || amount.stripTrailingZeros().scale() > 2
+                        || !("g".equals(unit) || "ml".equals(unit)) || seen.contains(id)) continue;
+                seen.add(id);
+                meals.add(new Meal(id, start, name, amount, unit, new Nutrition(object(meal, "nutrition")),
+                        text(meal, "reason", 400), text(meal, "sourceLabel", 180)));
+            }
+            if (meals.isEmpty()) return null;
+        }
+        return new Block(type, title, start, end, consumed, targets, points, meals);
+    }
+
+    private static JsonObject object(JsonObject value, String key) {
+        JsonElement element = value == null ? null : value.get(key);
+        return element != null && element.isJsonObject() ? element.getAsJsonObject() : null;
+    }
+    private static JsonArray array(JsonObject value, String key) {
+        JsonElement element = value == null ? null : value.get(key);
+        return element != null && element.isJsonArray() ? element.getAsJsonArray() : null;
+    }
+    private static String text(JsonObject value, String key, int maximum) {
+        JsonElement element = value == null ? null : value.get(key);
+        if (element == null || !element.isJsonPrimitive() || !element.getAsJsonPrimitive().isString()) return "";
+        String text = element.getAsString().trim(); return text.length() <= maximum ? text : "";
+    }
+    private static boolean bool(JsonObject value, String key) {
+        JsonElement element = value == null ? null : value.get(key);
+        return element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isBoolean() && element.getAsBoolean();
+    }
+    private static long integer(JsonObject value, String key) {
+        JsonElement element = value == null ? null : value.get(key);
+        if (element == null || !element.isJsonPrimitive() || !element.getAsJsonPrimitive().isNumber()) return -1;
+        String raw = element.getAsString(); if (raw.length() > 24) return -1;
+        try {
+            BigDecimal integer = new BigDecimal(raw);
+            return integer.scale() < -18 || integer.scale() > 6 ? -1 : integer.longValueExact();
+        } catch (ArithmeticException | NumberFormatException ignored) { return -1; }
+    }
+    private static BigDecimal number(JsonObject value, String key, boolean positive, int maximum) {
+        JsonElement element = value == null ? null : value.get(key);
+        if (element == null || !element.isJsonPrimitive()) return null;
+        JsonPrimitive primitive = element.getAsJsonPrimitive(); if (!primitive.isNumber()) return null;
+        String raw = primitive.getAsString(); if (raw.length() > 48) return null;
+        try {
+            BigDecimal result = new BigDecimal(raw);
+            if (result.scale() < -7 || result.scale() > 6 || result.precision() > 20
+                    || result.signum() < (positive ? 1 : 0) || result.compareTo(BigDecimal.valueOf(maximum)) > 0) return null;
+            return result;
+        } catch (NumberFormatException ignored) { return null; }
+    }
+    private static LocalDate date(JsonObject value, String key) {
+        String raw = text(value, key, 10); if (raw.length() != 10) return null;
+        try {
+            LocalDate day = LocalDate.parse(raw);
+            return day.getYear() < 1900 || day.getYear() > 2200 ? null : day;
+        } catch (IllegalArgumentException | java.time.format.DateTimeParseException ignored) { return null; }
+    }
+}

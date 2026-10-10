@@ -1,0 +1,314 @@
+package com.example.myserver.service;
+
+import com.example.myserver.dto.ai.AiHealthContext;
+import com.example.myserver.dto.chat.ChatPresentationResponse;
+import com.example.myserver.dto.chat.ChatPresentationResponse.Block;
+import com.example.myserver.dto.chat.ChatPresentationResponse.EnergyPoint;
+import com.example.myserver.dto.chat.ChatPresentationResponse.MealOption;
+import com.example.myserver.dto.chat.ChatPresentationResponse.Nutrition;
+import com.example.myserver.dto.chat.tool.AiChatToolDateRangeRequest;
+import com.example.myserver.dto.chat.tool.DailyRecordToolResult;
+import com.example.myserver.dto.chat.tool.ExerciseRecordsToolResult;
+import com.example.myserver.dto.chat.tool.FoodRecordsToolResult;
+import com.example.myserver.dto.chat.tool.HealthSummaryToolResult;
+import com.example.myserver.dto.food.FoodMasterSearchResponse;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+
+/**
+ * Builds a bounded snapshot from actual member-bound health-tool output and offered catalog IDs.
+ * No assistant prose or model-supplied nutrition value is read by this service.
+ */
+@Service
+public class ChatPresentationAssembler {
+    private static final int MAX_TOOL_JSON_LENGTH = 262_144;
+    private static final int MAX_GRAPH_DAYS = 31;
+    private final ObjectMapper mapper;
+    private final FoodMasterService foods;
+    private final AiHealthDataToolService healthData;
+
+    public ChatPresentationAssembler(ObjectMapper mapper, FoodMasterService foods, AiHealthDataToolService healthData) {
+        this.mapper = mapper;
+        this.foods = foods;
+        this.healthData = healthData;
+    }
+
+    public Attempt newAttempt(Long memberId, AiHealthContext context) {
+        return new Attempt(memberId, context);
+    }
+
+    public record MealSelection(Long foodMasterId, Double amount, String reason) {}
+
+    /** One request/attempt only. Never shared between users, rooms, retries or provider calls. */
+    public final class Attempt {
+        private final Long memberId;
+        private final Nutrition targets;
+        private final LocalDate contextDate;
+        private final TreeMap<LocalDate, Point> daily = new TreeMap<>();
+        private final Map<Long, FoodMasterSearchResponse> offered = new LinkedHashMap<>();
+        private final Set<String> loadedSummaryRanges = new LinkedHashSet<>();
+        private final Set<String> loadedExerciseRanges = new LinkedHashSet<>();
+        private List<MealOption> meals = List.of();
+        private LocalDate nutritionDate;
+        private Range graphRange;
+        private boolean actualHealthRead;
+        private int searches;
+
+        private Attempt(Long memberId, AiHealthContext context) {
+            this.memberId = memberId;
+            targets = targets(context == null ? null : context.profile());
+            contextDate = context == null || context.currentPeriod() == null
+                    || context.currentPeriod().period() == null ? null : context.currentPeriod().period().endDate();
+        }
+
+        /** Called with raw output of an allowed tool after the delegate actually succeeds. */
+        public synchronized void accept(String toolName, String resultJson) {
+            if (toolName == null || resultJson == null || resultJson.length() > MAX_TOOL_JSON_LENGTH) return;
+            try {
+                switch (toolName) {
+                    case "getDailyRecord" -> dailyRecord(mapper.readValue(resultJson, DailyRecordToolResult.class));
+                    case "getFoodRecords" -> foodRecords(mapper.readValue(resultJson, FoodRecordsToolResult.class));
+                    case "getExerciseRecords" -> exerciseRecords(mapper.readValue(resultJson, ExerciseRecordsToolResult.class));
+                    case "getHealthSummary" -> summary(mapper.readValue(resultJson, HealthSummaryToolResult.class));
+                    default -> { }
+                }
+            } catch (JsonProcessingException | IllegalArgumentException invalidOutput) {
+                // A malformed optional visualization must not interrupt an otherwise valid answer.
+            }
+        }
+
+        /** Public catalog read. IDs offered here are the only IDs accepted by selectMeals. */
+        public synchronized List<FoodMasterSearchResponse> searchMealCandidates(String keyword) {
+            if (++searches > 3 || offered.size() >= 15) return List.of();
+            List<FoodMasterSearchResponse> candidates = foods.search(keyword, 5);
+            List<FoodMasterSearchResponse> accepted = candidates.stream()
+                    .filter(Objects::nonNull)
+                    .filter(candidate -> candidate.id() != null && candidate.id() > 0
+                            && candidate.baseUnit() != null && positive(candidate.baseAmount()))
+                    .limit(5).toList();
+            for (FoodMasterSearchResponse candidate : accepted) offered.put(candidate.id(), candidate);
+            return accepted;
+        }
+
+        /** The model selects references/portions, not nutrition. Selecting never writes a food record. */
+        public synchronized List<MealOption> selectMeals(List<MealSelection> selections) {
+            List<MealOption> selected = new ArrayList<>();
+            Set<Long> seen = new LinkedHashSet<>();
+            if (selections != null) for (MealSelection selection : selections.stream().limit(3).toList()) {
+                if (selection == null || !offered.containsKey(selection.foodMasterId())
+                        || !seen.add(selection.foodMasterId())) continue;
+                FoodMasterSearchResponse source = offered.get(selection.foodMasterId());
+                Double amount = selection.amount();
+                if (amount == null) amount = positive(source.servingWeight())
+                        ? source.servingWeight().doubleValue() : source.baseAmount().doubleValue();
+                if (!validValue(amount) || amount <= 0 || amount > 2_000
+                        || BigDecimal.valueOf(amount).stripTrailingZeros().scale() > 2) continue;
+                BigDecimal multiplier = BigDecimal.valueOf(amount).divide(source.baseAmount(), 8, RoundingMode.HALF_UP);
+                if (multiplier.compareTo(BigDecimal.valueOf(20)) > 0) continue;
+                String reason = cleanReason(selection.reason());
+                BigDecimal portion = BigDecimal.valueOf(amount);
+                selected.add(new MealOption(source.id(), source.name(), amount, source.baseUnit().value(),
+                        new Nutrition(scale(source.calories(), portion, source.baseAmount()), scale(source.carbohydrate(), portion, source.baseAmount()),
+                                scale(source.protein(), portion, source.baseAmount()), scale(source.fat(), portion, source.baseAmount())),
+                        reason, "음식 영양정보 데이터"));
+            }
+            meals = List.copyOf(selected);
+            return meals;
+        }
+
+        /** No relevant actual health read -> no personalized chart, even if a profile was supplied. */
+        public synchronized ChatPresentationResponse presentation() {
+            if (!actualHealthRead) return null;
+            List<Block> blocks = new ArrayList<>();
+            if (nutritionDate != null && daily.containsKey(nutritionDate)) {
+                Point source = daily.get(nutritionDate);
+                blocks.add(new Block("NUTRIENT_PROGRESS", "기록된 섭취량", nutritionDate.toString(), nutritionDate.toString(),
+                        source.foodRecorded ? source.nutrition() : unknownNutrition(), targets, List.of(), List.of()));
+            }
+            if (graphRange != null && graphRange.days() > 1 && graphRange.days() <= MAX_GRAPH_DAYS) {
+                List<EnergyPoint> points = graphRange.start.datesUntil(graphRange.end.plusDays(1))
+                        .map(day -> daily.getOrDefault(day, new Point()).response(day)).toList();
+                blocks.add(new Block("ENERGY_TREND", "섭취·운동 기록", graphRange.start.toString(), graphRange.end.toString(),
+                        null, targets, points, List.of()));
+            }
+            // A queried date is an analysis input, not the date of the next meal.
+            // The current implementation recommends today's meals. Do not transfer yesterday's
+            // intake (or an arbitrary queried date) to today's projection or record-editor action.
+            // Without a server-provided current date, omit the optional meal card instead.
+            LocalDate mealDate = contextDate;
+            if (!meals.isEmpty() && mealDate != null) {
+                Point source = daily.get(mealDate);
+                blocks.add(new Block("MEAL_OPTIONS", "다음 식사 후보", mealDate.toString(), mealDate.toString(),
+                        source == null || !source.foodRecorded ? unknownNutrition() : source.nutrition(), targets, List.of(), meals));
+            }
+            if (blocks.isEmpty()) return null;
+            ChatPresentationResponse result = new ChatPresentationResponse(1, blocks);
+            return result.isValid() ? result : null;
+        }
+
+        private void dailyRecord(DailyRecordToolResult result) {
+            if (result == null || result.date() == null || result.foodRecordCount() < 0
+                    || result.exerciseRecordCount() < 0 || result.nutrition() == null || result.exercise() == null) return;
+            Point point = daily.computeIfAbsent(result.date(), ignored -> new Point());
+            point.foodRecorded = result.foodRecordCount() > 0;
+            point.consumed = point.foodRecorded ? valid(result.nutrition().totalCalories()) : null;
+            point.carbohydrate = point.foodRecorded ? valid(result.nutrition().carbohydrate()) : null;
+            point.protein = point.foodRecorded ? valid(result.nutrition().protein()) : null;
+            point.fat = point.foodRecorded ? valid(result.nutrition().fat()) : null;
+            point.exerciseRecorded = result.exerciseRecordCount() > 0;
+            point.burned = point.exerciseRecorded ? valid(result.exercise().totalCaloriesBurned()) : null;
+            nutritionDate = result.date();
+            actualHealthRead = true;
+            if (daily.size() > 93) daily.pollFirstEntry();
+        }
+
+        private void foodRecords(FoodRecordsToolResult result) {
+            Range range = result == null ? null : range(result.startDate(), result.endDate());
+            if (range == null || result.recordCount() < 0 || result.returnedCount() < 0
+                    || result.records().size() != result.returnedCount() || result.returnedCount() > result.recordCount()) return;
+            actualHealthRead = true;
+            if (result.truncated() || result.recordCount() != result.returnedCount()) {
+                range.start.datesUntil(range.end.plusDays(1)).forEach(day -> {
+                    Point point = daily.get(day);
+                    if (point != null) {
+                        point.foodRecorded = false;
+                        point.consumed = point.carbohydrate = point.protein = point.fat = null;
+                    }
+                });
+                return;
+            }
+            Map<LocalDate, List<FoodRecordsToolResult.FoodFact>> byDate = new TreeMap<>();
+            for (FoodRecordsToolResult.FoodFact record : result.records()) {
+                if (record == null || !range.contains(record.date())) return;
+                byDate.computeIfAbsent(record.date(), ignored -> new ArrayList<>()).add(record);
+            }
+            graphRange = range;
+            range.start.datesUntil(range.end.plusDays(1)).forEach(day -> {
+                Point point = daily.computeIfAbsent(day, ignored -> new Point());
+                List<FoodRecordsToolResult.FoodFact> rows = byDate.getOrDefault(day, List.of());
+                point.foodRecorded = !rows.isEmpty();
+                point.consumed = total(rows.stream().map(row -> valid(row.calories())).toList());
+                point.carbohydrate = total(rows.stream().map(row -> valid(row.carbohydrate())).toList());
+                point.protein = total(rows.stream().map(row -> valid(row.protein())).toList());
+                point.fat = total(rows.stream().map(row -> valid(row.fat())).toList());
+            });
+            if (range.days() == 1) nutritionDate = range.start;
+            else loadExerciseRange(range);
+        }
+
+        private void exerciseRecords(ExerciseRecordsToolResult result) {
+            Range range = result == null ? null : range(result.startDate(), result.endDate());
+            if (range == null || result.recordCount() < 0 || result.returnedCount() < 0
+                    || result.records().size() != result.returnedCount() || result.returnedCount() > result.recordCount()) return;
+            actualHealthRead = true;
+            if (result.truncated() || result.recordCount() != result.returnedCount()) {
+                range.start.datesUntil(range.end.plusDays(1)).forEach(day -> {
+                    Point point = daily.get(day);
+                    if (point != null) {
+                        point.exerciseRecorded = false;
+                        point.burned = null;
+                    }
+                });
+                return;
+            }
+            Map<LocalDate, List<ExerciseRecordsToolResult.ExerciseFact>> byDate = new TreeMap<>();
+            for (ExerciseRecordsToolResult.ExerciseFact record : result.records()) {
+                if (record == null || !range.contains(record.date())) return;
+                byDate.computeIfAbsent(record.date(), ignored -> new ArrayList<>()).add(record);
+            }
+            graphRange = range;
+            range.start.datesUntil(range.end.plusDays(1)).forEach(day -> {
+                Point point = daily.computeIfAbsent(day, ignored -> new Point());
+                List<ExerciseRecordsToolResult.ExerciseFact> rows = byDate.getOrDefault(day, List.of());
+                point.exerciseRecorded = !rows.isEmpty();
+                point.burned = total(rows.stream().map(row -> valid(row.caloriesBurned())).toList());
+            });
+        }
+
+        private void summary(HealthSummaryToolResult result) {
+            if (result == null || result.period() == null) return;
+            Range range = range(result.period().startDate(), result.period().endDate());
+            if (range == null || memberId == null || memberId <= 0) return;
+            actualHealthRead = true;
+            String key = range.start + ":" + range.end;
+            if (!loadedSummaryRanges.add(key) || loadedSummaryRanges.size() > 2) return;
+            // Summary totals cannot reveal missing dates. Load exact same-member dated facts, not rolling context.
+            AiChatToolDateRangeRequest request = new AiChatToolDateRangeRequest(range.start.toString(), range.end.toString());
+            try { foodRecords(healthData.getFoodRecords(memberId, request)); }
+            catch (RuntimeException unavailable) { /* Keep the answer; omit unavailable chart values. */ }
+            loadExerciseRange(range);
+        }
+
+        private void loadExerciseRange(Range range) {
+            if (memberId == null || memberId <= 0) return;
+            String key = range.start + ":" + range.end;
+            if (!loadedExerciseRanges.add(key) || loadedExerciseRanges.size() > 2) return;
+            // FOOD tools already authorize daily/summary energy facts; this bounded chart read adds no model tool or write.
+            var request = new AiChatToolDateRangeRequest(range.start.toString(), range.end.toString());
+            try { exerciseRecords(healthData.getExerciseRecords(memberId, request)); }
+            catch (RuntimeException unavailable) { /* Missing reads never become zero consumption/activity. */ }
+        }
+    }
+
+    private static final class Point {
+        private boolean foodRecorded, exerciseRecorded;
+        private Double consumed, burned, carbohydrate, protein, fat;
+        private Nutrition nutrition() { return new Nutrition(consumed, carbohydrate, protein, fat); }
+        private EnergyPoint response(LocalDate date) {
+            return new EnergyPoint(date.toString(), consumed, burned, carbohydrate, protein, fat, foodRecorded, exerciseRecorded);
+        }
+    }
+
+    private record Range(LocalDate start, LocalDate end) {
+        private long days() { return ChronoUnit.DAYS.between(start, end) + 1; }
+        private boolean contains(LocalDate day) { return day != null && !day.isBefore(start) && !day.isAfter(end); }
+    }
+
+    private static Range range(LocalDate start, LocalDate end) {
+        if (start == null || end == null || end.isBefore(start) || ChronoUnit.DAYS.between(start, end) >= MAX_GRAPH_DAYS) return null;
+        return new Range(start, end);
+    }
+
+    private static Nutrition targets(AiHealthContext.ProfileContext profile) {
+        if (profile == null || !profile.profileCompleted() || profile.dailyCalorieGoal() == null
+                || profile.dailyCalorieGoal() <= 0 || profile.dailyCalorieGoal() > 10_000) return null;
+        BigDecimal calories = BigDecimal.valueOf(profile.dailyCalorieGoal());
+        return new Nutrition(calories.doubleValue(), calories.multiply(new BigDecimal("0.50")).divide(BigDecimal.valueOf(4), 1, RoundingMode.HALF_UP).doubleValue(),
+                calories.multiply(new BigDecimal("0.20")).divide(BigDecimal.valueOf(4), 1, RoundingMode.HALF_UP).doubleValue(),
+                calories.multiply(new BigDecimal("0.30")).divide(BigDecimal.valueOf(9), 1, RoundingMode.HALF_UP).doubleValue());
+    }
+
+    private static Nutrition unknownNutrition() { return new Nutrition(null, null, null, null); }
+    private static boolean positive(BigDecimal value) { return value != null && value.signum() > 0; }
+    private static boolean validValue(Double value) { return value != null && Double.isFinite(value) && value >= 0 && value <= 10_000_000; }
+    private static Double valid(Number value) {
+        return value != null && validValue(value.doubleValue()) ? value.doubleValue() : null;
+    }
+    private static Double total(List<Double> values) {
+        if (values.isEmpty() || values.stream().anyMatch(Objects::isNull)) return null;
+        return valid(values.stream().mapToDouble(Double::doubleValue).sum());
+    }
+    private static Double scale(BigDecimal value, BigDecimal amount, BigDecimal baseAmount) {
+        // Match FoodNutritionCalculationService's exact preview calculation (recorded kcal is later rounded to an integer).
+        return value == null ? null : valid(value.multiply(amount).divide(baseAmount, 2, RoundingMode.HALF_UP));
+    }
+    private static String cleanReason(String value) {
+        if (value == null || value.isBlank()) return "식사 후보예요. 분량을 확인하고 선택해 주세요.";
+        String clean = value.replaceAll("[\\p{Cntrl}<>#*`\\[\\]]", " ").replaceAll("\\s+", " ").strip();
+        return clean.isBlank() ? "식사 후보예요. 분량을 확인하고 선택해 주세요." : clean.substring(0, Math.min(clean.length(), 200));
+    }
+}

@@ -151,6 +151,25 @@ public final class ChatScrollUiTest {
         assertNoUnexpectedMutation();
     }
 
+    @Test public void structuredReplyKeepsItsQuestionAtTopAcrossSubsequentRenders() {
+        openRoom(201);
+        chat.replyPresentation=JsonParser.parseString("{\"version\":1,\"blocks\":[{\"type\":\"NUTRIENT_PROGRESS\",\"title\":\"섭취 기록\",\"startDate\":\"2026-10-09\",\"endDate\":\"2026-10-09\",\"consumed\":{\"calories\":1200,\"carbohydrate\":125,\"protein\":60,\"fat\":35},\"targets\":{\"calories\":2000,\"carbohydrate\":250,\"protein\":100,\"fat\":66.7},\"points\":[],\"meals\":[]}]} ").getAsJsonObject();
+        onView(withContentDescription("코치 메시지")).perform(replaceText("영양 그래픽 합성 질문"));
+        onView(withContentDescription("메시지 보내기")).perform(click());
+        awaitState(state -> state.chatSending && chat.sendStarted.getCount()==0);
+        chat.releaseSend();
+        awaitState(state -> !state.chatSending && state.messages.size()==HISTORY_COUNT+2);
+        awaitQuestionNearTop(2001);
+        onView(tag("chat-presentation")).check(matches(isDisplayed()));
+        scenario.onActivity(activity -> {
+            assertNotNull(root(activity).findViewWithTag("chat-macros"));
+            state(activity).changed.setValue(state(activity).changed.getValue()+1);
+        });
+        idle();awaitQuestionNearTop(2001);
+        onView(tag("chat-presentation")).check(matches(isDisplayed()));
+        assertEquals(1,chat.posts.get());assertNoUnexpectedMutation();
+    }
+
     @Test public void firstShortReplyInBrandNewChatAlignsQuestionWithBreathingRoom() {
         scenario = ActivityScenario.launch(LiveActivity.class);
         awaitState(state -> !state.loading && state.missionCollection != null && !state.missionBusy);
@@ -433,6 +452,7 @@ public final class ChatScrollUiTest {
         volatile boolean replaceNewestAssistant;
         volatile String lastBeforeId;
         volatile String replyContent = SHORT_REPLY;
+        volatile JsonObject replyPresentation;
 
         ScrollChatFixture(CoachHomeFixture home) { this.home = home; }
 
@@ -444,7 +464,7 @@ public final class ChatScrollUiTest {
                 JsonObject response = new JsonObject();
                 response.add("userMessage", message(ANCHOR_ID, "USER", content(201, ANCHOR_ID)));
                 // Real retry responses identify the question through userMessage, not a replyTo field.
-                response.add("assistantMessage", message(2002, "ASSISTANT", replyContent));
+                response.add("assistantMessage", replyMessage());
                 return json(response);
             }
             long room = path.equals("/api/members/17/chat/rooms/201/messages") ? 201
@@ -465,7 +485,7 @@ public final class ChatScrollUiTest {
                 JsonObject response = new JsonObject();
                 response.add("userMessage", message(2001, "USER", submitted));
                 // The real DTO has no replyToUserMessageId; pairing is retained locally from userMessage.
-                response.add("assistantMessage", message(2002, "ASSISTANT", replyContent));
+                response.add("assistantMessage", replyMessage());
                 return json(response);
             }
             return home.dispatch(request);
@@ -508,6 +528,11 @@ public final class ChatScrollUiTest {
             message.addProperty("createdAt", "2026-10-09T03:00:00Z");
             if ("USER".equals(role)) message.addProperty("responseStatus", "COMPLETED");
             return message;
+        }
+        private JsonObject replyMessage() {
+            JsonObject response=message(2002,"ASSISTANT",replyContent);
+            if(replyPresentation!=null)response.add("presentation",replyPresentation.deepCopy());
+            return response;
         }
         private boolean awaitReplyRelease() {
             sendStarted.countDown();

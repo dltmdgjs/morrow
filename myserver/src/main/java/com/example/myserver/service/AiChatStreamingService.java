@@ -13,6 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -34,6 +35,7 @@ public class AiChatStreamingService {
     private final AiChatStreamingGenerator generator;
     private final Executor executor;
     private final Duration totalTimeout;
+    private final ChatPresentationAssembler presentations;
 
     public AiChatStreamingService(
             AiChatPersistenceService persistence,
@@ -42,6 +44,15 @@ public class AiChatStreamingService {
             AiChatStreamingGenerator generator,
             @Qualifier("aiChatStreamingExecutor") Executor executor,
             @Value("${app.ai.chat.stream-total-timeout:90s}") Duration totalTimeout) {
+        this(persistence, healthContexts, contextMapper, generator, executor, totalTimeout, null);
+    }
+
+    @Autowired
+    public AiChatStreamingService(AiChatPersistenceService persistence, AiHealthContextService healthContexts,
+            AiHealthContextMapper contextMapper, AiChatStreamingGenerator generator,
+            @Qualifier("aiChatStreamingExecutor") Executor executor,
+            @Value("${app.ai.chat.stream-total-timeout:90s}") Duration totalTimeout,
+            ChatPresentationAssembler presentations) {
         if (totalTimeout.isZero() || totalTimeout.isNegative()) {
             throw new IllegalArgumentException("채팅 Streaming timeout은 양수여야 합니다.");
         }
@@ -51,6 +62,7 @@ public class AiChatStreamingService {
         this.generator = generator;
         this.executor = executor;
         this.totalTimeout = totalTimeout;
+        this.presentations = presentations;
     }
 
     public void send(
@@ -121,6 +133,7 @@ public class AiChatStreamingService {
         try {
             // The existing total deadline also covers the new classifier and Context stages.
             // A blocking classifier cannot hold this stream open beyond its deadline.
+            var attempt = new java.util.concurrent.atomic.AtomicReference<ChatPresentationAssembler.Attempt>();
             Flux<String> provider = Flux.defer(() -> {
                 var policy = generator instanceof com.example.myserver.service.chatguard.AiChatPreflight guarded
                         ? guarded.prepare(prepared.history()) : null;
@@ -130,6 +143,13 @@ public class AiChatStreamingService {
                     if (policy == null || !policy.skipsHealthContext()) {
                         AiHealthContext healthContext = healthContexts.create(memberId);
                         mappedContext = contextMapper.map(healthContext);
+                        if (policy != null && presentations != null
+                                && (policy.chat().recordType() == com.example.myserver.service.chatguard.ChatIntentDecision.RecordType.FOOD
+                                    || policy.chat().recordType() == com.example.myserver.service.chatguard.ChatIntentDecision.RecordType.UNKNOWN)) {
+                            var visual = ChatPresentationSupport.start(presentations, memberId, healthContext);
+                            attempt.set(visual);
+                            policy = policy.withPresentation(visual);
+                        }
                     }
                     Flux<String> result = policy == null
                             ? generator.stream(memberId, mappedContext, prepared.history())
@@ -164,12 +184,12 @@ public class AiChatStreamingService {
                     .blockLast();
 
             String finalContent = validateFinalContent(content);
-            AiChatPersistenceService.PersistedOutcome completed = persistence.completeAttempt(
-                    memberId,
-                    prepared.conversationId(),
-                    prepared.userMessage().id(),
-                    prepared.attemptToken(),
-                    finalContent);
+            var presentation = ChatPresentationSupport.snapshot(attempt.get());
+            AiChatPersistenceService.PersistedOutcome completed = presentation == null
+                    ? persistence.completeAttempt(memberId, prepared.conversationId(), prepared.userMessage().id(),
+                            prepared.attemptToken(), finalContent)
+                    : persistence.completeAttempt(memberId, prepared.conversationId(), prepared.userMessage().id(),
+                            prepared.attemptToken(), finalContent, presentation);
             emitOutcome(prepared, completed, sink, FAILURE_MESSAGE);
             log.info(
                     "AI chat stream completed memberId={} conversationId={} userMessageId={} status={} chunks={} responseLength={} elapsedMs={}",

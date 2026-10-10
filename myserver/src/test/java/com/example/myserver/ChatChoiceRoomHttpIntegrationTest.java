@@ -119,7 +119,7 @@ class ChatChoiceRoomHttpIntegrationTest {
         assertThat(continued.decision().resolvedQuestion()).contains(MEAL_REQUEST, "한식");
         assertThat(continued.decision().requiresKnowledge()).isFalse();
         assertThat(continued.toolNames()).containsExactlyInAnyOrder(
-                "getFoodRecords", "getDailyRecord", "getHealthSummary");
+                "getFoodRecords", "getDailyRecord", "getHealthSummary", "searchMealCatalog", "showMealOptions");
         assertThat(continued.healthContext()).contains("[AI Context]", "[사용자 프로필]");
         long userId = followup.path("userMessage").path("id").asLong();
         assertThat(messages.findByReplyToUserMessageId(userId).orElseThrow().getContent())

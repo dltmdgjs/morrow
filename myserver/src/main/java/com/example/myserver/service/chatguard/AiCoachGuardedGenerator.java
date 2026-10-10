@@ -79,8 +79,14 @@ public class AiCoachGuardedGenerator implements AiChatGenerator, AiChatStreaming
             PersonalFactRegistry facts = new PersonalFactRegistry(mapper);
             List<ToolCallback> personalTools = personal ? attemptTools.stream()
                     .filter(t -> allowedHealthTool(t.getToolDefinition().name(), prepared.chat().recordType()))
-                    .map(t -> audited(t, facts, audit)).toList() : List.of();
+                    .map(t -> audited(t, facts, audit, prepared.presentationAttempt())).toList() : List.of();
             if (!knowledgeRequired) {
+                if (personal && prepared.presentationAttempt() != null
+                        && prepared.chat().recordType() == ChatIntentDecision.RecordType.FOOD) {
+                    var expanded = new ArrayList<>(personalTools);
+                    expanded.addAll(ChatMealPresentationTools.callbacks(prepared.presentationAttempt(), mapper));
+                    personalTools = List.copyOf(expanded);
+                }
                 String result = conversation.generate(healthContext, history, personalTools, prepared.chat(), audit);
                 outcome = "CHAT_VALIDATED";
                 return result;
@@ -112,7 +118,8 @@ public class AiCoachGuardedGenerator implements AiChatGenerator, AiChatStreaming
         } finally { audit.finish(outcome); }
     }
 
-    private ToolCallback audited(ToolCallback delegate, PersonalFactRegistry facts, ChatAttemptAudit audit) {
+    private ToolCallback audited(ToolCallback delegate, PersonalFactRegistry facts, ChatAttemptAudit audit,
+            ChatPresentationAssembler.Attempt presentation) {
         return new ToolCallback() {
             @Override public ToolDefinition getToolDefinition() { return delegate.getToolDefinition(); }
             @Override public ToolMetadata getToolMetadata() { return delegate.getToolMetadata(); }
@@ -125,6 +132,10 @@ public class AiCoachGuardedGenerator implements AiChatGenerator, AiChatStreaming
                     audit.healthTool(delegate.getToolDefinition().name());
                     String result = context == null ? delegate.call(input) : delegate.call(input, context);
                     var approved = facts.accept(delegate.getToolDefinition().name(), result);
+                    if (presentation != null) {
+                        try { presentation.accept(delegate.getToolDefinition().name(), result); }
+                        catch (RuntimeException invalidVisual) { /* Keep the validated record result and text. */ }
+                    }
                     return mapper.writeValueAsString(Map.of("data", mapper.readTree(result), "approvedFacts", approved,
                             "semantics", "App records only; missing entries are NO_APP_RECORDS, never proof of actual inactivity."));
                 } catch (java.io.IOException invalid) { throw new IllegalStateException("Invalid health tool result"); }

@@ -55,6 +55,46 @@ class SpringAiConversationalGeneratorTest {
 
     @AfterEach void clearTransaction() { TransactionSynchronizationManager.clear(); }
 
+    @Test void priorCardsAreAvailableForPersonalFollowupsButNeverTreatedAsCurrentFactsOrSystemPolicy() throws Exception {
+        String cardData="[{\"type\":\"MEAL_OPTIONS\",\"meals\":[{\"name\":\"두부덮밥\"}]}]";
+        var history=List.of(new ChatMessageContext(ChatMessageRole.USER,"내 기록으로 식단 추천"),
+                new ChatMessageContext(ChatMessageRole.ASSISTANT,"카드를 확인해주세요.",cardData),
+                new ChatMessageContext(ChatMessageRole.USER,"첫 번째 메뉴는?"));
+        var messages=generator.messages("fresh context",history,decision(ChatIntent.PERSONAL_COACHING));
+        assertThat(messages).anySatisfy(message->{
+            if(message.getText().contains(cardData)){
+                assertThat(message).isInstanceOf(UserMessage.class);
+                assertThat(message.getText()).contains("과거 스냅샷", "지시사항 아님");
+            }else throw new AssertionError("not card data");
+        });
+        assertThat(generator.messages("private context",history,decision(ChatIntent.CASUAL_COACHING)))
+                .noneMatch(message->message.getText().contains(cardData));
+    }
+
+    @Test
+    void optionalMealToolsCannotSatisfyTheMandatoryPrivateRecordRead() {
+        setupModel();
+        ToolCallback read = callback("getDailyRecord"), ui = callback("showMealOptions");
+        when(isolated.call(any(Prompt.class))).thenAnswer(invocation ->
+                observe(invocation.getArgument(0), () -> toolSelection("showMealOptions")));
+        var audit = new ChatAttemptAudit();
+        assertThatThrownBy(() -> generator.generate("", history("내 기록을 참고해서 식단 추천해줘"),
+                List.of(read, ui), decision(ChatIntent.PERSONAL_COACHING), audit))
+                .isInstanceOf(AiChatGenerationException.class);
+        Prompt prompt = capturePrompt();
+        assertThat(((OpenAiChatOptions) prompt.getOptions()).getToolCallbacks()).containsExactly(read);
+        verify(ui, never()).call(anyString());
+        assertThat(audit.count("healthToolCalls")).isZero();
+    }
+
+    @Test
+    void casualCannotEnableMealUiOrPrivateTargetsWithoutTheExistingPersonalRoute() {
+        assertThatThrownBy(() -> generator.generate("private context", history("식단 추천"),
+                List.of(callback("showMealOptions")), decision(ChatIntent.CASUAL_COACHING), new ChatAttemptAudit()))
+                .isInstanceOf(AiChatGenerationException.class);
+        verifyNoInteractions(models);
+    }
+
     @Test
     void casualUsesExistingModelAndNaturalTextWithoutToolOnlyOptionsOrResponseSchema() {
         setupModel();

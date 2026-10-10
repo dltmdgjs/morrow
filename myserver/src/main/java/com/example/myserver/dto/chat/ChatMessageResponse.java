@@ -11,4 +11,12 @@ public record ChatMessageResponse(
         String content,
         String clientRequestId,
         ChatResponseStatus responseStatus,
-        LocalDateTime createdAt) {}
+        LocalDateTime createdAt,
+        ChatPresentationResponse presentation) {
+    /** Source-compatible constructor for text-only providers and old message fixtures. */
+    public ChatMessageResponse(Long id, ChatMessageRole role, String content,
+                               String clientRequestId, ChatResponseStatus responseStatus,
+                               LocalDateTime createdAt) {
+        this(id, role, content, clientRequestId, responseStatus, createdAt, null);
+    }
+}

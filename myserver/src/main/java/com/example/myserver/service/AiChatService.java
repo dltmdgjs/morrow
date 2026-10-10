@@ -12,6 +12,7 @@ import com.example.myserver.exception.AiChatReplyException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -25,16 +26,24 @@ public class AiChatService {
     private final AiHealthContextService healthContexts;
     private final AiHealthContextMapper contextMapper;
     private final AiChatGenerator generator;
+    private final ChatPresentationAssembler presentations;
 
     public AiChatService(
             AiChatPersistenceService persistence,
             AiHealthContextService healthContexts,
             AiHealthContextMapper contextMapper,
             AiChatGenerator generator) {
+        this(persistence, healthContexts, contextMapper, generator, null);
+    }
+
+    @Autowired
+    public AiChatService(AiChatPersistenceService persistence, AiHealthContextService healthContexts,
+            AiHealthContextMapper contextMapper, AiChatGenerator generator, ChatPresentationAssembler presentations) {
         this.persistence = persistence;
         this.healthContexts = healthContexts;
         this.contextMapper = contextMapper;
         this.generator = generator;
+        this.presentations = presentations;
     }
 
     public ChatHistoryResponse getHistory(
@@ -99,17 +108,20 @@ public class AiChatService {
             if (policy == null || !policy.skipsHealthContext()) {
                 AiHealthContext healthContext = healthContexts.create(memberId);
                 mappedContext = contextMapper.map(healthContext);
+                if (policy != null && presentations != null
+                        && (policy.chat().recordType() == com.example.myserver.service.chatguard.ChatIntentDecision.RecordType.FOOD
+                            || policy.chat().recordType() == com.example.myserver.service.chatguard.ChatIntentDecision.RecordType.UNKNOWN))
+                    policy = policy.withPresentation(ChatPresentationSupport.start(presentations, memberId, healthContext));
             }
             String assistantContent = normalizeAssistantContent(policy == null
                     ? generator.generate(memberId, mappedContext, prepared.history())
                     : generator.generate(memberId, mappedContext, prepared.history(), policy));
-            AiChatPersistenceService.PersistedOutcome completed =
-                    persistence.completeAttempt(
-                            memberId,
-                            prepared.conversationId(),
-                            prepared.userMessage().id(),
-                            prepared.attemptToken(),
-                            assistantContent);
+            var presentation = ChatPresentationSupport.snapshot(policy == null ? null : policy.presentationAttempt());
+            AiChatPersistenceService.PersistedOutcome completed = presentation == null
+                    ? persistence.completeAttempt(memberId, prepared.conversationId(), prepared.userMessage().id(),
+                            prepared.attemptToken(), assistantContent)
+                    : persistence.completeAttempt(memberId, prepared.conversationId(), prepared.userMessage().id(),
+                            prepared.attemptToken(), assistantContent, presentation);
             ChatOperationResult result = completionResult(prepared, completed);
             log.info(
                     "AI chat request completed memberId={} conversationId={} userMessageId={} status={} elapsedMs={}",

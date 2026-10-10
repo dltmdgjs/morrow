@@ -37,6 +37,7 @@ import java.time.LocalDateTime;
         })
 public class ChatMessage {
     public static final int MAX_CONTENT_LENGTH = 2_000;
+    public static final int MAX_PRESENTATION_BYTES = 24_000;
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -52,6 +53,10 @@ public class ChatMessage {
 
     @Column(nullable = false, length = MAX_CONTENT_LENGTH)
     private String content;
+
+    /** Optional immutable, versioned GUI snapshot. Old messages remain text-only. */
+    @Column(name = "presentation_json", columnDefinition = "TEXT")
+    private String presentationJson;
 
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
@@ -166,7 +171,21 @@ public class ChatMessage {
             ChatMessage userMessage,
             String content,
             LocalDateTime createdAt) {
-        return new ChatMessage(
+        return assistant(conversation, userMessage, content, createdAt, null);
+    }
+
+    public static ChatMessage assistant(
+            ChatConversation conversation,
+            ChatMessage userMessage,
+            String content,
+            LocalDateTime createdAt,
+            String presentationJson) {
+        if (presentationJson != null && (presentationJson.length() > MAX_PRESENTATION_BYTES
+                || presentationJson.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                > MAX_PRESENTATION_BYTES)) {
+            throw new IllegalArgumentException("채팅 그래픽 자료가 너무 큽니다.");
+        }
+        ChatMessage message = new ChatMessage(
                 conversation,
                 ChatMessageRole.ASSISTANT,
                 content,
@@ -176,6 +195,8 @@ public class ChatMessage {
                 null,
                 null,
                 null);
+        message.presentationJson = presentationJson;
+        return message;
     }
 
     public void claim(String token, LocalDateTime now) {
@@ -243,6 +264,7 @@ public class ChatMessage {
     public ChatConversation getConversation() { return conversation; }
     public ChatMessageRole getRole() { return role; }
     public String getContent() { return content; }
+    public String getPresentationJson() { return presentationJson; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public ChatMessage getReplyToUserMessage() { return replyToUserMessage; }
     public String getClientRequestId() { return clientRequestId; }
