@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.os.SystemClock;
+import android.os.Bundle;
 import android.text.InputType;
 import android.text.method.PasswordTransformationMethod;
 import android.view.View;
@@ -222,8 +223,22 @@ public final class ConnectedJourneyTest {
         awaitLive(state -> !state.loading);
         assertTrue("Editing a name must not recreate today's deleted weight", noWeight(daily()));
 
+        JsonObject priorWeight=new JsonObject();priorWeight.addProperty("date",LocalDate.now().minusDays(1).toString());priorWeight.addProperty("weight",71.2);
+        ConnectedJourneyTest.<JsonObject>request(callback->api.createRecord(HealthGateway.RecordType.WEIGHT,priorWeight,callback));
         clickText("체중 기록"); awaitActivity(RecordActivity.class);
-        fill("체중 (kg)", "71.4"); clickText("기록 저장"); awaitActivity(LiveActivity.class);
+        awaitView(allOf(withTagValue(is((Object)"weight-scale-ruler")),isEnabled()));
+        onView(withTagValue(is((Object)"weight-scale-value"))).check(matches(withText("71.2")));
+        onView(withTagValue(is((Object)"weight-scale-ruler"))).perform(scrollTo(),new androidx.test.espresso.ViewAction(){
+            public org.hamcrest.Matcher<android.view.View> getConstraints(){return isEnabled();}
+            public String getDescription(){return "adjust the scale to 71.4 kilograms through its accessible action";}
+            public void perform(androidx.test.espresso.UiController controller,android.view.View view){
+                Bundle value=new Bundle();value.putFloat(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE,71.4f);
+                assertTrue(view.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId(),value));
+                controller.loopMainThreadUntilIdle();
+            }
+        });
+        capture("07-weight-scale.png");
+        clickText("기록 저장"); awaitActivity(LiveActivity.class);
         awaitLive(state -> !state.loading);
         assertEquals(71.4, daily().getAsJsonObject("weight").get("weight").getAsDouble(), .001);
 
