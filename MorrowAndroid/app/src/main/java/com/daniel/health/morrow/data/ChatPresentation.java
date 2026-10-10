@@ -16,7 +16,7 @@ import java.util.TreeMap;
 /** Optional, versioned assistant snapshot. Never extracts nutrition from answer prose. */
 public final class ChatPresentation {
     public static final int VERSION = 1;
-    public enum Type { NUTRIENT_PROGRESS, ENERGY_TREND, MEAL_OPTIONS, RECORD_ANALYSIS_OPTIONS }
+    public enum Type { NUTRIENT_PROGRESS, ENERGY_TREND, MEAL_OPTIONS, RECORD_ANALYSIS_OPTIONS, WORKOUT_OPTIONS }
     public enum AnalysisPeriod { TODAY, WEEK, MONTH }
     public final List<Block> blocks;
     private ChatPresentation(List<Block> blocks) { this.blocks = Collections.unmodifiableList(blocks); }
@@ -81,6 +81,16 @@ public final class ChatPresentation {
         }
     }
 
+    /** Source-backed planned exercise, not a video duration or an already completed record. */
+    public static final class Workout {
+        public final long exerciseMasterId;
+        public final String name, reason;
+        public final int durationMinutes;
+        private Workout(long id, String name, int duration, String reason) {
+            exerciseMasterId = id; this.name = name; durationMinutes = duration; this.reason = reason;
+        }
+    }
+
     public static final class Block {
         public final Type type;
         public final String title;
@@ -89,12 +99,14 @@ public final class ChatPresentation {
         public final List<Point> points;
         public final List<Meal> meals;
         public final List<AnalysisOption> analysisOptions;
+        public final List<Workout> workouts;
         private Block(Type type, String title, LocalDate start, LocalDate end, Nutrition consumed,
-                      Nutrition targets, List<Point> points, List<Meal> meals, List<AnalysisOption> options) {
+                      Nutrition targets, List<Point> points, List<Meal> meals, List<AnalysisOption> options, List<Workout> workouts) {
             this.type = type; this.title = title; startDate = start; endDate = end;
             this.consumed = consumed; this.targets = targets;
             this.points = Collections.unmodifiableList(points); this.meals = Collections.unmodifiableList(meals);
             analysisOptions = Collections.unmodifiableList(options);
+            this.workouts = Collections.unmodifiableList(workouts);
         }
     }
 
@@ -125,6 +137,7 @@ public final class ChatPresentation {
         String title = text(value, "title", 100);
         List<Point> points = new ArrayList<>(); List<Meal> meals = new ArrayList<>();
         List<AnalysisOption> options = new ArrayList<>();
+        List<Workout> workouts = new ArrayList<>();
         if (type == Type.NUTRIENT_PROGRESS) {
             if (!start.equals(end) || !consumed.hasKnownValue()) return null;
         } else if (type == Type.ENERGY_TREND) {
@@ -158,6 +171,22 @@ public final class ChatPresentation {
                         text(meal, "reason", 400), text(meal, "sourceLabel", 180)));
             }
             if (meals.isEmpty()) return null;
+        } else if (type == Type.WORKOUT_OPTIONS) {
+            if (!start.equals(end)) return null;
+            JsonArray rows = array(value, "workouts");
+            if (rows == null || rows.size() < 1 || rows.size() > 5) return null;
+            List<Long> seen = new ArrayList<>(); int minutes = 0;
+            for (JsonElement row : rows) {
+                if (!row.isJsonObject()) return null;
+                JsonObject workout = row.getAsJsonObject(); long id = integer(workout, "exerciseMasterId");
+                long duration = integer(workout, "durationMinutes"); String name = plain(workout, "name", 160);
+                String reason = text(workout, "reason", 400);
+                if (id <= 0 || duration < 1 || duration > 180 || name.isEmpty() || seen.contains(id)
+                        || reason.codePoints().anyMatch(Character::isISOControl)) return null;
+                seen.add(id); minutes += (int) duration;
+                workouts.add(new Workout(id, name, (int) duration, reason));
+            }
+            if (minutes > 240) return null;
         } else {
             JsonArray rows = array(value, "analysisOptions");
             if (rows == null || rows.size() != 3) return null;
@@ -183,7 +212,7 @@ public final class ChatPresentation {
             }
             if (!earliest.equals(start)) return null;
         }
-        return new Block(type, title, start, end, consumed, targets, points, meals, options);
+        return new Block(type, title, start, end, consumed, targets, points, meals, options, workouts);
     }
 
     private static JsonObject object(JsonObject value, String key) {

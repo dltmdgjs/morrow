@@ -7,6 +7,9 @@ import com.example.myserver.dto.chat.ChatPresentationResponse.EnergyPoint;
 import com.example.myserver.dto.chat.ChatPresentationResponse.MealOption;
 import com.example.myserver.dto.chat.ChatPresentationResponse.Nutrition;
 import com.example.myserver.dto.chat.ChatPresentationResponse.AnalysisOption;
+import com.example.myserver.dto.chat.ChatPresentationResponse.WorkoutOption;
+import com.example.myserver.dto.exercise.ExerciseMasterSearchResponse;
+import com.example.myserver.domain.exercise.ExerciseInputType;
 import com.example.myserver.dto.chat.tool.RecordAnalysisToolResult;
 import com.example.myserver.dto.chat.tool.AiChatToolDateRangeRequest;
 import com.example.myserver.dto.chat.tool.DailyRecordToolResult;
@@ -21,6 +24,8 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.Clock;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -30,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import org.springframework.beans.factory.annotation.Autowired;
 
 /**
  * Builds a bounded snapshot from actual member-bound health-tool output and offered catalog IDs.
@@ -42,11 +48,21 @@ public class ChatPresentationAssembler {
     private final ObjectMapper mapper;
     private final FoodMasterService foods;
     private final AiHealthDataToolService healthData;
+    private final ExerciseMasterService exercises;
+    private final Clock clock;
 
     public ChatPresentationAssembler(ObjectMapper mapper, FoodMasterService foods, AiHealthDataToolService healthData) {
+        this(mapper, foods, healthData, null, Clock.system(ZoneId.of("Asia/Seoul")));
+    }
+
+    @Autowired
+    public ChatPresentationAssembler(ObjectMapper mapper, FoodMasterService foods, AiHealthDataToolService healthData,
+            ExerciseMasterService exercises, Clock clock) {
         this.mapper = mapper;
         this.foods = foods;
         this.healthData = healthData;
+        this.exercises = exercises;
+        this.clock = clock;
     }
 
     public Attempt newAttempt(Long memberId, AiHealthContext context) {
@@ -54,18 +70,23 @@ public class ChatPresentationAssembler {
     }
 
     public record MealSelection(Long foodMasterId, Double amount, String reason) {}
+    public record WorkoutSelection(Long exerciseMasterId, Integer durationMinutes, String reason) {}
 
     /** One request/attempt only. Never shared between users, rooms, retries or provider calls. */
     public final class Attempt {
         private final Long memberId;
         private Nutrition targets;
         private final LocalDate contextDate;
+        private final LocalDate workoutDate;
         private final TreeMap<LocalDate, Point> daily = new TreeMap<>();
         private final Map<Long, FoodMasterSearchResponse> offered = new LinkedHashMap<>();
+        private final Map<Long, ExerciseMasterSearchResponse> offeredExercises = new LinkedHashMap<>();
         private final Set<String> loadedSummaryRanges = new LinkedHashSet<>();
         private final Set<String> loadedExerciseRanges = new LinkedHashSet<>();
         private List<MealOption> meals = List.of();
         private List<AnalysisOption> analysisOptions = List.of();
+        private List<WorkoutOption> workouts = List.of();
+        private int exerciseSearches;
         private LocalDate nutritionDate;
         private Range graphRange;
         private boolean actualHealthRead;
@@ -76,6 +97,7 @@ public class ChatPresentationAssembler {
             targets = targets(context == null ? null : context.profile());
             contextDate = context == null || context.currentPeriod() == null
                     || context.currentPeriod().period() == null ? null : context.currentPeriod().period().endDate();
+            workoutDate = LocalDate.ofInstant(clock.instant(), ZoneId.of("Asia/Seoul"));
         }
 
         /** Called with raw output of an allowed tool after the delegate actually succeeds. */
@@ -138,6 +160,42 @@ public class ChatPresentationAssembler {
             return meals;
         }
 
+        /** Public catalog only: no health data, calories or exercise record is read/written. */
+        public synchronized List<ExerciseMasterSearchResponse> searchWorkoutCandidates(String keyword) {
+            if (exercises == null || ++exerciseSearches > 5 || offeredExercises.size() >= 25) return List.of();
+            List<ExerciseMasterSearchResponse> candidates = exercises.search(keyword).stream()
+                    .filter(Objects::nonNull)
+                    .filter(candidate -> candidate.id() != null && candidate.id() > 0
+                            && candidate.inputType() == ExerciseInputType.DURATION)
+                    .limit(5).toList();
+            for (var candidate : candidates) offeredExercises.put(candidate.id(), candidate);
+            return candidates;
+        }
+
+        /** Reject the whole proposal if it contains an unoffered ID or an invalid duration. */
+        public synchronized List<WorkoutOption> selectWorkouts(List<WorkoutSelection> selections) {
+            if (selections == null || selections.isEmpty() || selections.size() > 5) return List.of();
+            List<WorkoutOption> selected = new ArrayList<>();
+            Set<Long> seen = new LinkedHashSet<>();
+            int minutes = 0;
+            for (var selection : selections) {
+                if (selection == null || !offeredExercises.containsKey(selection.exerciseMasterId())
+                        || !seen.add(selection.exerciseMasterId()) || selection.durationMinutes() == null
+                        || selection.durationMinutes() < 1 || selection.durationMinutes() > 180
+                        || selection.reason() == null || selection.reason().isBlank() || selection.reason().length() > 240)
+                    return List.of();
+                minutes += selection.durationMinutes();
+                if (minutes > 240) return List.of();
+                var source = offeredExercises.get(selection.exerciseMasterId());
+                String reason = selection.reason().replaceAll("[\\p{Cntrl}<>#*`\\[\\]]", " ").replaceAll("\\s+", " ").strip();
+                if (reason.isBlank()) return List.of();
+                selected.add(new WorkoutOption(source.id(), source.name(), selection.durationMinutes(),
+                        reason.substring(0, Math.min(reason.length(), 200))));
+            }
+            workouts = List.copyOf(selected);
+            return workouts;
+        }
+
         /** No relevant actual health read -> no personalized chart, even if a profile was supplied. */
         public synchronized ChatPresentationResponse presentation() {
             if (!analysisOptions.isEmpty()) {
@@ -147,7 +205,7 @@ public class ChatPresentationAssembler {
                         start.toString(), end, null, null, List.of(), List.of(), analysisOptions)));
                 return response.isValid() ? response : null;
             }
-            if (!actualHealthRead) return null;
+            if (!actualHealthRead && workouts.isEmpty()) return null;
             List<Block> blocks = new ArrayList<>();
             if (nutritionDate != null && daily.containsKey(nutritionDate)) {
                 Point source = daily.get(nutritionDate);
@@ -169,6 +227,10 @@ public class ChatPresentationAssembler {
                 Point source = daily.get(mealDate);
                 blocks.add(new Block("MEAL_OPTIONS", "다음 식사 후보", mealDate.toString(), mealDate.toString(),
                         source == null || !source.foodRecorded ? unknownNutrition() : source.nutrition(), targets, List.of(), meals));
+            }
+            if (!workouts.isEmpty()) {
+                blocks.add(new Block("WORKOUT_OPTIONS", "추천 운동", workoutDate.toString(), workoutDate.toString(),
+                        null, null, List.of(), List.of(), List.of(), workouts));
             }
             if (blocks.isEmpty()) return null;
             ChatPresentationResponse result = new ChatPresentationResponse(1, blocks);

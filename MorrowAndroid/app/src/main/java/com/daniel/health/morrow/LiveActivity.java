@@ -20,6 +20,7 @@ import com.daniel.health.morrow.data.CalendarRecordState;
 import com.daniel.health.morrow.data.CalendarRecordSummary;
 import com.daniel.health.morrow.data.StatisticsChartData;
 import com.daniel.health.morrow.data.MissionCollection;
+import com.daniel.health.morrow.data.WorkoutPlans;
 import com.daniel.health.morrow.data.ChatScrollPolicy;
 import com.daniel.health.morrow.data.ChatPresentation;
 import com.daniel.health.morrow.data.ExerciseGuides;
@@ -56,6 +57,9 @@ public final class LiveActivity extends AppCompatActivity {
     private final ActivityResultLauncher<Intent> editor=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
         // Do not skip this refresh when a pre-edit GET is still loading.
         if(result.getResultCode()==RESULT_OK && state!=null)state.recordChanged();
+    });
+    private final ActivityResultLauncher<Intent> workoutWeightEditor=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
+        if(result.getResultCode()==RESULT_OK && state!=null){state.workoutWeightRecorded();state.recordChanged();}
     });
     private final ConnectivityManager.NetworkCallback network=new ConnectivityManager.NetworkCallback(){
         @Override public void onAvailable(Network value){runOnUiThread(()->{if(state!=null)state.connectivityAvailable();});}
@@ -305,6 +309,16 @@ public final class LiveActivity extends AppCompatActivity {
         LinearLayout grid2=row(this);quick(grid2,"trend","기록 분석","식사·운동 기록 확인","식사와 운동 기록을 분석해줘.",false).setTag("coach-record-analysis-button");
         LinearLayout nearby=quickCard("pin","주변 식당","지도에서 찾기",()->startActivity(new Intent(this,NearbyRestaurantsActivity.class)));LinearLayout.LayoutParams p=weighted();p.leftMargin=d(10);grid2.addView(nearby,p);add(shortcuts,grid2,10);add(page,shortcuts,18);
         mission(page);
+        todayWorkout(page);
+    }
+    private void todayWorkout(LinearLayout page){
+        TodayWorkoutView workout=new TodayWorkoutView(this);
+        workout.update(state.workoutPlans,state.workoutBusy,state.workoutBusyItemId,state.workoutError,state.workoutWeightRequired,new TodayWorkoutView.Listener(){
+            public void onComplete(WorkoutPlans.Plan plan,WorkoutPlans.Item item){state.completeWorkoutPlanItem(plan.id,item.id);}
+            public void onRefresh(){state.loadWorkoutPlans();}
+            public void onRecordWeight(){Intent weight=new Intent(LiveActivity.this,RecordActivity.class).putExtra("type","WEIGHT").putExtra("date",state.today.toString());JsonObject existing=object(state.todayRecord,"weight");if(existing!=null)weight.putExtra("record",existing.toString());workoutWeightEditor.launch(weight);}
+            public void onRecommend(){if(state.chatSending || state.chatLoading || state.pendingUserId!=null || state.creatingRoom)return;state.newChat();sendChat("오늘 기록과 건강 목표를 참고해서 할 수 있는 운동을 추천해줘.");}
+        });add(page,workout,16);
     }
     private void showChatRooms(){
         if(state==null || state.tab!=2 || state.chatOpen || state.creatingRoom)return;
@@ -332,9 +346,11 @@ public final class LiveActivity extends AppCompatActivity {
             ChatPresentation visual=ChatPresentation.parse(object(message,"presentation"));
             if(!visual.blocks.isEmpty()){
                 int session=state.chatSession();Long room=state.roomId;
-                ChatPresentationView graphics=new ChatPresentationView(this,visual,this::prepareMealRecord,option->{if(state.chatOpen && state.chatSession()==session && room!=null && room.equals(state.roomId))sendChat(option.prompt);});
+                ChatPresentationView graphics=new ChatPresentationView(this,visual,this::prepareMealRecord,option->{if(state.chatOpen && state.chatSession()==session && room!=null && room.equals(state.roomId))sendChat(option.prompt);},block->{if(state.chatOpen && state.chatSession()==session && room!=null && room.equals(state.roomId))confirmWorkoutPlan(assistantId,block,session,room);});
                 graphics.setAnalysisEnabled(state.chatOpen && !state.chatSending && !state.chatLoading && state.pendingUserId==null && !state.creatingRoom);
+                graphics.setWorkoutEnabled(state.chatOpen && !state.workoutBusy && !state.chatSending && !state.chatLoading && state.pendingUserId==null && !state.creatingRoom,state.hasWorkoutPlan(assistantId));
                 add(wrap,graphics,10);
+                if(state.workoutErrorSourceMessageId==assistantId && !state.workoutError.isEmpty())add(wrap,t(state.workoutError,12,0xff9B4033,false),10);
             }
             add(wrap,coachAnswer(assistantId,str(message,"content")),7);
         }add(page,wrap,16);
@@ -391,6 +407,19 @@ public final class LiveActivity extends AppCompatActivity {
         editor.launch(new Intent(this,RecordActivity.class).putExtra("type","FOOD")
                 .putExtra("date",meal.date.toString()).putExtra("suggestedFoodMasterId",meal.foodMasterId)
                 .putExtra("suggestedAmount",meal.amount.doubleValue()).putExtra("suggestedUnit",meal.unit));
+    }
+    private void confirmWorkoutPlan(long sourceMessageId,ChatPresentation.Block block,int session,Long room){
+        if(state.workoutBusy || state.hasWorkoutPlan(sourceMessageId))return;
+        LocalDate now=LocalDate.now(java.time.ZoneId.of("Asia/Seoul"));
+        if(!now.equals(block.startDate) || !now.equals(state.today)){
+            ConfirmSheet.info(this,"오늘 운동을 새로 추천받아 주세요","이전 날짜의 운동 추천은 오늘 계획에 추가할 수 없어요.","확인");return;
+        }
+        StringBuilder description=new StringBuilder();int minutes=0;
+        for(ChatPresentation.Workout workout:block.workouts){description.append("• ").append(workout.name).append(" · ").append(workout.durationMinutes).append("분\n");minutes+=workout.durationMinutes;}
+        description.append("\n총 ").append(minutes).append("분\n\n계획을 만들면 코치의 ‘오늘의 운동’에 추가됩니다. 운동을 마친 뒤 체크하면 계획한 시간으로 운동 기록이 저장돼요.");
+        ConfirmSheet.show(this,"오늘의 운동으로 만들까요?",description.toString(),"계획 만들기","나중에",false,()->{
+            if(state.chatOpen && state.chatSession()==session && room!=null && room.equals(state.roomId))state.createWorkoutPlan(sourceMessageId,block.startDate);
+        });
     }
     private void profile(){ChoiceSheet.show(this,str(state.member,"name","내 계정"),str(state.member,"email"),new String[]{"건강 정보와 목표","앱 안내","로그아웃"},-1,i->{
         if(i==0)editor.launch(new Intent(this,ProfileActivity.class).putExtra("edit_mode",true));

@@ -145,11 +145,17 @@ public class AiChatStreamingService {
                         attempt.set(visual);
                         policy = policy.withPresentation(visual);
                     }
+                    if (policy != null && policy.offersWorkoutPlan() && !policy.chat().needsHealthTools()) {
+                        var visual = ChatPresentationSupport.start(presentations, memberId, null);
+                        attempt.set(visual);
+                        policy = policy.withPresentation(visual);
+                    }
                     if (policy == null || !policy.skipsHealthContext()) {
                         AiHealthContext healthContext = healthContexts.create(memberId);
                         mappedContext = contextMapper.map(healthContext);
                         if (policy != null && presentations != null
                                 && (policy.chat().recordType() == com.example.myserver.service.chatguard.ChatIntentDecision.RecordType.FOOD
+                                    || policy.chat().recordType() == com.example.myserver.service.chatguard.ChatIntentDecision.RecordType.EXERCISE
                                     || policy.chat().recordType() == com.example.myserver.service.chatguard.ChatIntentDecision.RecordType.UNKNOWN)) {
                             var visual = ChatPresentationSupport.start(presentations, memberId, healthContext);
                             attempt.set(visual);

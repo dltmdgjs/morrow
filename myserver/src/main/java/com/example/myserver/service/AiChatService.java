@@ -107,11 +107,14 @@ public class AiChatService {
             String mappedContext = "";
             if (policy != null && policy.recordAnalysis() != null && !policy.scope().blocksChat())
                 policy = policy.withPresentation(ChatPresentationSupport.start(presentations, memberId, null));
+            if (policy != null && policy.offersWorkoutPlan() && !policy.chat().needsHealthTools())
+                policy = policy.withPresentation(ChatPresentationSupport.start(presentations, memberId, null));
             if (policy == null || !policy.skipsHealthContext()) {
                 AiHealthContext healthContext = healthContexts.create(memberId);
                 mappedContext = contextMapper.map(healthContext);
                 if (policy != null && presentations != null
                         && (policy.chat().recordType() == com.example.myserver.service.chatguard.ChatIntentDecision.RecordType.FOOD
+                            || policy.chat().recordType() == com.example.myserver.service.chatguard.ChatIntentDecision.RecordType.EXERCISE
                             || policy.chat().recordType() == com.example.myserver.service.chatguard.ChatIntentDecision.RecordType.UNKNOWN))
                     policy = policy.withPresentation(ChatPresentationSupport.start(presentations, memberId, healthContext));
             }

@@ -58,6 +58,7 @@ public final class ChatPresentationCodec {
                 var item = new LinkedHashMap<String, Object>();
                 item.put("type", block.type()); item.put("startDate", block.startDate()); item.put("endDate", block.endDate());
                 if ("RECORD_ANALYSIS_OPTIONS".equals(block.type())) item.put("analysisOptions", block.analysisOptions());
+                if ("WORKOUT_OPTIONS".equals(block.type())) item.put("workouts", block.workouts());
                 if ("MEAL_OPTIONS".equals(block.type())) {
                     var meals = new ArrayList<Object>();
                     for (var meal : block.meals()) {

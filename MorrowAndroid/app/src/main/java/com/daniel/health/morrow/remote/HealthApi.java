@@ -65,6 +65,13 @@ interface HealthApi {
             @Path("member") long member, @Path("id") long id, @Tag SessionSnapshot scope);
     @GET("api/members/{member}/gamification/progress") Call<JsonObject> progress(
             @Path("member") long member, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/workout-plans") Call<JsonObject> workoutPlans(
+            @Path("member") long member, @Query("date") String date, @Tag SessionSnapshot scope);
+    @POST("api/members/{member}/workout-plans") Call<JsonObject> createWorkoutPlan(
+            @Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @POST("api/members/{member}/workout-plans/{plan}/items/{item}/complete") Call<JsonObject> completeWorkoutPlanItem(
+            @Path("member") long member, @Path("plan") long plan, @Path("item") long item,
+            @Body JsonObject body, @Tag SessionSnapshot scope);
     @GET("api/members/{member}/chat/messages") Call<JsonObject> history(@Path("member") long member,
             @Query("beforeId") Long beforeId, @Query("size") int size, @Tag SessionSnapshot scope);
     @POST("api/members/{member}/chat/messages") Call<JsonObject> chat(@Path("member") long member,

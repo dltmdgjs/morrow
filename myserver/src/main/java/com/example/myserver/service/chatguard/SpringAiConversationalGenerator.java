@@ -32,13 +32,37 @@ import org.springframework.core.io.Resource;
 import org.springframework.retry.support.RetryTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import java.util.HashMap;
+import java.util.HashSet;
 
 /** Existing natural-language chat policy/history, with a non-RAG callback allowlist and output checks. */
 @Service
 public class SpringAiConversationalGenerator {
     private static final Logger log = LoggerFactory.getLogger(SpringAiConversationalGenerator.class);
     private static final Set<String> READ_TOOLS = Set.of("getWeightHistory", "getFoodRecords", "getExerciseRecords", "getDailyRecord", "getHealthSummary");
-    private static final Set<String> VISUAL_TOOLS = Set.of("searchMealCatalog", "showMealOptions");
+    private static final Set<String> WORKOUT_TOOLS = Set.of("searchWorkoutCatalog", "showWorkoutOptions");
+    private static final Set<String> VISUAL_TOOLS = Set.of("searchMealCatalog", "showMealOptions", "searchWorkoutCatalog", "showWorkoutOptions");
+    private static final ObjectMapper WORKOUT_JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final String WORKOUT_UNAVAILABLE = "지금은 계획표로 연결할 수 있는 운동을 찾지 못했어요. 원하는 운동을 조금 더 구체적으로 알려주시면 다시 추천해 드릴게요.";
+    private static final String WORKOUT_CARD_POLICY = """
+        [Verified workout checklist proposal — no write capability]
+        When recommending today's exercises, searchWorkoutCatalog for the concrete activities,
+        then call showWorkoutOptions ONCE with 1 to 5 distinct returned exerciseMasterIds,
+        a practical proposed durationMinutes (1..180 each, at most 240 total), and short Korean reasons.
+        For personal coaching first perform the required fresh member-record read.
+        A casual recommendation uses ONLY the public catalog; do not read private records or claim personalization.
+        Use the exact returned exercise names and times in the final recommendation, not other activities.
+        Propose an achievable optional session, not a mandatory standard or medical prescription.
+        Never invent catalog IDs, calorie expenditure, completed activities or a training plan already saved.
+        Video runtime is NOT exercise duration. If no appropriate catalog activity exists, give text only.
+        The card asks whether to create today's workout checklist. Only an explicit app confirmation saves it;
+        only the user's subsequent completion check creates an exercise record using the planned minutes.
+        You may ask '오늘의 운동으로 만들어 볼까요?' when the card is present. Do not claim to save it yourself.
+        Do not use these tools for analysis-only, record-action, official-guideline or medical questions.
+        """;
     private static final String MEAL_CARD_POLICY = """
         [Optional verified meal comparison cards]
         After the required personal-record read, when the user asks for meal recommendations,
@@ -63,7 +87,7 @@ public class SpringAiConversationalGenerator {
         Do not invent official standards, mandatory nutrient/calorie quantities, medical prescriptions or diagnoses.
         Do not turn a friendly menu suggestion into a required grams/kcal/mg target. Recorded numbers and
         the user's own exercise duration may be repeated as facts, not as prescriptions.
-        The only callable tools are READ-ONLY member-bound app-record tools, when provided.
+        Provided tools are READ-ONLY app-record reads or proposal-card builders; none can write records.
         For a personal record query or personal coaching, call the relevant tool for the requested dates
         in THIS attempt before answering, even when the health context contains an older summary.
         "이번 주" / "this week" means calendarWeekStart through currentDate, NOT the rolling last 7 days.
@@ -107,10 +131,17 @@ public class SpringAiConversationalGenerator {
             ChatIntentDecision decision, ChatAttemptAudit audit) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Provider call inside transaction");
         if (decision.requiresKnowledge()) throw new AiChatGenerationException();
+        boolean eligibleDate = PreparedAiChat.workoutRequestIsToday(decision.resolvedQuestion());
+        if (!eligibleDate) callbacks = callbacks.stream()
+                .filter(callback -> !WORKOUT_TOOLS.contains(callback.getToolDefinition().name())).toList();
         if (callbacks.stream().anyMatch(callback -> !READ_TOOLS.contains(callback.getToolDefinition().name())
                     && !VISUAL_TOOLS.contains(callback.getToolDefinition().name()))
                 || decision.needsHealthTools() != callbacks.stream().anyMatch(t -> READ_TOOLS.contains(t.getToolDefinition().name()))
-                || (!decision.needsHealthTools() && !callbacks.isEmpty())) throw new AiChatGenerationException();
+                || (!decision.needsHealthTools() && !callbacks.isEmpty()
+                    && (decision.intent() != ChatIntent.CASUAL_COACHING
+                        || decision.recordType() != ChatIntentDecision.RecordType.EXERCISE
+                        || callbacks.stream().anyMatch(t -> !WORKOUT_TOOLS.contains(t.getToolDefinition().name())))))
+            throw new AiChatGenerationException();
         int readsBefore = audit.count("healthToolCalls");
         String content;
         long start = System.nanoTime();
@@ -129,8 +160,13 @@ public class SpringAiConversationalGenerator {
             OpenAiChatModel model = existing.mutate().defaultOptions(options).observationRegistry(observations)
                     .retryTemplate(RetryTemplate.builder().maxAttempts(1).build()).build();
             List<Message> messages = messages(healthContext, history, decision);
-            if (callbacks.stream().anyMatch(t -> VISUAL_TOOLS.contains(t.getToolDefinition().name())))
+            if (callbacks.stream().anyMatch(t -> t.getToolDefinition().name().equals("showMealOptions")))
                 messages.add(1, new SystemMessage(MEAL_CARD_POLICY));
+            if (callbacks.stream().anyMatch(t -> WORKOUT_TOOLS.contains(t.getToolDefinition().name())))
+                messages.add(1, new SystemMessage(WORKOUT_CARD_POLICY));
+            else if (!eligibleDate && decision.recordType() == ChatIntentDecision.RecordType.EXERCISE)
+                messages.add(1, new SystemMessage("This request is not an eligible today's workout plan. Answer the requested period in text only. "
+                        + "There is no workout proposal card or plan-creation action in this response; do not imply one exists."));
             if (decision.needsHealthTools()) {
                 // A prompt alone cannot guarantee a fresh read when the older context already
                 // answers the question. Require one member-bound read, then switch back to auto.
@@ -156,10 +192,38 @@ public class SpringAiConversationalGenerator {
                 messages.add(ToolResponseMessage.builder().responses(List.of(
                         new ToolResponseMessage.ToolResponse(call.id(), call.name(), data))).build());
             }
-            var response = model.call(new Prompt(messages, options));
-            if (response == null || response.getResult() == null || response.getResult().getOutput() == null)
-                throw new AiChatGenerationException();
-            content = response.getResult().getOutput().getText();
+            boolean workoutProposal = callbacks.stream().anyMatch(t -> WORKOUT_TOOLS.contains(t.getToolDefinition().name()));
+            if (workoutProposal && !prepareWorkoutProposal(model, messages, options, callbacks)) {
+                // Optional presentation input can fail without claiming a nonexistent card or
+                // creating a failed chat turn. No ungrounded model proposal is substituted.
+                content = WORKOUT_UNAVAILABLE;
+            } else {
+                OpenAiChatOptions finalOptions = options;
+                OpenAiChatModel finalModel = model;
+                if (workoutProposal) {
+                    finalOptions = options.copy();
+                    var finalCallbacks = callbacks.stream()
+                            .filter(t -> !WORKOUT_TOOLS.contains(t.getToolDefinition().name())).toList();
+                    finalOptions.setToolCallbacks(finalCallbacks);
+                    finalOptions.setInternalToolExecutionEnabled(!finalCallbacks.isEmpty());
+                    finalOptions.setToolChoice(finalCallbacks.isEmpty() ? null : "auto");
+                    if (finalCallbacks.isEmpty()) finalOptions.setParallelToolCalls(null);
+                    // Spring AI merges nullable runtime options with model defaults. A model
+                    // whose defaults still contain proposal tools could restore them (and a
+                    // standalone tool_choice) on this prose-only call. Replace the defaults.
+                    finalModel = existing.mutate().defaultOptions(finalOptions).observationRegistry(observations)
+                            .retryTemplate(RetryTemplate.builder().maxAttempts(1).build()).build();
+                    messages.add(new SystemMessage("A verified workout proposal was selected in the preceding tool result. "
+                            + "Use exactly those exercise names and planned minutes in the final recommendation. "
+                            + "Ask whether to create today's workout checklist; the app card supplies the confirmation action. "
+                            + "No plan or record is saved yet. Do not change the selected exercises or fabricate calories."));
+                }
+                var response = finalModel.call(new Prompt(messages, finalOptions));
+                if (response == null || response.getResult() == null || response.getResult().getOutput() == null
+                        || workoutProposal && !response.getResult().getOutput().getToolCalls().isEmpty())
+                    throw new AiChatGenerationException();
+                content = response.getResult().getOutput().getText();
+            }
         } catch (AiChatGenerationException | AiChatProviderUnavailableException known) {
             throw known;
         } catch (Exception unavailable) {
@@ -168,6 +232,80 @@ public class SpringAiConversationalGenerator {
             audit.timing("mainProviderAndToolsMs", System.nanoTime() - start);
         }
         return validator.validate(content, decision, audit.count("healthToolCalls") > readsBefore, audit);
+    }
+
+    /** Exactly two manually executed calls: required public search, then required selection.
+     * Tool execution is disabled on these provider calls, avoiding an endless required-tool loop. */
+    private boolean prepareWorkoutProposal(OpenAiChatModel model, List<Message> messages,
+            OpenAiChatOptions options, List<ToolCallback> callbacks) {
+        ToolCallback search = callbacks.stream().filter(t -> "searchWorkoutCatalog".equals(t.getToolDefinition().name()))
+                .findFirst().orElse(null);
+        ToolCallback show = callbacks.stream().filter(t -> "showWorkoutOptions".equals(t.getToolDefinition().name()))
+                .findFirst().orElse(null);
+        if (search == null || show == null) return false;
+        try {
+            String catalog = requiredWorkoutCall(model, messages, options, search);
+            var offered = verifiedCatalog(catalog);
+            if (offered == null || offered.isEmpty()) return false;
+            String selected = requiredWorkoutCall(model, messages, options, show);
+            JsonNode workouts = WORKOUT_JSON.readTree(selected);
+            if (!workouts.isArray() || workouts.isEmpty() || workouts.size() > 5) return false;
+            var ids = new HashSet<Long>();
+            int minutes = 0;
+            for (JsonNode workout : workouts) {
+                if (!workout.isObject() || workout.size() != 4 || !workout.path("exerciseMasterId").isIntegralNumber()
+                        || !workout.path("exerciseMasterId").canConvertToLong() || !workout.path("durationMinutes").isIntegralNumber()
+                        || !workout.path("durationMinutes").canConvertToInt() || !workout.path("name").isTextual()
+                        || !workout.path("reason").isTextual()) return false;
+                long id = workout.path("exerciseMasterId").longValue();
+                int duration = workout.path("durationMinutes").intValue();
+                String name = workout.path("name").textValue(), reason = workout.path("reason").textValue();
+                if (!ids.add(id) || !name.equals(offered.get(id)) || duration < 1 || duration > 180
+                        || reason.isBlank() || reason.length() > 200 || reason.codePoints().anyMatch(Character::isISOControl)) return false;
+                minutes += duration;
+                if (minutes > 240) return false;
+            }
+            return true;
+        } catch (java.io.IOException | IllegalArgumentException invalidSelection) {
+            return false;
+        }
+    }
+
+    private String requiredWorkoutCall(OpenAiChatModel model, List<Message> messages,
+            OpenAiChatOptions options, ToolCallback callback) {
+        OpenAiChatOptions required = options.copy();
+        required.setToolChoice("required");
+        required.setToolCallbacks(List.of(callback));
+        required.setInternalToolExecutionEnabled(false);
+        required.setParallelToolCalls(false);
+        var response = model.call(new Prompt(messages, required));
+        var output = response == null || response.getResult() == null ? null : response.getResult().getOutput();
+        if (output == null || output.getToolCalls().size() != 1) return null;
+        var call = output.getToolCalls().get(0);
+        if (!callback.getToolDefinition().name().equals(call.name()) || call.arguments() == null || call.arguments().length() > 4096)
+            return null;
+        String data = callback.call(call.arguments());
+        if (data == null || data.length() > 16_384) return null;
+        messages.add(output);
+        messages.add(ToolResponseMessage.builder().responses(List.of(
+                new ToolResponseMessage.ToolResponse(call.id(), call.name(), data))).build());
+        return data;
+    }
+
+    private java.util.Map<Long, String> verifiedCatalog(String catalog) throws java.io.IOException {
+        if (catalog == null) return null;
+        JsonNode candidates = WORKOUT_JSON.readTree(catalog);
+        if (!candidates.isArray() || candidates.isEmpty() || candidates.size() > 5) return null;
+        var offered = new HashMap<Long, String>();
+        for (JsonNode candidate : candidates) {
+            if (!candidate.isObject() || !candidate.path("id").isIntegralNumber() || !candidate.path("id").canConvertToLong()
+                    || !candidate.path("name").isTextual() || !"DURATION".equals(candidate.path("inputType").asText())) return null;
+            long id = candidate.path("id").longValue();
+            String name = candidate.path("name").textValue();
+            if (id < 1 || name.isBlank() || name.length() > 100 || name.codePoints().anyMatch(Character::isISOControl)
+                    || offered.put(id, name) != null) return null;
+        }
+        return offered;
     }
 
     /** The server already read BOTH sources for a fixed range. No model-selected date or tool is permitted. */
