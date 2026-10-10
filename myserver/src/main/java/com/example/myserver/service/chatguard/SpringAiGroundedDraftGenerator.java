@@ -2,6 +2,7 @@ package com.example.myserver.service.chatguard;
 
 import com.example.myserver.domain.chat.ChatMessageRole;
 import com.example.myserver.dto.chat.ChatMessageContext;
+import com.example.myserver.exception.AiChatGenerationException;
 import com.example.myserver.exception.AiChatProviderUnavailableException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.observation.Observation;
@@ -80,16 +81,7 @@ public class SpringAiGroundedDraftGenerator {
             // One HTTP attempt per observation, including each internal tool continuation.
             OpenAiChatModel model = existing.mutate().defaultOptions(options).observationRegistry(observations)
                     .retryTemplate(RetryTemplate.builder().maxAttempts(1).build()).build();
-            List<Message> messages = new ArrayList<>();
-            messages.add(new SystemMessage(SYSTEM + "\ncurrentDate: "
-                    + LocalDate.ofInstant(clock.instant(), ZoneId.of("Asia/Seoul")) + "\ntimezone: Asia/Seoul"));
-            messages.add(new UserMessage(mapper.writeValueAsString(Map.of("approvedKnowledgeCandidates", knowledge))));
-            int from = Math.max(0, history.size() - 12);
-            for (var item : history.subList(from, history.size())) {
-                if (item.role() == ChatMessageRole.USER) messages.add(new UserMessage(item.content()));
-                else if (item.role() == ChatMessageRole.ASSISTANT) messages.add(new AssistantMessage(item.content()));
-            }
-            var response = model.call(new Prompt(messages, options));
+            var response = model.call(new Prompt(messages(history, knowledge), options));
             if (response == null || response.getResult() == null || response.getResult().getOutput() == null)
                 throw new AiChatProviderUnavailableException();
             return response.getResult().getOutput().getText();
@@ -98,5 +90,20 @@ public class SpringAiGroundedDraftGenerator {
             if (failure instanceof AiChatProviderUnavailableException unavailable) throw unavailable;
             throw new AiChatProviderUnavailableException(failure);
         } finally { audit.timing("mainProviderAndToolsMs", System.nanoTime() - start); }
+    }
+
+    List<Message> messages(List<ChatMessageContext> history, List<GroundedCandidate> knowledge)
+            throws java.io.IOException {
+        List<Message> messages = new ArrayList<>();
+        messages.add(new SystemMessage(SYSTEM + "\ncurrentDate: "
+                + LocalDate.ofInstant(clock.instant(), ZoneId.of("Asia/Seoul")) + "\ntimezone: Asia/Seoul"));
+        messages.add(new UserMessage(mapper.writeValueAsString(Map.of("approvedKnowledgeCandidates", knowledge))));
+        // Persistence already applies the configured, room-scoped history bound.
+        for (var item : history) {
+            if (item.role() == ChatMessageRole.USER) messages.add(new UserMessage(item.content()));
+            else if (item.role() == ChatMessageRole.ASSISTANT) messages.add(new AssistantMessage(item.content()));
+            else throw new AiChatGenerationException();
+        }
+        return messages;
     }
 }

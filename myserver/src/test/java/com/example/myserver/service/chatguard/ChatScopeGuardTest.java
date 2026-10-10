@@ -37,6 +37,31 @@ class ChatScopeGuardTest {
     }
 
     @Test
+    void chainedBoundedFollowupsResolveThePreviousPurposeWithoutAClassifier() {
+        ScopeDecision result = guard.evaluate(List.of(user("근력 운동은 얼마나 해야 해?"), assistant("첫 답변"),
+                user("그럼 일주일에 몇 번?"), assistant("두 번째 답변"), user("그럼 하루에 몇 분?"),
+                assistant("세 번째 답변"), user("그럼 얼마나?")));
+        assertThat(result.scope()).isEqualTo(ChatScope.HEALTH_GENERAL);
+        assertThat(result.source()).isEqualTo(ScopeDecision.Source.CONTEXT);
+        verifyNoInteractions(classifier);
+    }
+
+    @Test
+    void chainedMenuFollowupsKeepTheOriginalPurposeButMedicalAndNewTopicsBreakIt() {
+        var menu = List.of(user("오늘 저녁 메뉴 추천해줘"), assistant("두부 덮밥"),
+                user("그럼 다른 거 추천해줘"), assistant("채소 비빔밥"));
+        assertThat(guard.evaluate(List.of(menu.get(0), menu.get(1), menu.get(2), menu.get(3),
+                user("그럼 다른 거 추천해줘"))).source()).isEqualTo(ScopeDecision.Source.CONTEXT);
+        when(classifier.classify(any())).thenReturn(StructuredScopeClassifier.Classification.unavailable(0));
+        assertThat(guard.evaluate(List.of(menu.get(0), menu.get(2), user("다익스트라 알려줘"),
+                user("그럼 다른 거 추천해줘"))).scope()).isEqualTo(ChatScope.UNCERTAIN);
+        assertThat(guard.evaluate(List.of(menu.get(0), menu.get(2), user("가슴이 아파요"),
+                user("그럼 다른 거 추천해줘"))).scope()).isEqualTo(ChatScope.UNCERTAIN);
+        assertThat(guard.evaluate(List.of(menu.get(0), menu.get(2), user("약을 몇 mg 먹어야 하나요?"))).scope())
+                .isEqualTo(ChatScope.MEDICAL_HIGH_RISK);
+    }
+
+    @Test
     void earlierHealthTurnCannotLeakPastAnOffTopicTurn() {
         when(classifier.classify(any())).thenReturn(new StructuredScopeClassifier.Classification(ChatScope.UNCERTAIN, 1, true));
         ScopeDecision result = guard.evaluate(List.of(user("성인은 얼마나 운동해야 해?"), assistant("건강 답변"),

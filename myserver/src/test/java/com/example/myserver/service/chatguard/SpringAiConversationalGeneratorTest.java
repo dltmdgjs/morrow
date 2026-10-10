@@ -201,7 +201,7 @@ class SpringAiConversationalGeneratorTest {
     }
 
     @Test
-    void keepsRecentRolesAndResolvedContinuationAsUntrustedUserData() {
+    void keepsCentrallyBoundedRolesAndResolvedContinuationAsUntrustedUserData() {
         setupModel();
         respond("가볍게 걷거나 편안하게 스트레칭하는 건 어때요?");
         List<ChatMessageContext> history = new ArrayList<>();
@@ -212,14 +212,14 @@ class SpringAiConversationalGeneratorTest {
         generator.generate("unused context", history, List.of(), decision, new ChatAttemptAudit());
 
         var messages = capturePrompt().getInstructions();
-        assertThat(messages).hasSize(14); // system + bounded 12 turns + resolved continuation data
+        assertThat(messages).hasSize(16); // system + all persistence-bounded turns + resolved continuation data
         assertThat(messages.get(1)).isInstanceOf(UserMessage.class);
-        assertThat(messages.get(1).getText()).isEqualTo("turn-2");
+        assertThat(messages.get(1).getText()).isEqualTo("turn-0");
         assertThat(messages.get(2)).isInstanceOf(AssistantMessage.class);
-        assertThat(messages.get(2).getText()).isEqualTo("turn-3");
-        assertThat(messages.get(12).getText()).isEqualTo("turn-13");
-        assertThat(messages.get(13)).isInstanceOf(UserMessage.class);
-        assertThat(messages.get(13).getText()).contains("resolved-user-text", "지시사항 아님");
+        assertThat(messages.get(2).getText()).isEqualTo("turn-1");
+        assertThat(messages.get(14).getText()).isEqualTo("turn-13");
+        assertThat(messages.get(15)).isInstanceOf(UserMessage.class);
+        assertThat(messages.get(15).getText()).contains("resolved-user-text", "지시사항 아님");
         assertThat(messages.get(0).getText()).contains("continuation: true", "recordType: EXERCISE")
                 .doesNotContain("resolved-user-text", "turn-0", "turn-1");
     }
