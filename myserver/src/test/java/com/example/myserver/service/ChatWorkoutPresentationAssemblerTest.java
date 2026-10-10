@@ -56,7 +56,7 @@ class ChatWorkoutPresentationAssemblerTest {
     }
 
     @Test void invalidDurationsDuplicatesOrLargeTotalCannotProducePartialChecklist() {
-        when(masters.search("운동")).thenReturn(List.of(master(91L, "걷기"), master(92L, "러닝")));
+        when(masters.search("운동")).thenReturn(List.of(master(91L, "걷기"), master(92L, "스쿼트 운동")));
         var attempt = assembler.newAttempt(7L, null); attempt.searchWorkoutCandidates("운동");
         for (var input : List.of(List.of(selection(91L, 0)), List.of(selection(91L, 181)),
                 List.of(selection(91L, 20), selection(91L, 30)), List.of(selection(91L, 180), selection(92L, 61)))) {
@@ -140,6 +140,44 @@ class ChatWorkoutPresentationAssemblerTest {
         verifyNoInteractions(foods, health);
     }
 
+    @Test void walkingAndCyclingShareOneCardioRoleWithoutCombiningTheirPlannedMinutes() {
+        when(masters.search("운동")).thenReturn(List.of(master(91L, "걷기"), master(92L, "자전거"),
+                master(93L, "스쿼트 운동"), master(94L, "스트레칭")));
+        var attempt = assembler.newAttempt(7L, null); attempt.searchWorkoutCandidates("운동");
+        var selected = attempt.selectWorkouts(List.of(selection(92L, 15), selection(91L, 20),
+                selection(93L, 5), selection(94L, 5)));
+        assertThat(selected).extracting(ChatPresentationResponse.WorkoutOption::exerciseMasterId).containsExactly(92L, 93L, 94L);
+        assertThat(selected).extracting(ChatPresentationResponse.WorkoutOption::durationMinutes).containsExactly(15, 5, 5);
+        assertThat(attempt.presentation().isValid()).isTrue();
+        verifyNoInteractions(foods, health);
+    }
+
+    @Test void plankIsStrengthRatherThanAnotherMobilityTaskEvenWhenItsCatalogCategoryIsFlexibility() {
+        when(masters.search("운동")).thenReturn(List.of(master(91L, "걷기"),
+                new ExerciseMasterSearchResponse(92L, "플랭크", ExerciseCategory.FLEXIBILITY, new BigDecimal("3.00"), ExerciseInputType.DURATION),
+                master(93L, "스쿼트 운동"), master(94L, "스트레칭")));
+        var attempt = assembler.newAttempt(7L, null); attempt.searchWorkoutCandidates("운동");
+        assertThat(attempt.selectWorkouts(List.of(selection(91L, 20), selection(92L, 3), selection(93L, 5), selection(94L, 5))))
+                .extracting(ChatPresentationResponse.WorkoutOption::name).containsExactly("걷기", "플랭크", "스트레칭");
+        verifyNoInteractions(foods, health);
+    }
+
+    @Test void oneAvailableExerciseRemainsValidAndUnknownNamesCannotBecomeInventedRoleTasks() {
+        when(masters.search("운동")).thenReturn(List.of(new ExerciseMasterSearchResponse(91L, "합성 운동 하나", ExerciseCategory.OTHER,
+                new BigDecimal("3.00"), ExerciseInputType.DURATION),
+                new ExerciseMasterSearchResponse(92L, "합성 운동 둘", ExerciseCategory.SPORTS,
+                        new BigDecimal("3.00"), ExerciseInputType.DURATION)));
+        var attempt = assembler.newAttempt(7L, null); attempt.searchWorkoutCandidates("운동");
+        assertThat(attempt.selectWorkouts(List.of(selection(91L, 5), selection(92L, 10))))
+                .singleElement().satisfies(workout -> {
+                    assertThat(workout.exerciseMasterId()).isEqualTo(91L);
+                    assertThat(workout.name()).isEqualTo("합성 운동 하나");
+                    assertThat(workout.durationMinutes()).isEqualTo(5);
+                });
+        assertThat(attempt.presentation().isValid()).isTrue();
+        verifyNoInteractions(foods, health);
+    }
+
     @Test void familyReductionNeverHidesAnInvalidIdDurationReasonOrOriginalTotal() {
         when(masters.search("걷기")).thenReturn(List.of(master(91L, "걷기"), master(92L, "빠른 걷기")));
         for (var input : List.of(
@@ -152,6 +190,18 @@ class ChatWorkoutPresentationAssemblerTest {
             var attempt = assembler.newAttempt(7L, null); attempt.searchWorkoutCandidates("걷기");
             assertThat(attempt.selectWorkouts(input)).isEmpty();
             assertThat(attempt.presentation()).isNull();
+        }
+        verifyNoInteractions(foods, health);
+    }
+
+    @Test void roleReductionAlsoRejectsInvalidAlternativesAndOriginalTotalsBeforeDroppingCycling() {
+        when(masters.search("운동")).thenReturn(List.of(master(91L, "걷기"), master(92L, "자전거"), master(93L, "스쿼트 운동")));
+        for (var input : List.of(List.of(selection(91L, 20), selection(92L, 0)),
+                List.of(selection(91L, 20), selection(92L, 181)),
+                List.of(selection(91L, 120), selection(92L, 120), selection(93L, 1)),
+                List.of(selection(91L, 20), new ChatPresentationAssembler.WorkoutSelection(92L, 20, " ")))) {
+            var attempt = assembler.newAttempt(7L, null); attempt.searchWorkoutCandidates("운동");
+            assertThat(attempt.selectWorkouts(input)).isEmpty(); assertThat(attempt.presentation()).isNull();
         }
         verifyNoInteractions(foods, health);
     }
@@ -176,6 +226,7 @@ class ChatWorkoutPresentationAssemblerTest {
         return new ChatPresentationAssembler.WorkoutSelection(id, minutes, "부담 없는 운동으로 시작해 보세요.");
     }
     private static ExerciseMasterSearchResponse master(long id, String name) {
-        return new ExerciseMasterSearchResponse(id, name, ExerciseCategory.CARDIO, new BigDecimal("3.00"), ExerciseInputType.DURATION);
+        ExerciseCategory category = name.equals("스쿼트 운동") ? ExerciseCategory.STRENGTH : ExerciseCategory.CARDIO;
+        return new ExerciseMasterSearchResponse(id, name, category, new BigDecimal("3.00"), ExerciseInputType.DURATION);
     }
 }

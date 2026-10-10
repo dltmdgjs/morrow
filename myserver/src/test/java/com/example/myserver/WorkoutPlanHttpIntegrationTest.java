@@ -118,6 +118,24 @@ class WorkoutPlanHttpIntegrationTest {
         assertThat(exercises.findByMemberIdAndDateOrderByIdAsc(member.getId(), TODAY)).isEmpty();
     }
 
+    @Test void previouslyStoredWalkingAndCyclingCardsAndPlansAreNotRefilteredByTheGenerationRolePolicy() throws Exception {
+        ExerciseMaster cycling = master("자전거", "7.0", true);
+        var oldOptions = List.of(new ChatPresentationResponse.WorkoutOption(walking.getId(), walking.getName(), 20, "기존 걷기 추천"),
+                new ChatPresentationResponse.WorkoutOption(cycling.getId(), cycling.getName(), 15, "기존 자전거 추천"),
+                new ChatPresentationResponse.WorkoutOption(stretching.getId(), stretching.getName(), 5, "기존 스트레칭 추천"));
+        Source old = source(member, TODAY, oldOptions, "이전 버전 추천");
+        var created = create(old.messageId(), TODAY);
+        assertThat(created.path("plans").get(0).path("items"))
+                .extracting(item -> item.path("exerciseMasterId").asLong())
+                .containsExactly(walking.getId(), cycling.getId(), stretching.getId());
+        assertThat(created.path("plans").get(0).path("totalMinutes").asInt()).isEqualTo(40);
+        assertThat(create(old.messageId(), TODAY)).isEqualTo(created);
+        assertThat(read(TODAY)).isEqualTo(created);
+        var stored = com.example.myserver.service.ChatPresentationCodec.decode(messages.findById(old.messageId()).orElseThrow().getPresentationJson());
+        assertThat(stored.blocks().get(0).workouts()).isEqualTo(oldOptions);
+        assertThat(exercises.findByMemberIdAndDateOrderByIdAsc(member.getId(), TODAY)).isEmpty();
+    }
+
     @Test void checkingWritesThePlannedDurationWithServerCaloriesExactlyOnceAndNormalRecordRewards() throws Exception {
         weight(member);
         var created = create(source(member, TODAY, options(), "합성 추천").messageId(), TODAY);
