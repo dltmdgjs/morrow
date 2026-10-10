@@ -120,6 +120,25 @@ class GooglePlacesClientTest {
         assertThat(requests.get()).isEqualTo(1);
     }
 
+    @Test void supplementalSearchUsesOnlyClosedTypesSameRadiusAndFiltersUnroundedOutsideAndDuplicates() throws Exception {
+        payload = json.writeValueAsString(Map.of("places", List.of(placeAtDistance("inside", 99.6),
+                placeAtDistance("inside", 80), placeAtDistance("outside", 100.4))));
+        var location = new NearbyRestaurantsRequest(new BigDecimal("37.5"), new BigDecimal("127"), 100, 8, 1);
+        var result = client(true, "fixture", Duration.ofSeconds(2)).searchRelatedRecommendationCandidates(location,
+                List.of("korean_restaurant", "japanese_restaurant"));
+        assertThat(result.restaurants()).extracting(item -> item.placeId()).containsExactly("inside");
+        var body = json.readTree(requestBody.get());
+        assertThat(body.path("includedTypes").get(0).asText()).isEqualTo("korean_restaurant");
+        assertThat(body.path("includedTypes").get(1).asText()).isEqualTo("japanese_restaurant");
+        assertThat(body.path("maxResultCount").asInt()).isEqualTo(20);
+        assertThat(body.path("locationRestriction").path("circle").path("radius").asInt()).isEqualTo(100);
+        assertThat(body.size()).isEqualTo(5); assertThat(body.has("mealGuidanceConsentVersion")).isFalse();
+        assertThat(requests.get()).isEqualTo(1);
+        assertThatThrownBy(() -> client(true, "fixture", Duration.ofSeconds(2)).searchRelatedRecommendationCandidates(location, List.of("AI free text")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(requests.get()).isEqualTo(1);
+    }
+
     @Test void recommendationSearchPreservesEverySelectedRadiusWithoutExpandingOrRepeatingRequests() throws Exception {
         for (int radius : List.of(100, 300, 500, 1000, 1500, 3000, 5000)) {
             int before = requests.get();

@@ -107,7 +107,6 @@ public final class MenuComparisonLayoutTest {
     @Test public void previewAndLegacyMenusRemainVisibleButCannotBeCompared() {
         for (boolean preview : new boolean[]{false, true}) {
             try (ActivityScenario<NearbyRestaurantsActivity> host = show(fixture(preview, false))) {
-                onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo()).check(matches(isNotEnabled()));
                 host.onActivity(activity -> {
                     NearbyRestaurantsActivity.NearbyState value = state(activity);
                     assertTrue(value.comparisonRefs().isEmpty());
@@ -117,8 +116,8 @@ public final class MenuComparisonLayoutTest {
                     assertNotNull(findText(activity.getWindow().getDecorView(), "탄수화물 미확인 · 단백질 25.5 g · 지방 미확인"));
                     assertNotNull(findText(activity.getWindow().getDecorView(), "메뉴 출처 보기"));
                     if (preview) assertNotNull(findTag(activity.getWindow().getDecorView(), "menu-development-preview"));
-                    String status = ((TextView) findTag(activity.getWindow().getDecorView(), "restaurant-menu-comparison-status")).getText().toString();
-                    assertTrue(status.contains(preview ? "사용 검토 중인 개발용 자료" : "메뉴 자료는 연결되어 있지만"));
+                    assertNull(findTag(activity.getWindow().getDecorView(), "restaurant-menu-comparison"));
+                    assertNotNull(findTag(activity.getWindow().getDecorView(), "restaurant-meal-guidance"));
                     assertNull(findTag(activity.getWindow().getDecorView(), "menu-comparison-priority"));
                 });
                 assertNoLocationOrProviderRequest(host);
@@ -209,12 +208,10 @@ public final class MenuComparisonLayoutTest {
         for (com.google.gson.JsonElement item : data.getAsJsonArray("restaurants"))
             item.getAsJsonObject().add("recommendedMenus", new JsonArray());
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
-            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo()).check(matches(isNotEnabled()));
             host.onActivity(activity -> {
-                String message = ((TextView) findTag(activity.getWindow().getDecorView(), "restaurant-menu-comparison-status")).getText().toString();
-                assertTrue(message.contains("이번 검색 결과에 연결된 메뉴 자료가 없어요"));
-                assertTrue(message.contains("Google Maps의 메뉴 정보와는 별도로"));
-                assertFalse(message.contains("식당에 메뉴가 없"));
+                assertNull(findTag(activity.getWindow().getDecorView(), "restaurant-menu-comparison"));
+                assertNotNull(findTag(activity.getWindow().getDecorView(), "restaurant-meal-guidance"));
+                assertNull(findText(activity.getWindow().getDecorView(), "메뉴별 영양 정보가 확인되지 않았어요."));
                 assertEquals(2, state(activity).result.places.size());
             });
             assertNoLocationOrProviderRequest(host);

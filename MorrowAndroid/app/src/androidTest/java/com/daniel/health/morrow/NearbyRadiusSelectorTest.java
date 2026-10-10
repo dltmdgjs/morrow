@@ -22,6 +22,8 @@ import androidx.test.core.app.ActivityScenario;
 import androidx.test.espresso.UiController;
 import androidx.test.espresso.ViewAction;
 import androidx.test.espresso.action.GeneralSwipeAction;
+import androidx.test.espresso.action.GeneralClickAction;
+import androidx.test.espresso.action.Tap;
 import androidx.test.espresso.action.Press;
 import androidx.test.espresso.action.Swipe;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -423,9 +425,12 @@ public final class NearbyRadiusSelectorTest {
             @Override public Matcher<View> getConstraints() { return isDisplayed(); }
             @Override public String getDescription() { return "tap the inline radius stop " + NearbySearchRadius.label(METERS[index]); }
             @Override public void perform(UiController controller, View view) {
-                long down = SystemClock.uptimeMillis();
-                inject(controller, view, down, MotionEvent.ACTION_DOWN, index, 0);
-                inject(controller, view, down, MotionEvent.ACTION_UP, index, 0);
+                // Espresso's click keeps down/up timing coherent on a busy emulator. Waiting
+                // for idleness between manually injected events could cancel an otherwise valid tap.
+                new GeneralClickAction(Tap.SINGLE, target -> {
+                    int[] origin = new int[2]; target.getLocationOnScreen(origin);
+                    return new float[]{origin[0] + stopX(target, index), origin[1] + trackY(target)};
+                }, Press.FINGER, android.view.InputDevice.SOURCE_TOUCHSCREEN, MotionEvent.BUTTON_PRIMARY).perform(controller, view);
                 controller.loopMainThreadUntilIdle();
             }
         });
