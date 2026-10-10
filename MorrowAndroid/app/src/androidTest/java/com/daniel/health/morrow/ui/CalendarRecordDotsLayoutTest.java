@@ -174,6 +174,7 @@ public final class CalendarRecordDotsLayoutTest {
     @Test public void dismissCancelsPendingAndReopeningLoadsFreshFactsBeforeApplyingOnce() {
         try (Fixture fixture = new Fixture(SELECTED, 1f)) {
             fixture.host.onActivity(activity -> fixture.dialog.dismiss());
+            idle(); // Android posts the dismiss callback; observe its cancellation after the UI queue settles.
             assertTrue(fixture.loader.calls.get(0).cancelled);
             fixture.reply(0, combinations());
             fixture.host.onActivity(activity -> {

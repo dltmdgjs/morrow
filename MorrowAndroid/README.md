@@ -20,7 +20,7 @@
 - 식사·활동·체중 날짜별 서버 조회·생성·수정·삭제.
 - 음식 검색 → 양 입력 → 서버 영양 계산, 수동 영양 입력.
 - 운동 검색 → 시간 → 근거 체중과 소모량 추정 → 저장.
-- 7일·30일 체중 추세, 기록한 날의 평균 칼로리, 날짜별 빈 기록.
+- 7일·30일 부드러운 체중 추세와 날짜별 섭취·운동 소모 비교 막대, 기간 합계·기록한 날의 평균 칼로리.
 - 오늘의 실천 요청·상세·종류별 기록 진입·완료 확인·지연 시 복구.
 - 목표 대비 실제 열량·탄단지 섭취 게이지, 기록된 운동 소모량을 반영한 남은 섭취 칼로리, 상단 기록 연속 일수, 커스텀 달력·선택·토글·하단 탐색.
 - 기록 화면의 최근 7일 날짜줄·월간 달력에 식사·운동·체중 기록 점과 색상 범례 표시.
@@ -147,6 +147,25 @@ adb shell am instrument -w -r \
 ```bash
 adb shell am instrument -w -r \
   -e class com.daniel.health.morrow.ui.CalendarRecordDotsLayoutTest,com.daniel.health.morrow.CalendarNavigationIconTest,com.daniel.health.morrow.LiveStateGuardTest,com.daniel.health.morrow.HomeCalorieBalanceLayoutTest,com.daniel.health.morrow.HomeMacroIntakeLayoutTest \
+  com.daniel.health.morrow.e2e.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### 통계 · 체중 곡선과 칼로리 비교
+
+`최근 7일`·`최근 30일` 통계는 두 카드로 표시합니다. 체중 카드는 마지막 측정값·측정일·기간의 처음 기록 대비 변화량과 부드러운 곡선을 보여줍니다. 점은 실제 측정한 날짜에만 표시하며, 중간의 빈 날짜는 앞뒤 기록을 연결합니다. 곡선은 실제 두 측정값 사이를 벗어나지 않도록 제한하고, 처음·마지막 기록 바깥의 빈 날짜에는 선을 연장하지 않습니다. 연결선은 시각적인 추이이며 빈 날짜의 체중을 생성하거나 저장하지 않습니다. 기록이 한 개면 점만, 없으면 `체중 기록 없음`을 표시합니다.
+
+칼로리 카드는 같은 날짜의 **섭취(파랑)·기록된 운동 소모(청록)** 막대를 나란히 배치합니다. 두 막대는 0부터 시작하는 공통 kcal 눈금을 사용합니다. 기간 합계와 색상 범례를 함께 표시하며, 막대를 누르면 선택한 날짜의 정확한 두 값을 볼 수 있습니다. 키보드 좌우 이동과 화면 읽기의 이전·다음 날짜 선택도 지원합니다. 운동 소모는 저장된 운동 기록의 합계이고 기초대사량이나 하루 총에너지 소비량이 아닙니다. 기존 `기록일 평균` 카드도 유지합니다.
+
+기존 `GET /api/members/{memberId}/statistics?startDate=...&endDate=...`의 `weights`·`dailyCaloriesIntake`·`dailyCaloriesBurned`를 날짜로 정렬합니다. 선택 기간과 응답 기간이 다르거나 값·날짜·중복이 잘못된 응답은 그래프에 사용하지 않습니다. 서버가 반환한 실제 0은 0으로 유지하고, 빠진 칼로리는 `미확인`으로 구분합니다. 기간의 모든 날짜가 확인된 경우에만 합계를 표시합니다. 칼로리 기록이 모두 확인된 0일 때만 그래프 중앙에 `0 kcal`를 표시합니다. 서버 API·DB·실행 중 서버는 변경하지 않습니다.
+
+2026-10-08 검증: 전체 Android 단위 **369개 통과**, 격리 에뮬레이터 **21개 통과**(통계 6·달력 6·상태 가드 2·홈 남은 칼로리 3·가로 영양소 4), debug/e2e/AndroidTest APK 빌드 성공, `lintDebug` 오류 0개·기존 경고 12개입니다. 날짜 정렬·윤년/연도 경계·기간 불일치·숫자/중복 검증, 빠진 체중의 연결·측정 점 유지·곡선의 과도한 굴곡 방지, 동일 kcal의 동일 막대 높이·0/미확인 구분·작은 값의 정확한 눈금·터치/키보드/화면 읽기 날짜 선택을 검사했습니다. 실제 화면 구성요소를 320dp/일반·1.8배 글씨에서 검사하고 7일·30일 차트와 선택 날짜 상세 행의 합성 캡처를 대조했습니다. 달력 닫힘 회귀 검사는 Android의 비동기 닫힘 콜백을 기다린 뒤 요청 취소 여부를 확인하도록 보완했으며, 앱의 달력 동작은 변경하지 않았습니다. 기존 백엔드 통계 계약 검사 **3개 통과**: 테스트 JVM의 H2 메모리 DB에서 날짜별 식사·운동 합계, 빈 기간의 0 시계열, 삭제한 체중의 통계 제외를 확인했습니다. 이는 실제 계정·HTTP·MySQL End-to-End 검증이 아니며 본 앱 설치·데이터 삭제·운영 서버 재시작·기기 전역 설정 변경은 하지 않았습니다.
+
+debug 검사와 e2e 빌드는 앞 절처럼 분리합니다. 격리 e2e/검사 APK를 설치한 뒤 아래 선택 검사로 차트와 기존 홈·달력 상태를 확인할 수 있습니다. 선택적 `statisticsChartsScreenshots=true`는 합성 7일·30일/320dp/일반·큰 글씨 화면을 `.e2e` 앱의 임시 파일에 저장합니다. 캡처는 실제 계정의 기록이 아니며 저장소에 포함하지 않습니다.
+
+```bash
+adb shell am instrument -w -r \
+  -e class com.daniel.health.morrow.ui.StatsChartsLayoutTest,com.daniel.health.morrow.ui.CalendarRecordDotsLayoutTest,com.daniel.health.morrow.LiveStateGuardTest,com.daniel.health.morrow.HomeCalorieBalanceLayoutTest,com.daniel.health.morrow.HomeMacroIntakeLayoutTest \
+  -e statisticsChartsScreenshots true \
   com.daniel.health.morrow.e2e.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
