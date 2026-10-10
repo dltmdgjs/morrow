@@ -14,6 +14,8 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
@@ -34,6 +36,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 /** Existing natural-language chat policy/history, with a non-RAG callback allowlist and output checks. */
 @Service
 public class SpringAiConversationalGenerator {
+    private static final Logger log = LoggerFactory.getLogger(SpringAiConversationalGenerator.class);
     private static final Set<String> READ_TOOLS = Set.of("getWeightHistory", "getFoodRecords", "getExerciseRecords", "getDailyRecord", "getHealthSummary");
     private static final Set<String> VISUAL_TOOLS = Set.of("searchMealCatalog", "showMealOptions");
     private static final String MEAL_CARD_POLICY = """
@@ -182,8 +185,10 @@ public class SpringAiConversationalGenerator {
                 @Override public void onStart(ChatModelObservationContext context) { audit.increment("mainProviderCalls"); }
                 @Override public boolean supportsContext(Observation.Context context) { return context instanceof ChatModelObservationContext; }
             });
+            // With no tools, the provider defaults to no tool calls. Sending tool_choice alone
+            // is rejected by the configured model; retain the empty callbacks and execution guard.
             OpenAiChatOptions options = OpenAiChatOptions.builder().model(modelName).maxCompletionTokens(maxTokens)
-                    .toolCallbacks(List.of()).toolChoice("none").internalToolExecutionEnabled(false).build();
+                    .toolCallbacks(List.of()).internalToolExecutionEnabled(false).build();
             OpenAiChatModel model = existing.mutate().defaultOptions(options).observationRegistry(observations)
                     .retryTemplate(RetryTemplate.builder().maxAttempts(1).build()).build();
             List<Message> messages = messages("", history, decision);
@@ -209,7 +214,12 @@ public class SpringAiConversationalGenerator {
                     || !response.getResult().getOutput().getToolCalls().isEmpty()) throw new AiChatGenerationException();
             return validator.validate(response.getResult().getOutput().getText(), decision, true, audit);
         } catch (AiChatGenerationException | AiChatProviderUnavailableException known) { throw known; }
-        catch (Exception unavailable) { throw new AiChatProviderUnavailableException(unavailable); }
+        catch (Exception unavailable) {
+            var diagnostic = ProviderFailureDiagnostic.from(unavailable);
+            log.warn("Record analysis provider failure exceptionType={} status={} code={} parameter={}",
+                    diagnostic.exceptionType(), diagnostic.status(), diagnostic.code(), diagnostic.parameter());
+            throw new AiChatProviderUnavailableException(unavailable);
+        }
         finally { audit.timing("mainProviderAndToolsMs", System.nanoTime() - start); }
     }
 
