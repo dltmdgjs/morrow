@@ -11,12 +11,15 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import com.daniel.health.morrow.data.ChatPresentation;
 import com.daniel.health.morrow.data.ChatPresentation.Block;
+import com.daniel.health.morrow.data.ChatPresentation.AnalysisOption;
 import com.daniel.health.morrow.data.ChatPresentation.Meal;
 import com.daniel.health.morrow.data.ChatPresentation.Nutrition;
 import com.daniel.health.morrow.data.ChatPresentation.Point;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.Locale;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Consumer;
 import static com.daniel.health.morrow.ui.DesignUi.*;
 
@@ -27,8 +30,15 @@ public final class ChatPresentationView extends LinearLayout {
     public static final String TAG = "chat-presentation";
     private static final String[] MACROS = {"탄수화물", "단백질", "지방"};
     private static final int[] COLORS = {BLUE, 0xFF538F88, 0xFFC88F5B};
+    private final List<View> analysisChoices = new ArrayList<>();
+    private boolean analysisEnabled;
     public ChatPresentationView(Context context, ChatPresentation presentation, Consumer<Meal> recordMeal) {
+        this(context, presentation, recordMeal, null);
+    }
+    public ChatPresentationView(Context context, ChatPresentation presentation, Consumer<Meal> recordMeal,
+                                Consumer<AnalysisOption> analyzeRecords) {
         super(context); setTag(TAG); setOrientation(VERTICAL);
+        analysisEnabled = analyzeRecords != null;
         if (presentation == null) return;
         for (Block block : presentation.blocks) {
             LinearLayout card = column(context);
@@ -36,13 +46,45 @@ public final class ChatPresentationView extends LinearLayout {
             card.setPadding(dp(context, 14), dp(context, 14), dp(context, 14), dp(context, 14));
             card.setBackground(round(context, WHITE, 18, LINE));
             String title = block.title.isEmpty() ? block.type == ChatPresentation.Type.MEAL_OPTIONS ? "다음 식사 후보"
-                    : block.type == ChatPresentation.Type.ENERGY_TREND ? "기록 비교" : "섭취 기록" : block.title;
+                    : block.type == ChatPresentation.Type.ENERGY_TREND ? "기록 비교"
+                    : block.type == ChatPresentation.Type.RECORD_ANALYSIS_OPTIONS ? "분석할 기간을 선택하세요" : "섭취 기록" : block.title;
             add(card, text(context, title, 15, INK, true), 0);
-            add(card, text(context, dates(block), 11, MUTED, false), 6);
+            if (block.type != ChatPresentation.Type.RECORD_ANALYSIS_OPTIONS) add(card, text(context, dates(block), 11, MUTED, false), 6);
             if (block.type == ChatPresentation.Type.NUTRIENT_PROGRESS) daily(card, block);
             else if (block.type == ChatPresentation.Type.ENERGY_TREND) trend(card, block);
-            else meals(card, block, recordMeal);
+            else if (block.type == ChatPresentation.Type.MEAL_OPTIONS) meals(card, block, recordMeal);
+            else analysis(card, block, analyzeRecords);
             add(this, card, getChildCount() == 0 ? 0 : 10);
+        }
+    }
+    /** The owner synchronizes these controls with its current room's sending/pending state. */
+    public void setAnalysisEnabled(boolean enabled) {
+        analysisEnabled = enabled;
+        for (View choice : analysisChoices) { choice.setEnabled(enabled); choice.setAlpha(enabled ? 1 : .42f); }
+    }
+    private void analysis(LinearLayout card, Block block, Consumer<AnalysisOption> callback) {
+        for (AnalysisOption option : block.analysisOptions) {
+            LinearLayout button = row(getContext()); button.setTag("chat-analysis-" + option.period.name());
+            button.setPadding(dp(getContext(), 12), dp(getContext(), 12), dp(getContext(), 12), dp(getContext(), 12));
+            button.setMinimumHeight(dp(getContext(), 70)); button.setBackground(round(getContext(), BG, 13, 0));
+            LinearLayout labels = column(getContext());
+            add(labels, text(getContext(), option.label, 14, INK, true), 0);
+            String range = option.startDate.equals(option.endDate) ? option.startDate.toString()
+                    : String.format(Locale.KOREA, "%s – %s", option.startDate, option.endDate);
+            add(labels, text(getContext(), range, 10, MUTED, false), 6);
+            button.addView(labels, new LayoutParams(0, -2, 1));
+            IconView arrow = new IconView(getContext(), "arrow", BLUE);
+            arrow.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LayoutParams icon = new LayoutParams(dp(getContext(), 16), dp(getContext(), 16)); icon.leftMargin = dp(getContext(), 8);
+            button.addView(arrow, icon);
+            button.setContentDescription(option.label + ", " + range);
+            button.setClickable(true); button.setFocusable(true); button.setEnabled(callback != null);
+            button.setOnClickListener(unused -> {
+                if (!analysisEnabled || !button.isEnabled() || callback == null) return;
+                setAnalysisEnabled(false); // One selection per pending send, including stale detached controls.
+                callback.accept(option);
+            });
+            analysisChoices.add(button); add(card, button, 10);
         }
     }
     private void daily(LinearLayout card, Block block) {

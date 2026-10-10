@@ -5,6 +5,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import java.math.BigDecimal;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -15,7 +16,8 @@ import java.util.TreeMap;
 /** Optional, versioned assistant snapshot. Never extracts nutrition from answer prose. */
 public final class ChatPresentation {
     public static final int VERSION = 1;
-    public enum Type { NUTRIENT_PROGRESS, ENERGY_TREND, MEAL_OPTIONS }
+    public enum Type { NUTRIENT_PROGRESS, ENERGY_TREND, MEAL_OPTIONS, RECORD_ANALYSIS_OPTIONS }
+    public enum AnalysisPeriod { TODAY, WEEK, MONTH }
     public final List<Block> blocks;
     private ChatPresentation(List<Block> blocks) { this.blocks = Collections.unmodifiableList(blocks); }
     public boolean available() { return !blocks.isEmpty(); }
@@ -69,6 +71,16 @@ public final class ChatPresentation {
         }
     }
 
+    /** Explicit server-supplied action. Dates and prompt are retained as the message snapshot. */
+    public static final class AnalysisOption {
+        public final AnalysisPeriod period;
+        public final String label, prompt;
+        public final LocalDate startDate, endDate;
+        private AnalysisOption(AnalysisPeriod period, String label, LocalDate start, LocalDate end, String prompt) {
+            this.period = period; this.label = label; startDate = start; endDate = end; this.prompt = prompt;
+        }
+    }
+
     public static final class Block {
         public final Type type;
         public final String title;
@@ -76,11 +88,13 @@ public final class ChatPresentation {
         public final Nutrition consumed, targets;
         public final List<Point> points;
         public final List<Meal> meals;
+        public final List<AnalysisOption> analysisOptions;
         private Block(Type type, String title, LocalDate start, LocalDate end, Nutrition consumed,
-                      Nutrition targets, List<Point> points, List<Meal> meals) {
+                      Nutrition targets, List<Point> points, List<Meal> meals, List<AnalysisOption> options) {
             this.type = type; this.title = title; startDate = start; endDate = end;
             this.consumed = consumed; this.targets = targets;
             this.points = Collections.unmodifiableList(points); this.meals = Collections.unmodifiableList(meals);
+            analysisOptions = Collections.unmodifiableList(options);
         }
     }
 
@@ -110,6 +124,7 @@ public final class ChatPresentation {
         Nutrition targets = new Nutrition(object(value, "targets"));
         String title = text(value, "title", 100);
         List<Point> points = new ArrayList<>(); List<Meal> meals = new ArrayList<>();
+        List<AnalysisOption> options = new ArrayList<>();
         if (type == Type.NUTRIENT_PROGRESS) {
             if (!start.equals(end) || !consumed.hasKnownValue()) return null;
         } else if (type == Type.ENERGY_TREND) {
@@ -125,7 +140,7 @@ public final class ChatPresentation {
             // Fill only the date axis, never missing measurements.
             for (LocalDate day = start; !day.isAfter(end); day = day.plusDays(1))
                 points.add(byDate.containsKey(day) ? byDate.get(day) : new Point(day, null));
-        } else {
+        } else if (type == Type.MEAL_OPTIONS) {
             if (!start.equals(end)) return null;
             JsonArray rows = array(value, "meals");
             if (rows == null || rows.size() == 0 || rows.size() > 3) return null;
@@ -143,8 +158,32 @@ public final class ChatPresentation {
                         text(meal, "reason", 400), text(meal, "sourceLabel", 180)));
             }
             if (meals.isEmpty()) return null;
+        } else {
+            JsonArray rows = array(value, "analysisOptions");
+            if (rows == null || rows.size() != 3) return null;
+            List<AnalysisPeriod> seen = new ArrayList<>();
+            LocalDate earliest = end;
+            for (JsonElement row : rows) {
+                if (!row.isJsonObject()) return null;
+                JsonObject option = row.getAsJsonObject();
+                AnalysisPeriod period = AnalysisPeriod.valueOf(plain(option, "period", 10));
+                LocalDate first = date(option, "startDate"), last = date(option, "endDate");
+                String label = plain(option, "label", 100), prompt = plain(option, "prompt", 2000);
+                if (seen.contains(period) || first == null || last == null || last.isBefore(first)
+                        || ChronoUnit.DAYS.between(first, last) > 30 || label.isEmpty() || prompt.isEmpty()
+                        || first.isBefore(start) || !last.equals(end)
+                        || !prompt.equals(first + "부터 " + last + "까지 식사와 운동 기록을 분석해줘.")
+                        || period == AnalysisPeriod.TODAY && !first.equals(last)
+                        || period == AnalysisPeriod.WEEK && (first.getDayOfWeek() != DayOfWeek.MONDAY
+                            || ChronoUnit.DAYS.between(first, last) > 6)
+                        || period == AnalysisPeriod.MONTH && (first.getDayOfMonth() != 1
+                            || first.getMonth() != last.getMonth() || first.getYear() != last.getYear())) return null;
+                if (first.isBefore(earliest)) earliest = first;
+                seen.add(period); options.add(new AnalysisOption(period, label, first, last, prompt));
+            }
+            if (!earliest.equals(start)) return null;
         }
-        return new Block(type, title, start, end, consumed, targets, points, meals);
+        return new Block(type, title, start, end, consumed, targets, points, meals, options);
     }
 
     private static JsonObject object(JsonObject value, String key) {
@@ -159,6 +198,14 @@ public final class ChatPresentation {
         JsonElement element = value == null ? null : value.get(key);
         if (element == null || !element.isJsonPrimitive() || !element.getAsJsonPrimitive().isString()) return "";
         String text = element.getAsString().trim(); return text.length() <= maximum ? text : "";
+    }
+    private static String plain(JsonObject value, String key, int maximum) {
+        JsonElement element = value == null ? null : value.get(key);
+        if (element == null || !element.isJsonPrimitive() || !element.getAsJsonPrimitive().isString()) return "";
+        String raw = element.getAsString();
+        if (raw.trim().isEmpty() || raw.length() > maximum || raw.codePoints().anyMatch(Character::isISOControl)) return "";
+        // Do not trim or rewrite a server-supplied action when the user selects it.
+        return raw;
     }
     private static boolean bool(JsonObject value, String key) {
         JsonElement element = value == null ? null : value.get(key);

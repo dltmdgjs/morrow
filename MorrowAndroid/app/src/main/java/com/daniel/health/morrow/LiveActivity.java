@@ -289,7 +289,7 @@ public final class LiveActivity extends AppCompatActivity {
         LinearLayout shortcuts=column(this);shortcuts.setTag("coach-quick-actions");
         LinearLayout grid=row(this);quick(grid,"activity","운동 추천","오늘 할 운동","오늘 기록과 건강 목표를 참고해서 할 수 있는 운동을 추천해줘.",false);
         quick(grid,"meal","식단 추천","다음 식사 메뉴","오늘 섭취 기록을 참고해서 다음 식사 메뉴를 추천해줘.",true);shortcuts.addView(grid);
-        LinearLayout grid2=row(this);quick(grid2,"trend","영양소 분석","오늘 섭취량 확인","오늘 영양소 섭취를 분석해줘. 기록된 수치와 권장 사항을 구분해줘.",false);
+        LinearLayout grid2=row(this);quick(grid2,"trend","기록 분석","식사·운동 기록 확인","식사와 운동 기록을 분석해줘.",false).setTag("coach-record-analysis-button");
         LinearLayout nearby=quickCard("pin","주변 식당","지도에서 찾기",()->startActivity(new Intent(this,NearbyRestaurantsActivity.class)));LinearLayout.LayoutParams p=weighted();p.leftMargin=d(10);grid2.addView(nearby,p);add(shortcuts,grid2,10);add(page,shortcuts,18);
         mission(page);
     }
@@ -309,7 +309,7 @@ public final class LiveActivity extends AppCompatActivity {
     }
     private void updateChatRooms(){if(chatRoomsView!=null)chatRoomsView.update(state.rooms,state.roomsLoading,state.roomsHaveMore,state.roomsError,state.creatingRoom);}
     private void dismissChatRooms(){BottomSheetDialog old=chatRoomsDialog;chatRoomsDialog=null;chatRoomsView=null;if(old!=null)old.dismiss();}
-    private void quick(LinearLayout parent,String icon,String title,String sub,String prompt,boolean margin){LinearLayout card=quickCard(icon,title,sub,()->{state.newChat();sendChat(prompt);});LinearLayout.LayoutParams p=weighted();p.leftMargin=margin?d(10):0;parent.addView(card,p);}
+    private LinearLayout quick(LinearLayout parent,String icon,String title,String sub,String prompt,boolean margin){LinearLayout card=quickCard(icon,title,sub,()->{if(state.chatSending || state.chatLoading || state.pendingUserId!=null || state.creatingRoom)return;state.newChat();sendChat(prompt);});LinearLayout.LayoutParams p=weighted();p.leftMargin=margin?d(10):0;parent.addView(card,p);return card;}
     private LinearLayout quickCard(String icon,String title,String sub,Runnable action){LinearLayout card=card(WHITE,16);card.addView(new IconView(this,icon,BLUE),new LinearLayout.LayoutParams(d(22),d(22)));add(card,t(title,15,INK,true),12);add(card,t(sub,11,MUTED,false),6);click(card,title,action);return card;}
     private void chatHeader(LinearLayout shell){LinearLayout bar=row(this);bar.setPadding(d(12),d(4),d(12),d(4));bar.setBackgroundColor(BG);bar.addView(iconButton("back","코치로 돌아가기",this::leaveChat),new LinearLayout.LayoutParams(d(48),d(48)));TextView title=t(state.roomTitle,16,INK,true);title.setMaxLines(1);title.setEllipsize(TextUtils.TruncateAt.END);bar.addView(title,weighted());bar.addView(iconButton("plus","새 채팅",()->{if(!state.draft.isEmpty())ConfirmSheet.show(this,"새 채팅을 시작할까요?","입력 중인 내용은 지워집니다.","새 채팅","취소",false,state::newChat);else state.newChat();}),new LinearLayout.LayoutParams(d(48),d(48)));shell.addView(bar);}
     private void conversation(LinearLayout page){
@@ -317,7 +317,12 @@ public final class LiveActivity extends AppCompatActivity {
         if(state.messages.isEmpty() && !state.chatLoading){add(page,t("무엇을 도와드릴까요?",24,INK,true),24);add(page,t("질문마다 채팅이 저장됩니다.\n건강 기록은 이 계정의 데이터만 참고합니다.",13,MUTED,false),12);add(page,link("오늘 운동 추천",()->sendChat("오늘 할 운동을 추천해줘.")),20);add(page,link("오늘 식단 추천",()->sendChat("오늘 기록을 참고해서 식단을 추천해줘.")),4);add(page,link("주변 식당 찾기",()->startActivity(new Intent(this,NearbyRestaurantsActivity.class))),4);}
         for(JsonObject message:state.messages){boolean user="USER".equals(str(message,"role"));LinearLayout wrap=column(this);wrap.setTag("chat-message-"+id(message));if(user){TextView bubble=t(str(message,"content"),15,WHITE,false);bubble.setTextIsSelectable(true);bubble.setPadding(d(15),d(12),d(15),d(12));bubble.setBackground(round(this,BLUE,18,0));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.gravity=Gravity.END;p.leftMargin=d(36);wrap.addView(bubble,p);}else{wrap.addView(t("코치",11,MUTED,true));long assistantId=id(message);
             ChatPresentation visual=ChatPresentation.parse(object(message,"presentation"));
-            if(!visual.blocks.isEmpty())add(wrap,new ChatPresentationView(this,visual,this::prepareMealRecord),10);
+            if(!visual.blocks.isEmpty()){
+                int session=state.chatSession();Long room=state.roomId;
+                ChatPresentationView graphics=new ChatPresentationView(this,visual,this::prepareMealRecord,option->{if(state.chatOpen && state.chatSession()==session && room!=null && room.equals(state.roomId))sendChat(option.prompt);});
+                graphics.setAnalysisEnabled(state.chatOpen && !state.chatSending && !state.chatLoading && state.pendingUserId==null && !state.creatingRoom);
+                add(wrap,graphics,10);
+            }
             add(wrap,new CoachAnswerView(this,str(message,"content"),state.exerciseGuides(assistantId),()->state.retryExerciseGuides(assistantId)),7);
         }add(page,wrap,16);
             if(user && "FAILED".equals(str(message,"responseStatus")))add(page,link("답변 다시 요청",()->state.retryChat(id(message))),6);}
