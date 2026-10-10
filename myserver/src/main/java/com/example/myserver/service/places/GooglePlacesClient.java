@@ -32,8 +32,10 @@ import java.util.concurrent.TimeUnit;
 public class GooglePlacesClient {
     static final URI ENDPOINT = URI.create("https://places.googleapis.com/v1/places:searchNearby");
     static final int MAX_RECOMMENDATION_CANDIDATES = 20;
+    static final int MAX_METADATA_BYTES = 512 * 1024;
     // Ratings/count trigger Nearby Search Enterprise; photo bytes are separately requested on demand.
-    static final String FIELDS = "places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri,places.attributions,places.types,places.rating,places.userRatingCount,places.photos";
+    // Keep photo attribution/link fields, but omit unused dimensions and author-avatar URLs.
+    static final String FIELDS = "places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri,places.attributions,places.types,places.rating,places.userRatingCount,places.photos.name,places.photos.authorAttributions.displayName,places.photos.authorAttributions.uri,places.photos.googleMapsUri";
     private final ObjectMapper json;
     private final boolean enabled;
     private final String apiKey;
@@ -88,7 +90,7 @@ public class GooglePlacesClient {
             HttpResponse<byte[]> response;
             try { response = pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS); }
             catch (Exception failure) { pending.cancel(true); throw failure; }
-            if (response.statusCode() != 200 || response.body().length > 262144) throw new PlacesUnavailableException();
+            if (response.statusCode() != 200 || response.body().length > MAX_METADATA_BYTES) throw new PlacesUnavailableException();
             JsonNode root = json.readTree(response.body());
             if (root == null || !root.isObject() || root.has("places") && !root.get("places").isArray()) throw new PlacesUnavailableException();
             List<Restaurant> results = new ArrayList<>();
