@@ -1,20 +1,31 @@
 package com.daniel.health.morrow.ui;
 
 import android.annotation.SuppressLint;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.res.ColorStateList;
 import android.graphics.Rect;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewTreeObserver;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.ImageButton;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import androidx.core.graphics.Insets;
+import androidx.core.view.OneShotPreDrawListener;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleEventObserver;
 import androidx.lifecycle.LifecycleOwner;
@@ -46,6 +57,7 @@ public final class InlineExerciseVideoView extends FrameLayout {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExerciseThumbnailView thumbnail;
     private final PlayerView playerView;
+    private final ImageButton fullscreenButton;
     private final View loading;
     private final LinearLayout errorPanel;
     private final TextView errorText;
@@ -53,7 +65,13 @@ public final class InlineExerciseVideoView extends FrameLayout {
     private final PlayerFactory playerFactory;
     private final LifecycleOwner lifecycleOwner;
     private final String videoUrl;
+    private final int index;
     private Player player;
+    private Dialog fullscreenDialog;
+    private PlayerView fullscreenPlayerView;
+    private FrameLayout fullscreenRoot;
+    private OneShotPreDrawListener inlineRestoreDraw;
+    private boolean awaitingInlineLayout;
     private long playbackPosition;
     private boolean observingLifecycle;
     private ViewTreeObserver observedTree;
@@ -79,6 +97,7 @@ public final class InlineExerciseVideoView extends FrameLayout {
     InlineExerciseVideoView(Context context, ExerciseGuides.Exercise exercise, int index, PlayerFactory factory) {
         super(context);
         playerFactory = factory;
+        this.index = index;
         lifecycleOwner = lifecycleOwner(context);
         videoUrl = ExerciseMediaUrls.videoUrl(exercise.videoUrl);
         setTag("exercise-inline-video-" + index);
@@ -92,6 +111,8 @@ public final class InlineExerciseVideoView extends FrameLayout {
         playerView.setControllerHideOnTouch(true);
         playerView.setVisibility(GONE);
         addView(playerView, new LayoutParams(-1, -1));
+        fullscreenButton = configureFullscreenButton(playerView, false);
+        fullscreenButton.setEnabled(false);
 
         thumbnail = new ExerciseThumbnailView(context, exercise, index);
         thumbnail.setOnClickListener(unused -> playInPlace());
@@ -149,6 +170,7 @@ public final class InlineExerciseVideoView extends FrameLayout {
         observedTree = getViewTreeObserver();
         observedTree.addOnScrollChangedListener(scrollObserver);
         observedTree.addOnGlobalLayoutListener(layoutObserver);
+        if (awaitingInlineLayout) awaitInlineLayout();
         scheduleVisibilityCheck();
     }
 
@@ -162,6 +184,10 @@ public final class InlineExerciseVideoView extends FrameLayout {
             observedTree.removeOnGlobalLayoutListener(layoutObserver);
         }
         observedTree = null;
+        if (inlineRestoreDraw != null) {
+            inlineRestoreDraw.removeListener();
+            inlineRestoreDraw = null;
+        }
         main.removeCallbacks(visibilityCheck);
         // LiveActivity may reparent the same answer during one render. Real navigation still releases.
         main.removeCallbacks(detachedCleanup);
@@ -193,7 +219,7 @@ public final class InlineExerciseVideoView extends FrameLayout {
                 @Override public void onPlaybackStateChanged(int state) {
                     if (player != created) return;
                     loading.setVisibility(state == Player.STATE_BUFFERING ? VISIBLE : GONE);
-                    if (state == Player.STATE_ENDED) setKeepScreenOn(false);
+                    if (state == Player.STATE_ENDED) updateKeepScreenOn(false);
                 }
                 @Override public void onPlayWhenReadyChanged(boolean ready, int reason) {
                     if (player != created || !ready) return;
@@ -203,7 +229,7 @@ public final class InlineExerciseVideoView extends FrameLayout {
                 @Override public void onIsPlayingChanged(boolean playing) {
                     if (player != created) return;
                     if (playing && !canPlay()) { suspendPlayback(); return; }
-                    setKeepScreenOn(playing);
+                    updateKeepScreenOn(playing);
                 }
                 @Override public void onPlayerError(PlaybackException failure) {
                     if (player != created) return;
@@ -212,6 +238,7 @@ public final class InlineExerciseVideoView extends FrameLayout {
                 }
             });
             playerView.setPlayer(created);
+            fullscreenButton.setEnabled(true);
             playerView.setVisibility(VISIBLE);
             thumbnail.setVisibility(GONE);
             loading.setVisibility(VISIBLE);
@@ -236,9 +263,18 @@ public final class InlineExerciseVideoView extends FrameLayout {
     }
 
     private boolean canPlay() {
-        if (!isAttachedToWindow() || !isShown() || getWindowVisibility() != VISIBLE
-                || lifecycleOwner == null
+        if (!isAttachedToWindow() || lifecycleOwner == null
                 || !lifecycleOwner.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED)) return false;
+        // Fullscreen is a different window. The underlying chat may scroll out of view while
+        // its visible Dialog continues playing; true detachment/lifecycle pause still releases.
+        if (fullscreenDialog != null) {
+            return fullscreenDialog.isShowing() && fullscreenPlayerView != null
+                    && fullscreenPlayerView.isShown() && fullscreenRoot.getWindowVisibility() == VISIBLE;
+        }
+        if (!isShown() || getWindowVisibility() != VISIBLE) return false;
+        // A restored card can be attached to a newly rebuilt but not-yet-laid-out host. Defer
+        // only its viewport test until pre-draw; lifecycle and real detach checks remain strict.
+        if (awaitingInlineLayout) return true;
         Rect visible = new Rect();
         return getGlobalVisibleRect(visible) && visible.height() >= Math.min(dp(getContext(), 48), getHeight());
     }
@@ -257,8 +293,13 @@ public final class InlineExerciseVideoView extends FrameLayout {
     }
 
     private void releasePlayer() {
+        // Stop ownership before detaching either surface so synchronous Player callbacks cannot
+        // re-enter cleanup or attempt to resume a closing Dialog during lifecycle suspension.
         Player owned = player;
         player = null;
+        dismissFullscreen();
+        cancelInlineLayoutWait();
+        fullscreenButton.setEnabled(false);
         if (owned != null) {
             playbackPosition = owned.getPlaybackState() == Player.STATE_ENDED
                     ? 0 : Math.max(0, owned.getCurrentPosition());
@@ -267,7 +308,7 @@ public final class InlineExerciseVideoView extends FrameLayout {
             owned.release();
         }
         if (active.get() == this) active = new WeakReference<>(null);
-        setKeepScreenOn(false);
+        updateKeepScreenOn(false);
     }
 
     private void showError(String message, boolean canRetry) {
@@ -276,7 +317,127 @@ public final class InlineExerciseVideoView extends FrameLayout {
         errorText.setText(message);
         retry.setVisibility(canRetry ? VISIBLE : GONE);
         errorPanel.setVisibility(VISIBLE);
-        setKeepScreenOn(false);
+        updateKeepScreenOn(false);
+    }
+
+    private ImageButton configureFullscreenButton(PlayerView target, boolean expanded) {
+        ImageButton control = target.findViewById(R.id.exercise_video_fullscreen);
+        control.setVisibility(VISIBLE);
+        control.setTag((expanded ? "exercise-fullscreen-close-" : "exercise-inline-fullscreen-") + index);
+        control.setImageResource(expanded ? R.drawable.ic_exercise_fullscreen_collapse
+                : R.drawable.ic_exercise_fullscreen_expand);
+        control.setContentDescription(getContext().getString(expanded
+                ? R.string.exercise_video_fullscreen_collapse : R.string.exercise_video_fullscreen_expand));
+        control.setOnClickListener(unused -> {
+            if (expanded) dismissFullscreen(); else expandFullscreen();
+        });
+        return control;
+    }
+
+    private void expandFullscreen() {
+        if (player == null || fullscreenDialog != null || !canPlay()) return;
+        Dialog dialog = new Dialog(getContext(), R.style.Theme_Morrow_ExerciseVideoFullscreen);
+        FrameLayout root = new FrameLayout(dialog.getContext());
+        root.setTag("exercise-fullscreen-root");
+        root.setBackgroundColor(INK);
+        PlayerView expanded = (PlayerView) LayoutInflater.from(dialog.getContext())
+                .inflate(R.layout.exercise_video_player, root, false);
+        expanded.setTag("exercise-fullscreen-player-" + index);
+        expanded.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING);
+        expanded.setControllerHideOnTouch(true);
+        configureFullscreenButton(expanded, true);
+        root.addView(expanded, new LayoutParams(-1, -1));
+        // Apply safe areas to the visible native player, including a display cutout or transient
+        // bars revealed by a swipe. Only this Dialog's window changes; the chat window is untouched.
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
+            Insets safe = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            return insets;
+        });
+        fullscreenDialog = dialog;
+        fullscreenPlayerView = expanded;
+        fullscreenRoot = root;
+        dialog.setContentView(root);
+        dialog.setCanceledOnTouchOutside(false);
+        dialog.setOnDismissListener(unused -> finishFullscreen(dialog));
+        try {
+            Window window = dialog.getWindow();
+            if (window != null) window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                    | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+            dialog.show();
+            if (window != null) {
+                window.setLayout(-1, -1);
+                window.setBackgroundDrawable(new ColorDrawable(INK));
+                WindowCompat.setDecorFitsSystemWindows(window, false);
+                WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(window, root);
+                bars.setAppearanceLightStatusBars(false);
+                bars.setAppearanceLightNavigationBars(false);
+                bars.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                bars.hide(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime());
+                ViewCompat.requestApplyInsets(root);
+            }
+            // Keep the same Player, stream, position and play/pause state. Attaching the new video
+            // target first avoids clearing the surface unnecessarily during the transfer.
+            PlayerView.switchTargetView(player, playerView, expanded);
+            expanded.showController();
+            updateKeepScreenOn(player.isPlaying());
+        } catch (RuntimeException unavailable) {
+            dismissFullscreen();
+        }
+    }
+
+    private void dismissFullscreen() {
+        Dialog dialog = fullscreenDialog;
+        if (dialog == null) return;
+        dialog.dismiss();
+        // Also handles a failed show or a deferred OnDismiss callback. This path is idempotent.
+        finishFullscreen(dialog);
+    }
+
+    private void finishFullscreen(Dialog dialog) {
+        if (fullscreenDialog != dialog) return;
+        PlayerView expanded = fullscreenPlayerView;
+        FrameLayout root = fullscreenRoot;
+        fullscreenDialog = null;
+        fullscreenPlayerView = null;
+        fullscreenRoot = null;
+        if (player != null) awaitingInlineLayout = true;
+        if (root != null) root.setKeepScreenOn(false);
+        if (expanded != null) {
+            if (player != null) PlayerView.switchTargetView(player, expanded, playerView);
+            else expanded.setPlayer(null);
+        }
+        if (player != null) playerView.showController();
+        updateKeepScreenOn(player != null && player.isPlaying());
+        // The Dialog may have occluded a same-frame chat re-render. Measuring the restored host
+        // must precede checking its global visible rect, or a valid card is mistaken for offscreen.
+        if (player != null) awaitInlineLayout();
+    }
+
+    private void awaitInlineLayout() {
+        if (inlineRestoreDraw != null) inlineRestoreDraw.removeListener();
+        awaitingInlineLayout = true;
+        if (!isAttachedToWindow()) return;
+        inlineRestoreDraw = OneShotPreDrawListener.add(this, () -> {
+            inlineRestoreDraw = null;
+            awaitingInlineLayout = false;
+            if (player != null && isAttachedToWindow() && !canPlay()) suspendPlayback();
+        });
+        // Request a traversal even for a paused video, which produces no continuous video frames.
+        getRootView().requestLayout();
+        invalidate();
+    }
+
+    private void cancelInlineLayoutWait() {
+        if (inlineRestoreDraw != null) inlineRestoreDraw.removeListener();
+        inlineRestoreDraw = null;
+        awaitingInlineLayout = false;
+    }
+
+    private void updateKeepScreenOn(boolean playing) {
+        setKeepScreenOn(playing);
+        if (fullscreenRoot != null) fullscreenRoot.setKeepScreenOn(playing);
     }
 
     private static LifecycleOwner lifecycleOwner(Context context) {
