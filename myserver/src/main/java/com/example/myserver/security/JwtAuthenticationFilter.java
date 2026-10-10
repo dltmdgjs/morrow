@@ -28,6 +28,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             "/api/auth/login",
             "/api/auth/refresh",
             "/api/auth/logout",
+            "/api/auth/google/challenge",
+            "/api/auth/google",
             "/api/members");
 
     private final JwtTokenService tokenService;

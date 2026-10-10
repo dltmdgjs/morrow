@@ -4,6 +4,11 @@ def mapsSecrets = new Properties()
 def mapsSecretsFile = rootProject.file('secrets.properties')
 if (mapsSecretsFile.exists()) mapsSecretsFile.withInputStream { mapsSecrets.load(it) }
 def mapsKey = providers.environmentVariable('MORROW_MAPS_ANDROID_API_KEY').orElse(mapsSecrets.getProperty('MAPS_API_KEY', '')).get()
+// OAuth client IDs are public identifiers; no client secret belongs in an Android build.
+def publicGoogleWebClientId = '56745197662-n0d4kmiqiv1hr6me923cfe6o12oko8v2.apps.googleusercontent.com'
+def googleWebClientId = providers.environmentVariable('MORROW_GOOGLE_WEB_CLIENT_ID')
+        .orElse(mapsSecrets.getProperty('GOOGLE_WEB_CLIENT_ID', publicGoogleWebClientId)).get().trim()
+def quotedGoogleWebClientId = '"' + googleWebClientId.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 android {
     namespace 'com.daniel.health.morrow'
@@ -16,6 +21,8 @@ android {
         versionName '0.8.0-weight-scale'
         manifestPlaceholders = [MAPS_API_KEY: mapsKey]
         buildConfigField 'boolean', 'MAPS_CONFIGURED', mapsKey.trim().isEmpty() ? 'false' : 'true'
+        buildConfigField 'String', 'GOOGLE_WEB_CLIENT_ID', quotedGoogleWebClientId
+        buildConfigField 'boolean', 'GOOGLE_LOGIN_CONFIGURED', googleWebClientId.endsWith('.apps.googleusercontent.com') ? 'true' : 'false'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
     compileOptions {
@@ -35,6 +42,9 @@ android {
             initWith debug
             manifestPlaceholders = [MAPS_API_KEY: '']
             buildConfigField 'boolean', 'MAPS_CONFIGURED', 'false'
+            // Connected tests use a fake provider, never a real account or Google Play services.
+            buildConfigField 'String', 'GOOGLE_WEB_CLIENT_ID', '""'
+            buildConfigField 'boolean', 'GOOGLE_LOGIN_CONFIGURED', 'false'
             applicationIdSuffix '.e2e'
             matchingFallbacks = ['debug']
             buildConfigField 'String', 'API_BASE_URL', '"http://10.0.2.2:18090/"'
@@ -49,6 +59,9 @@ dependencies {
     implementation 'com.google.android.material:material:1.10.0'
     implementation 'androidx.lifecycle:lifecycle-viewmodel:2.6.2'
     implementation 'androidx.lifecycle:lifecycle-livedata:2.6.2'
+    implementation 'androidx.credentials:credentials:1.6.0'
+    implementation 'androidx.credentials:credentials-play-services-auth:1.6.0'
+    implementation 'com.google.android.libraries.identity.googleid:googleid:1.2.1'
     implementation 'com.squareup.retrofit2:retrofit:2.11.0'
     implementation 'com.squareup.retrofit2:converter-gson:2.11.0'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'

@@ -7,6 +7,7 @@ import com.daniel.health.morrow.BuildConfig;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.IOException;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -172,6 +173,73 @@ public final class HealthGateway {
         return authenticate(email, password, name, true, callback);
     }
 
+    /** Explicit Google button only. The nonce is ephemeral and never creates a local session. */
+    public Call<?> beginGoogleLogin(Callback<JsonObject> callback) {
+        final long attempt;
+        synchronized (authenticationLock) { attempt = authenticationAttempt.incrementAndGet(); }
+        Call<JsonObject> call = auth.googleChallenge();
+        call.enqueue(new retrofit2.Callback<JsonObject>() {
+            @Override public void onResponse(Call<JsonObject> call, Response<JsonObject> response) {
+                if (call.isCanceled()) { closeError(response); return; }
+                if (authenticationAttempt.get() != attempt) {
+                    closeError(response); callback.onError(ApiError.changed()); return;
+                }
+                if (!response.isSuccessful()) { callback.onError(ApiError.from(response)); return; }
+                try {
+                    JsonObject challenge = response.body();
+                    opaqueChallenge(challengeString(challenge, "challengeId"));
+                    opaqueChallenge(challengeString(challenge, "nonce"));
+                    // The server owns expiry enforcement; a mis-set device clock must not reject it.
+                    Instant.parse(challengeString(challenge, "expiresAt"));
+                    callback.onSuccess(challenge.deepCopy());
+                } catch (RuntimeException malformed) {
+                    callback.onError(new ApiError(0, "INVALID_GOOGLE_CHALLENGE",
+                            "Google 로그인을 준비하지 못했어요. 다시 시도해 주세요."));
+                }
+            }
+            @Override public void onFailure(Call<JsonObject> call, Throwable failure) {
+                if (!call.isCanceled()) callback.onError(authenticationAttempt.get() != attempt
+                        ? ApiError.changed() : ApiError.network(false));
+            }
+        });
+        return call;
+    }
+
+    /** Google identity is verified by the server, never trusted from client email/name fields. */
+    public Call<?> loginWithGoogle(String challengeId, String idToken, String existingPassword,
+                                  Callback<JsonObject> callback) {
+        try {
+            opaqueChallenge(challengeId);
+            if (idToken == null || idToken.trim().isEmpty() || idToken.length() > 16384
+                    || existingPassword != null && (existingPassword.isEmpty() || existingPassword.length() > 100))
+                throw new IllegalArgumentException("Invalid Google credentials");
+        } catch (RuntimeException invalid) {
+            return reject(callback, new ApiError(400, "INVALID_INPUT", "Google 로그인을 다시 시작해 주세요."));
+        }
+        JsonObject body = new JsonObject();
+        body.addProperty("challengeId", challengeId); body.addProperty("idToken", idToken);
+        if (existingPassword != null) body.addProperty("existingPassword", existingPassword);
+        final long attempt;
+        synchronized (authenticationLock) { attempt = authenticationAttempt.incrementAndGet(); }
+        return authenticateCall(auth.googleLogin(body), attempt, callback);
+    }
+
+    private static String challengeString(JsonObject challenge, String field) {
+        if (challenge == null || !challenge.has(field) || !challenge.get(field).isJsonPrimitive()
+                || !challenge.getAsJsonPrimitive(field).isString())
+            throw new IllegalArgumentException("Invalid Google challenge");
+        return challenge.get(field).getAsString();
+    }
+
+    private static void opaqueChallenge(String value) {
+        if (value == null || !value.matches("[A-Za-z0-9_-]{16,128}"))
+            throw new IllegalArgumentException("Invalid Google challenge");
+    }
+
+    private static void closeError(Response<?> response) {
+        if (response.errorBody() != null) response.errorBody().close();
+    }
+
     private Call<?> authenticate(String email, String password, String name, boolean signup,
                                  Callback<JsonObject> callback) {
         if (email == null || email.trim().isEmpty() || password == null || password.isEmpty()
@@ -185,9 +253,20 @@ public final class HealthGateway {
         final long attempt;
         synchronized (authenticationLock) { attempt = authenticationAttempt.incrementAndGet(); }
         Call<JsonObject> call = signup ? auth.signup(body) : auth.login(body);
+        return authenticateCall(call, attempt, callback);
+    }
+
+    /** Shared persistence/revocation boundary for password and Google authentication. */
+    private Call<?> authenticateCall(Call<JsonObject> call, long attempt, Callback<JsonObject> callback) {
         call.enqueue(new retrofit2.Callback<JsonObject>() {
             @Override public void onResponse(Call<JsonObject> call, Response<JsonObject> response) {
-                if (!response.isSuccessful()) { if (!call.isCanceled()) callback.onError(ApiError.from(response)); return; }
+                if (!response.isSuccessful()) {
+                    if (call.isCanceled()) { closeError(response); return; }
+                    if (authenticationAttempt.get() != attempt) {
+                        closeError(response); callback.onError(ApiError.changed());
+                    } else callback.onError(ApiError.from(response));
+                    return;
+                }
                 SessionSnapshot authenticated = null;
                 try {
                     authenticated = SessionSnapshot.validate(response.body(), null);
@@ -212,14 +291,16 @@ public final class HealthGateway {
                             && response.body().get("refreshToken").isJsonPrimitive()) {
                         sessions.revoke(response.body().get("refreshToken").getAsString());
                     }
-                    callback.onError(new ApiError(0, "SESSION_STORAGE_ERROR",
+                    if (!call.isCanceled()) callback.onError(authenticationAttempt.get() != attempt
+                            ? ApiError.changed() : new ApiError(0, "SESSION_STORAGE_ERROR",
                             "로그인 정보를 안전하게 저장하지 못했어요. 다시 시도해 주세요."));
                     return;
                 }
                 callback.onSuccess(authenticated.member.deepCopy());
             }
             @Override public void onFailure(Call<JsonObject> call, Throwable failure) {
-                if (!call.isCanceled()) callback.onError(ApiError.network(false));
+                if (!call.isCanceled()) callback.onError(authenticationAttempt.get() != attempt
+                        ? ApiError.changed() : ApiError.network(false));
             }
         });
         return call;

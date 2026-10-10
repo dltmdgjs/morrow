@@ -34,6 +34,11 @@ public final class ApiError {
 
     public boolean isUnauthorized() { return status == 401 || "SESSION_CHANGED".equals(code); }
     public boolean isExerciseWeightRequired() { return status == 422 && EXERCISE_WEIGHT_REQUIRED.equals(code); }
+    public boolean isGoogleLinkRequired() { return status == 409 && "GOOGLE_ACCOUNT_LINK_REQUIRED".equals(code); }
+    public boolean isGoogleLinkPasswordInvalid() { return status == 422 && "GOOGLE_LINK_PASSWORD_INVALID".equals(code); }
+    public boolean isGoogleRestartRequired() {
+        return status == 401 && ("GOOGLE_CHALLENGE_INVALID".equals(code) || "GOOGLE_TOKEN_INVALID".equals(code));
+    }
 
     static ApiError from(Response<?> response) {
         SessionTransport.FailureHint hint = response.raw().request().tag(SessionTransport.FailureHint.class);
@@ -63,16 +68,26 @@ public final class ApiError {
                     ? body.getAsJsonObject("userMessage").deepCopy() : null;
             boolean retryable = body.has("retryable") && body.get("retryable").isJsonPrimitive()
                     && body.get("retryable").getAsBoolean();
-            // Only this explicitly supported recovery action is enabled by a server error code.
-            String code = response.code() == 422 && body.has("code") && body.get("code").isJsonPrimitive()
-                    && EXERCISE_WEIGHT_REQUIRED.equals(body.get("code").getAsString())
-                    ? EXERCISE_WEIGHT_REQUIRED : "HTTP_ERROR";
+            // Recovery actions require both an exact known code and its expected HTTP status.
+            String code = "HTTP_ERROR";
+            if (body.has("code") && body.get("code").isJsonPrimitive()
+                    && body.getAsJsonPrimitive("code").isString()) {
+                String candidate = body.get("code").getAsString();
+                if (knownCode(response.code(), candidate)) code = candidate;
+            }
             return new ApiError(response.code(), code, message, retryable, userMessage, fields);
         } catch (Exception ignored) {
             return new ApiError(response.code(), "HTTP_ERROR", message);
         } finally {
             if (response.errorBody() != null) response.errorBody().close();
         }
+    }
+
+    private static boolean knownCode(int status, String code) {
+        return status == 422 && (EXERCISE_WEIGHT_REQUIRED.equals(code) || "GOOGLE_LINK_PASSWORD_INVALID".equals(code))
+                || status == 409 && ("GOOGLE_ACCOUNT_LINK_REQUIRED".equals(code) || "GOOGLE_ACCOUNT_CONFLICT".equals(code))
+                || status == 401 && ("GOOGLE_CHALLENGE_INVALID".equals(code) || "GOOGLE_TOKEN_INVALID".equals(code))
+                || status == 503 && "GOOGLE_LOGIN_UNAVAILABLE".equals(code);
     }
 
     static ApiError network(boolean cancelled) {

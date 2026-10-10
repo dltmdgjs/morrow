@@ -17,6 +17,8 @@ import retrofit2.http.Tag;
 interface HealthApi {
     @POST("api/auth/login") Call<JsonObject> login(@Body JsonObject body);
     @POST("api/auth/signup") Call<JsonObject> signup(@Body JsonObject body);
+    @POST("api/auth/google/challenge") Call<JsonObject> googleChallenge();
+    @POST("api/auth/google") Call<JsonObject> googleLogin(@Body JsonObject body);
     @POST("api/auth/refresh") Call<JsonObject> refresh(@Body JsonObject body);
     @POST("api/auth/logout") Call<Void> logout(@Body JsonObject body);
 
