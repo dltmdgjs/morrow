@@ -33,26 +33,36 @@ public final class FoodCatalogSelection {
                 + value(catalog, "protein") + " g · 지방 " + value(catalog, "fat") + " g";
     }
 
-    public static String correctionNotice(JsonObject catalog) {
-        if (!bool(catalog, "unitCorrected")) return "";
-        String source = str(catalog, "sourceBaseUnit");
-        return source.isEmpty() ? "고형 음식 기준으로 단위 표기를 보정했어요."
-                : "고형 음식 기준으로 단위 표기 보정: " + source + " → " + unit(catalog);
+    /** Use the selected food's provided weight, not its per-100 nutrition basis. */
+    public static String defaultAmount(JsonObject catalog) {
+        String serving = positiveAmount(catalog, "servingWeight");
+        return serving.isEmpty() ? positiveAmount(catalog, "baseAmount") : serving;
+    }
+
+    private static String positiveAmount(JsonObject catalog, String key) {
+        if (catalog == null || !catalog.has(key) || !catalog.get(key).isJsonPrimitive()) return "";
+        try {
+            BigDecimal amount = new BigDecimal(catalog.get(key).getAsString());
+            return amount.signum() > 0 ? amount.stripTrailingZeros().toPlainString() : "";
+        } catch (NumberFormatException ignored) { return ""; }
     }
 
     public static Selection selection(JsonObject previous, JsonObject chosen, String amount, boolean originalSnapshot) {
         String entered = amount == null ? "" : amount;
+        String initial = defaultAmount(chosen);
+        String changedNotice = initial.isEmpty() ? "선택한 음식의 단위로 섭취량을 입력해주세요."
+                : "선택한 음식의 기본 중량으로 설정했어요. 먹은 양에 맞게 조절해주세요.";
         if (originalSnapshot) {
-            return new Selection("", "현재 검색 기준을 선택했어요. 섭취량을 다시 입력해주세요.", true);
+            return new Selection(initial, changedNotice, true);
         }
         if (previous == null) {
             if (!entered.trim().isEmpty()) {
-                return new Selection("", "선택한 음식의 단위로 섭취량을 다시 입력해주세요.", false);
+                return new Selection(initial, changedNotice, false);
             }
-            return new Selection(str(chosen, "baseAmount"), "", false);
+            return new Selection(initial, "", false);
         }
         if (id(previous) != id(chosen) || !unit(previous).equals(unit(chosen))) {
-            return new Selection("", "음식 또는 기준 단위가 바뀌었어요. 섭취량을 다시 입력해주세요.", false);
+            return new Selection(initial, changedNotice, false);
         }
         return new Selection(entered, "", false);
     }
@@ -62,9 +72,10 @@ public final class FoodCatalogSelection {
                 + value(originalRecord, "amount") + " " + str(originalRecord, "amountUnit", "g")
                 + " · " + value(originalRecord, "calories") + " kcal\n" + nutrients(originalRecord)
                 + "\n\n현재 검색 항목: " + label(chosen)
-                + (correctionNotice(chosen).isEmpty() ? "" : "\n" + correctionNotice(chosen))
                 + "\n\n현재 기준으로 영양정보를 다시 계산합니다. g와 ml는 자동으로 변환하지 않아요."
-                + " 섭취량을 다시 입력할까요? 취소하면 기존 기록의 양·단위·영양 기준을 유지합니다.";
+                + (defaultAmount(chosen).isEmpty() ? " 섭취량을 다시 입력할까요?"
+                        : " 섭취량을 선택한 음식의 기본 중량 " + defaultAmount(chosen) + " " + unit(chosen) + "으로 설정할까요?")
+                + " 취소하면 기존 기록의 양·단위·영양 기준을 유지합니다.";
     }
 
     private static String value(JsonObject object, String key) {
