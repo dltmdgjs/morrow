@@ -3,6 +3,7 @@ package com.daniel.health.morrow.remote;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Base64;
 import android.view.ContextThemeWrapper;
@@ -91,6 +92,8 @@ public final class LiveWorkoutPlanVerificationTest {
     private static final String DIVERSITY_CHECKPOINT = "live-workout-diversity-private-checkpoint.json";
     public static final String COMPLEMENTARY_REPORT = "live-workout-complementary-verification.json";
     private static final String COMPLEMENTARY_CHECKPOINT = "live-workout-complementary-private-checkpoint.json";
+    public static final String COMPLEMENTARY_PLAN_REPORT = "live-workout-complementary-plan-verification.json";
+    private static final String COMPLEMENTARY_PLAN_CHECKPOINT = "live-workout-complementary-plan-private-checkpoint.json";
     private static final String PROMPT = "오늘 건강 목표와 식사·운동 기록을 참고해서 오늘 할 수 있는 운동을 추천해줘. 운동 이름과 시간을 구체적으로 알려줘.";
     private static final String COMPLEMENTARY_PROMPT = "오늘 기록과 건강 목표를 참고해서 유산소·근력·스트레칭처럼 서로 보완되는 운동을 추천해줘. 개수는 억지로 채우지 말아줘.";
     private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
@@ -105,6 +108,9 @@ public final class LiveWorkoutPlanVerificationTest {
     private String stage = "GUARDS";
     private long roomId, sourceId, planId, itemId, completedRecordId;
     private boolean completionVerified;
+    private String recordingCheckpointName = CHECKPOINT, recordingReportName = REPORT;
+    private String recordingResumeArgument = "resumeVerification", recordingPrompt = PROMPT;
+    private boolean recordingComplementary;
 
     /** Optional preparation only: the normal signed-in profile GET may rotate an expired
      * token through the existing authenticator. Never launches an activity, ensures missions,
@@ -114,6 +120,8 @@ public final class LiveWorkoutPlanVerificationTest {
                 InstrumentationRegistry.getArguments().getString("liveWorkoutDiversityPrepare", "false")));
         assertFalse("Preparation is separate from the recording journey", "true".equalsIgnoreCase(
                 InstrumentationRegistry.getArguments().getString("liveWorkoutPlan", "false")));
+        assertFalse("Preparation is separate from the complementary recording journey", "true".equalsIgnoreCase(
+                InstrumentationRegistry.getArguments().getString("liveWorkoutComplementaryPlan", "false")));
         context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertEquals("com.daniel.health.morrow", context.getPackageName()); assertTrue(BuildConfig.DEBUG);
         assertEquals("http://10.0.2.2:8080/", BuildConfig.API_BASE_URL);
@@ -169,6 +177,8 @@ public final class LiveWorkoutPlanVerificationTest {
                 InstrumentationRegistry.getArguments().getString(optIn, "false")));
         assertFalse("Never combine this read-only-after-chat verification with the recording journey", "true".equalsIgnoreCase(
                 InstrumentationRegistry.getArguments().getString("liveWorkoutPlan", "false")));
+        assertFalse("Never combine recommendation-only verification with the complementary recording journey", "true".equalsIgnoreCase(
+                InstrumentationRegistry.getArguments().getString("liveWorkoutComplementaryPlan", "false")));
         assertFalse("Distinct recommendation modes require separate explicitly targeted executions", "true".equalsIgnoreCase(
                 InstrumentationRegistry.getArguments().getString(complementary ? "liveWorkoutDiversity" : "liveWorkoutComplementary", "false")));
         context = InstrumentationRegistry.getInstrumentation().getTargetContext();
@@ -479,6 +489,9 @@ public final class LiveWorkoutPlanVerificationTest {
         } catch (IOException failure) { throw new AssertionError("Read-only collection availability check failed: " + failure.getClass().getSimpleName()); }
     }
     private static void verifyDiversityWidget(View graphics, JsonArray workouts) {
+        verifyDiversityWidget(graphics, workouts, true);
+    }
+    private static void verifyDiversityWidget(View graphics, JsonArray workouts, boolean requireEnabledInvitation) {
         assertNotNull("Actual workout GUI must render", graphics);
         for (JsonElement value : workouts) {
             JsonObject workout = value.getAsJsonObject();
@@ -486,7 +499,7 @@ public final class LiveWorkoutPlanVerificationTest {
             assertTrue("GUI must display the saved planned duration", containsText(graphics, workout.get("durationMinutes").getAsInt() + "분"));
         }
         View create = graphics.findViewWithTag("chat-create-workout-plan"); assertNotNull(create);
-        assertTrue("Invitation is visible but never clicked by this verifier", create.isEnabled());
+        if (requireEnabledInvitation) assertTrue("A pending plan invitation must be enabled", create.isEnabled());
     }
     private void assertDiversityDataUnchanged() {
         boolean profileFoodWeightSame = nonExerciseDataUnchanged();
@@ -573,8 +586,92 @@ public final class LiveWorkoutPlanVerificationTest {
     }
 
     @Test public void realRecommendationCreatesChecklistAndOneAutomaticRecordWithoutChangingExistingData() throws Exception {
+        verifyRecordingJourney(false);
+    }
+
+    /** Freshly consented complementary recommendation -> actual app checklist -> ONE record.
+     * Its fixed private checkpoint/report never replace earlier recording or recommendation-
+     * only evidence. Resume can only continue this same journey; a refresh is prohibited.
+     * Normal startup may ensure today's missing mission collection, including an AI request.
+     * That separate side effect requires allowMissingMissionCreation=true before any UI launch. */
+    @Test public void realComplementaryRecommendationCreatesChecklistAndOneAutomaticRecordWithoutChangingExistingData() throws Exception {
+        verifyRecordingJourney(true);
+    }
+
+    private void configureRecordingJourney(boolean complementary) {
+        recordingComplementary = complementary;
+        recordingCheckpointName = complementary ? COMPLEMENTARY_PLAN_CHECKPOINT : CHECKPOINT;
+        recordingReportName = complementary ? COMPLEMENTARY_PLAN_REPORT : REPORT;
+        recordingResumeArgument = complementary ? "resumeComplementaryPlanVerification" : "resumeVerification";
+        recordingPrompt = complementary ? COMPLEMENTARY_PROMPT : PROMPT;
+    }
+
+    private static void validateRecordingArguments(boolean complementary, Bundle arguments) {
+        assertFalse("Recording and recommendation-only modes must be explicitly targeted separately",
+                argumentTrue(arguments, "liveWorkoutDiversity") || argumentTrue(arguments, "liveWorkoutComplementary")
+                        || argumentTrue(arguments, "liveWorkoutDiversityPrepare"));
+        assertFalse("Legacy and complementary recording journeys cannot be enabled together",
+                argumentTrue(arguments, complementary ? "liveWorkoutPlan" : "liveWorkoutComplementaryPlan"));
+        if (complementary) {
+            assertFalse("Complementary plan verification never refreshes or replaces a recommendation",
+                    argumentTrue(arguments, "refreshRecommendation"));
+            assertFalse("Complementary plan verification has its own explicit resume parameter",
+                    argumentTrue(arguments, "resumeVerification") || argumentTrue(arguments, "resumeComplementaryVerification")
+                            || argumentTrue(arguments, "resumeDiversityVerification"));
+        } else {
+            assertFalse("Legacy plan verification cannot use the complementary plan resume parameter",
+                    argumentTrue(arguments, "resumeComplementaryPlanVerification"));
+            assertFalse("The missing-mission allowance belongs only to the complementary plan opt-in",
+                    argumentTrue(arguments, "allowMissingMissionCreation"));
+        }
+    }
+
+    private static boolean argumentTrue(Bundle arguments, String key) {
+        return "true".equalsIgnoreCase(arguments.getString(key, "false"));
+    }
+
+    @Test public void complementaryPlanJourneyHasIsolatedFixedEvidenceAndRejectsMixedModesOrRefresh() {
+        // Pure synthetic configuration/arguments only: no session, files, activity, AI or HTTP.
+        Set<String> reports = Set.of(REPORT, DIVERSITY_REPORT, COMPLEMENTARY_REPORT, COMPLEMENTARY_PLAN_REPORT);
+        Set<String> checkpoints = Set.of(CHECKPOINT, DIVERSITY_CHECKPOINT, COMPLEMENTARY_CHECKPOINT, COMPLEMENTARY_PLAN_CHECKPOINT);
+        assertEquals(4, reports.size()); assertEquals(4, checkpoints.size());
+        configureRecordingJourney(true);
+        assertEquals(COMPLEMENTARY_PLAN_CHECKPOINT, recordingCheckpointName);
+        assertEquals(COMPLEMENTARY_PLAN_REPORT, recordingReportName);
+        assertEquals("resumeComplementaryPlanVerification", recordingResumeArgument);
+        assertEquals(COMPLEMENTARY_PROMPT, recordingPrompt); assertTrue(recordingComplementary);
+        Bundle clean = new Bundle(); clean.putString("liveWorkoutComplementaryPlan", "true");
+        validateRecordingArguments(true, clean);
+        clean.putString("resumeComplementaryPlanVerification", "true");
+        clean.putString("allowMissingMissionCreation", "true");
+        validateRecordingArguments(true, clean);
+        for (String conflicting : Set.of("liveWorkoutPlan", "liveWorkoutDiversity", "liveWorkoutComplementary",
+                "liveWorkoutDiversityPrepare", "resumeVerification", "resumeDiversityVerification",
+                "resumeComplementaryVerification", "refreshRecommendation")) {
+            Bundle invalid = new Bundle(clean); invalid.putString(conflicting, "true");
+            assertThrows("A mixed mode or refresh must be rejected before app data is read: " + conflicting,
+                    AssertionError.class, () -> validateRecordingArguments(true, invalid));
+        }
+        configureRecordingJourney(false);
+        assertEquals(CHECKPOINT, recordingCheckpointName); assertEquals(REPORT, recordingReportName);
+        assertEquals("resumeVerification", recordingResumeArgument); assertEquals(PROMPT, recordingPrompt);
+        assertFalse(recordingComplementary);
+        Bundle legacy = new Bundle(); legacy.putString("liveWorkoutPlan", "true");
+        legacy.putString("resumeVerification", "true"); legacy.putString("refreshRecommendation", "true");
+        validateRecordingArguments(false, legacy);
+        legacy.putString("allowMissingMissionCreation", "true");
+        assertThrows(AssertionError.class, () -> validateRecordingArguments(false, legacy));
+        legacy.remove("allowMissingMissionCreation");
+        legacy.putString("liveWorkoutComplementaryPlan", "true");
+        assertThrows(AssertionError.class, () -> validateRecordingArguments(false, legacy));
+    }
+
+    private void verifyRecordingJourney(boolean complementary) throws Exception {
+        Bundle arguments = InstrumentationRegistry.getArguments();
         Assume.assumeTrue("Requires explicit live opt-in and human approval", "true".equalsIgnoreCase(
-                InstrumentationRegistry.getArguments().getString("liveWorkoutPlan", "false")));
+                arguments.getString(complementary ? "liveWorkoutComplementaryPlan" : "liveWorkoutPlan", "false")));
+        validateRecordingArguments(complementary, arguments);
+        configureRecordingJourney(complementary);
         context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertEquals("Only the existing development app is in scope", "com.daniel.health.morrow", context.getPackageName());
         assertEquals("Only the local development server is in scope", "http://10.0.2.2:8080/", BuildConfig.API_BASE_URL);
@@ -587,7 +684,7 @@ public final class LiveWorkoutPlanVerificationTest {
         client = Transport.client(false).readTimeout(180, TimeUnit.SECONDS).callTimeout(210, TimeUnit.SECONDS).build();
         today = LocalDate.now(ZoneId.of("Asia/Seoul"));
         report.addProperty("date", today.toString());
-        report.addProperty("mode", "REAL_PROVIDER_UI_JOURNEY");
+        report.addProperty("mode", complementary ? "REAL_COMPLEMENTARY_PROVIDER_UI_JOURNEY" : "REAL_PROVIDER_UI_JOURNEY");
         report.addProperty("authenticationWritesIssuedByVerifier", 0);
         report.addProperty("existingHealthRecordDeletesOrUpdatesIssued", 0);
         report.addProperty("additionalExerciseRecordsAllowed", 1);
@@ -596,16 +693,25 @@ public final class LiveWorkoutPlanVerificationTest {
         try {
             stage = "BASELINE";
             prepareCheckpoint();
+            if (complementary) {
+                stage = "COMPLEMENTARY_PLAN_STARTUP_SIDE_EFFECT_GUARD";
+                boolean missionsExist = existingDiversityMissions();
+                boolean explicitlyAllowed = argumentTrue(arguments, "allowMissingMissionCreation");
+                report.addProperty("missionCollectionExistedBeforeAppLaunch", missionsExist);
+                report.addProperty("missingMissionCreationExplicitlyAllowed", explicitlyAllowed);
+                assertTrue("Today's missions are absent. Normal app startup can create missions and call AI; separate human permission and allowMissingMissionCreation=true are required",
+                        missionsExist || explicitlyAllowed);
+            }
             roomId = number(checkpoint, "roomId", 0);
             if (roomId == 0) {
                 assertFalse("An uncertain room creation must be reconciled, never automatically repeated", flag(checkpoint, "roomCreationIssued"));
                 checkpoint.addProperty("roomCreationIssued", true); saveCheckpoint();
-                JsonObject request = new JsonObject(); request.addProperty("title", "운동 계획 적용 검증 · " + today + " · " + UUID.randomUUID().toString().substring(0, 8));
+                JsonObject request = new JsonObject(); request.addProperty("title", (complementary ? "보완 운동 계획 적용 검증" : "운동 계획 적용 검증") + " · " + today + " · " + UUID.randomUUID().toString().substring(0, 8));
                 JsonObject room = member("POST", "chat/rooms", request).getAsJsonObject();
                 roomId = positive(room, "id"); checkpoint.addProperty("roomId", roomId); saveCheckpoint();
             }
             launchCoach();
-            scenario.onActivity(activity -> state(activity).openChat(roomId, "운동 계획 적용 검증"));
+            scenario.onActivity(activity -> state(activity).openChat(roomId, complementary ? "보완 운동 계획 적용 검증" : "운동 계획 적용 검증"));
             await(value -> !value.chatLoading && value.chatError.isEmpty(), 25_000, "Existing verification room must open");
             JsonObject history = member("GET", "chat/rooms/" + roomId + "/messages?size=30", null).getAsJsonObject();
             boolean explicitRefresh = "true".equalsIgnoreCase(InstrumentationRegistry.getArguments().getString("refreshRecommendation", "false"));
@@ -615,7 +721,7 @@ public final class LiveWorkoutPlanVerificationTest {
                 assertEquals("Only one original recommendation can precede the explicit refresh", 2, history.getAsJsonArray("messages").size());
                 JsonObject oldUser = history.getAsJsonArray("messages").get(0).getAsJsonObject();
                 JsonObject oldAnswer = history.getAsJsonArray("messages").get(1).getAsJsonObject();
-                assertEquals("USER", text(oldUser, "role")); assertEquals(PROMPT, text(oldUser, "content"));
+                assertEquals("USER", text(oldUser, "role")); assertEquals(recordingPrompt, text(oldUser, "content"));
                 assertEquals("An uncertain or failed AI request must not be refreshed by this verification path", "SUCCEEDED", text(oldUser, "responseStatus"));
                 assertEquals("ASSISTANT", text(oldAnswer, "role"));
                 assertFalse("A verified workout GUI must be reused, never regenerated", hasWorkoutOptions(oldAnswer));
@@ -654,7 +760,7 @@ public final class LiveWorkoutPlanVerificationTest {
             report.addProperty("originalRecommendationHistoryPreserved", true);
             JsonObject user = history.getAsJsonArray("messages").get(expectedMessageCount - 2).getAsJsonObject();
             JsonObject answer = history.getAsJsonArray("messages").get(expectedMessageCount - 1).getAsJsonObject();
-            assertEquals("USER", text(user, "role")); assertEquals(PROMPT, text(user, "content"));
+            assertEquals("USER", text(user, "role")); assertEquals(recordingPrompt, text(user, "content"));
             assertEquals("A fixed fallback does not count as provider success", "SUCCEEDED", text(user, "responseStatus"));
             assertEquals("ASSISTANT", text(answer, "role"));
             assertTrue("A real explanatory recommendation is required", text(answer, "content").length() > 50);
@@ -668,16 +774,20 @@ public final class LiveWorkoutPlanVerificationTest {
             }
             assertNotNull("WORKOUT_OPTIONS is required", workoutBlock);
             assertEquals(today.toString(), text(workoutBlock, "startDate")); assertEquals(today.toString(), text(workoutBlock, "endDate"));
-            verifyCatalog(workoutBlock.getAsJsonArray("workouts"));
+            Map<Long, JsonObject> catalog = verifyCatalog(workoutBlock.getAsJsonArray("workouts"));
+            if (complementary) verifyComplementaryPlanOptions(workoutBlock.getAsJsonArray("workouts"), catalog);
             report.addProperty("providerSucceeded", true); report.addProperty("verifiedCatalogProposal", true);
             report.addProperty("proposedWorkoutCount", workoutBlock.getAsJsonArray("workouts").size());
             checkpoint.addProperty("sourceId", sourceId); saveCheckpoint();
+            final JsonArray verifiedProposals = workoutBlock.getAsJsonArray("workouts");
             scenario.onActivity(activity -> {
                 View message = root(activity).findViewWithTag("chat-message-" + sourceId);
                 assertNotNull("Actual saved assistant message must render", message);
-                assertNotNull("Actual workout graphics must render", message.findViewWithTag(ChatPresentationView.TAG));
+                verifyDiversityWidget(message.findViewWithTag(ChatPresentationView.TAG), verifiedProposals,
+                        !state(activity).hasWorkoutPlan(sourceId));
                 assertNotNull("Plan invitation must render", message.findViewWithTag("chat-create-workout-plan"));
             });
+            report.addProperty("proposedNamesAndDurationsRendered", true);
             stage = "CREATE_PLAN_UI";
             WorkoutPlans plans = plans(); WorkoutPlans.Plan plan = plans.source(sourceId);
             if (plan == null) {
@@ -694,7 +804,14 @@ public final class LiveWorkoutPlanVerificationTest {
                 plans = plans(); plan = plans.source(sourceId);
             }
             assertNotNull("Confirmed plan must persist", plan); planId = plan.id;
-            assertEquals(workoutBlock.getAsJsonArray("workouts").size(), plan.items.size());
+            assertEquals(verifiedProposals.size(), plan.items.size());
+            for (int index = 0; index < verifiedProposals.size(); index++) {
+                JsonObject proposed = verifiedProposals.get(index).getAsJsonObject(); WorkoutPlans.Item saved = plan.items.get(index);
+                assertEquals("Every saved item must retain its proposed catalog ID and order", positive(proposed, "exerciseMasterId"), saved.exerciseMasterId);
+                assertEquals("Every saved item must retain its proposed public name", text(proposed, "name"), saved.name);
+                assertEquals("Every saved item must retain its exact proposed duration", proposed.get("durationMinutes").getAsInt(), saved.durationMinutes);
+            }
+            report.addProperty("allSavedPlanItemsMatchProposalIdsNamesDurationsAndOrder", true);
             assertTrue("Existing plans must remain untouched", jsonEquivalent(checkpoint.getAsJsonArray("existingPlans"), withoutSource(plansJson(), sourceId)));
             itemId = plan.items.get(0).id;
             checkpoint.addProperty("planId", planId); checkpoint.addProperty("itemId", itemId); saveCheckpoint();
@@ -767,7 +884,7 @@ public final class LiveWorkoutPlanVerificationTest {
                 assertNotNull(check); assertFalse("Completed checkbox is read-only", check.isEnabled());
                 // A completed row omits personalized reasons. Do not capture other existing
                 // plans or unchecked recommendations, which may contain private health prose.
-                capture(root(activity).findViewWithTag("workout-item-" + itemId), "live-workout-checklist.png");
+                capture(root(activity).findViewWithTag("workout-item-" + itemId), complementary ? "live-workout-complementary-plan-checklist.png" : "live-workout-checklist.png");
             });
             report.addProperty("dailyCaloriesAndCalendarUpdated", true);
             scenario.close(); scenario = null; launchCoach();
@@ -810,7 +927,7 @@ public final class LiveWorkoutPlanVerificationTest {
             } catch (RuntimeException | AssertionError failure) {
                 report.addProperty("authenticationCheckIncomplete", true); report.addProperty("verificationPassed", false);
             } finally {
-                try { writeJson(new File(context.getCacheDir(), REPORT), report); }
+                try { writeJson(new File(context.getCacheDir(), recordingReportName), report); }
                 finally { client.connectionPool().evictAll(); }
             }
         }
@@ -822,8 +939,8 @@ public final class LiveWorkoutPlanVerificationTest {
     }
 
     private void prepareCheckpoint() throws IOException {
-        File file = new File(context.getCacheDir(), CHECKPOINT);
-        boolean resume = "true".equalsIgnoreCase(InstrumentationRegistry.getArguments().getString("resumeVerification", "false"));
+        File file = new File(context.getCacheDir(), recordingCheckpointName);
+        boolean resume = "true".equalsIgnoreCase(InstrumentationRegistry.getArguments().getString(recordingResumeArgument, "false"));
         if (file.isFile()) {
             assertTrue("A live checkpoint already exists; explicitly resume the same journey instead of adding another record", resume);
             try (InputStreamReader input = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8)) {
@@ -831,10 +948,13 @@ public final class LiveWorkoutPlanVerificationTest {
             }
             assertEquals("Cannot resume on a different date", today.toString(), text(checkpoint, "date"));
             assertEquals("Cannot resume on another account", session.memberId, positive(checkpoint, "memberId"));
+            if (recordingComplementary) assertEquals("Only the independent complementary plan checkpoint may be resumed",
+                    "COMPLEMENTARY_PLAN_JOURNEY", text(checkpoint, "kind"));
             report.addProperty("resumedSameJourney", true);
         } else {
             assertFalse("Resume requires the existing private checkpoint", resume);
             checkpoint = new JsonObject(); checkpoint.addProperty("date", today.toString()); checkpoint.addProperty("memberId", session.memberId);
+            if (recordingComplementary) checkpoint.addProperty("kind", "COMPLEMENTARY_PLAN_JOURNEY");
             checkpoint.add("member", member("GET", "", null));
             checkpoint.add("foods", records("foods")); checkpoint.add("weights", records("weights")); checkpoint.add("exercises", records("exercises"));
             checkpoint.add("existingPlans", plansJson().getAsJsonArray("plans")); saveCheckpoint();
@@ -846,15 +966,22 @@ public final class LiveWorkoutPlanVerificationTest {
         assertTrue("An existing measured weight is needed; this verifier never adds or modifies weight records", usableWeight);
     }
     private void launchCoach() {
+        if (recordingComplementary) assertEquals("An interrupted journey cannot start a new day's missions or records",
+                today, LocalDate.now(ZoneId.of("Asia/Seoul")));
         scenario = ActivityScenario.launch(LiveActivity.class);
         await(value -> !value.loading && !value.unauthorized && value.member != null && !value.workoutBusy && value.workoutPlans != null,
                 30_000, "Existing signed-in app must load without recovery or reset");
+        if (recordingComplementary) {
+            await(value -> !value.missionBusy && value.missionCollection != null && !value.missionCollection.isPending(),
+                    90_000, "Normally ensured mission collection must settle before the separately consented workout recommendation");
+            report.addProperty("normalMissionStartupSettled", true);
+        }
         scenario.onActivity(activity -> assertTrue(root(activity).findViewWithTag("nav-coach").performClick()));
     }
     private void sendRecommendationUi() {
         scenario.onActivity(activity -> {
             View content = root(activity); EditText composer = findComposer(content);
-            assertNotNull("Actual chat composer is required", composer); composer.setText(PROMPT);
+            assertNotNull("Actual chat composer is required", composer); composer.setText(recordingPrompt);
             View send = findDescription(content, "메시지 보내기"); assertNotNull("Actual send action is required", send);
             assertTrue("Chat send must be enabled", send.isEnabled()); assertTrue(send.performClick());
         });
@@ -892,6 +1019,20 @@ public final class LiveWorkoutPlanVerificationTest {
         }
         assertTrue(minutes <= 240);
         return verified;
+    }
+    private void verifyComplementaryPlanOptions(JsonArray proposals, Map<Long, JsonObject> catalog) {
+        Set<String> families = new HashSet<>(), roles = new HashSet<>(); JsonArray orderedRoles = new JsonArray();
+        for (JsonElement value : proposals) {
+            JsonObject proposal = value.getAsJsonObject();
+            assertTrue("A new complementary plan must not repeat movement-family variants",
+                    families.add(movementFamily(text(proposal, "name"))));
+            String role = complementaryRole(catalog.get(positive(proposal, "exerciseMasterId")));
+            assertTrue("A new complementary plan must not repeat CARDIO/STRENGTH/MOBILITY/OTHER roles", roles.add(role));
+            orderedRoles.add(role);
+        }
+        report.add("workoutRoles", orderedRoles); report.addProperty("workoutRoleCount", roles.size());
+        report.addProperty("noDuplicateMovementFamily", true); report.addProperty("noDuplicateWorkoutRole", true);
+        report.addProperty("roleClassificationUsesActualCatalogCategory", true); report.addProperty("noMinimumWorkoutCountQuota", true);
     }
     private void verifyAggregates(JsonArray exercises) {
         int minutes = 0, calories = 0;
@@ -1021,7 +1162,7 @@ public final class LiveWorkoutPlanVerificationTest {
             && first.accessToken.equals(second.accessToken) && first.refreshToken.equals(second.refreshToken)
             && first.accessExpiresAt == second.accessExpiresAt && first.refreshExpiresAt == second.refreshExpiresAt
             && first.menuComparisonConsentVersion == second.menuComparisonConsentVersion; }
-    private void saveCheckpoint() throws IOException { writeJson(new File(context.getCacheDir(), CHECKPOINT), checkpoint); }
+    private void saveCheckpoint() throws IOException { writeJson(new File(context.getCacheDir(), recordingCheckpointName), checkpoint); }
     private static void writeJson(File file, JsonObject value) throws IOException { try (FileOutputStream output = new FileOutputStream(file)) {
         output.write(new GsonBuilder().serializeNulls().setPrettyPrinting().create().toJson(value).getBytes(StandardCharsets.UTF_8)); } }
     private void capture(View view, String name) {
