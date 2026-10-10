@@ -225,17 +225,24 @@ public final class LiveActivity extends AppCompatActivity {
     }
     private void updateChatRooms(){if(chatRoomsView!=null)chatRoomsView.update(state.rooms,state.roomsLoading,state.roomsHaveMore,state.roomsError,state.creatingRoom);}
     private void dismissChatRooms(){BottomSheetDialog old=chatRoomsDialog;chatRoomsDialog=null;chatRoomsView=null;if(old!=null)old.dismiss();}
-    private void quick(LinearLayout parent,String icon,String title,String sub,String prompt,boolean margin){LinearLayout card=quickCard(icon,title,sub,()->{state.newChat();state.sendChat(prompt);});LinearLayout.LayoutParams p=weighted();p.leftMargin=margin?d(10):0;parent.addView(card,p);}
+    private void quick(LinearLayout parent,String icon,String title,String sub,String prompt,boolean margin){LinearLayout card=quickCard(icon,title,sub,()->{state.newChat();sendChat(prompt);});LinearLayout.LayoutParams p=weighted();p.leftMargin=margin?d(10):0;parent.addView(card,p);}
     private LinearLayout quickCard(String icon,String title,String sub,Runnable action){LinearLayout card=card(WHITE,16);card.addView(new IconView(this,icon,BLUE),new LinearLayout.LayoutParams(d(22),d(22)));add(card,t(title,15,INK,true),12);add(card,t(sub,11,MUTED,false),6);click(card,title,action);return card;}
     private void chatHeader(LinearLayout shell){LinearLayout bar=row(this);bar.setPadding(d(12),d(4),d(12),d(4));bar.setBackgroundColor(BG);bar.addView(iconButton("back","코치로 돌아가기",this::leaveChat),new LinearLayout.LayoutParams(d(48),d(48)));TextView title=t(state.roomTitle,16,INK,true);title.setMaxLines(1);title.setEllipsize(TextUtils.TruncateAt.END);bar.addView(title,weighted());bar.addView(iconButton("plus","새 채팅",()->{if(!state.draft.isEmpty())ConfirmSheet.show(this,"새 채팅을 시작할까요?","입력 중인 내용은 지워집니다.","새 채팅","취소",false,state::newChat);else state.newChat();}),new LinearLayout.LayoutParams(d(48),d(48)));shell.addView(bar);}
     private void conversation(LinearLayout page){
         if(state.hasMore)add(page,link("이전 메시지",()->state.loadChat(true)),0);
-        if(state.messages.isEmpty() && !state.chatLoading){add(page,t("무엇을 도와드릴까요?",24,INK,true),24);add(page,t("질문마다 채팅이 저장됩니다.\n건강 기록은 이 계정의 데이터만 참고합니다.",13,MUTED,false),12);add(page,link("오늘 운동 추천",()->state.sendChat("오늘 할 운동을 추천해줘.")),20);add(page,link("오늘 식단 추천",()->state.sendChat("오늘 기록을 참고해서 식단을 추천해줘.")),4);add(page,link("주변 식당 찾기",()->startActivity(new Intent(this,NearbyRestaurantsActivity.class))),4);}
+        if(state.messages.isEmpty() && !state.chatLoading){add(page,t("무엇을 도와드릴까요?",24,INK,true),24);add(page,t("질문마다 채팅이 저장됩니다.\n건강 기록은 이 계정의 데이터만 참고합니다.",13,MUTED,false),12);add(page,link("오늘 운동 추천",()->sendChat("오늘 할 운동을 추천해줘.")),20);add(page,link("오늘 식단 추천",()->sendChat("오늘 기록을 참고해서 식단을 추천해줘.")),4);add(page,link("주변 식당 찾기",()->startActivity(new Intent(this,NearbyRestaurantsActivity.class))),4);}
         for(JsonObject message:state.messages){boolean user="USER".equals(str(message,"role"));LinearLayout wrap=column(this);if(user){TextView bubble=t(str(message,"content"),15,WHITE,false);bubble.setTextIsSelectable(true);bubble.setPadding(d(15),d(12),d(15),d(12));bubble.setBackground(round(this,BLUE,18,0));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.gravity=Gravity.END;p.leftMargin=d(36);wrap.addView(bubble,p);}else{wrap.addView(t("코치",11,MUTED,true));long assistantId=id(message);add(wrap,new CoachAnswerView(this,str(message,"content"),state.exerciseGuides(assistantId),()->state.retryExerciseGuides(assistantId)),7);}add(page,wrap,16);
             if(user && "FAILED".equals(str(message,"responseStatus")))add(page,link("답변 다시 요청",()->state.retryChat(id(message))),6);}
         if(state.chatLoading || state.chatSending || state.pendingUserId!=null){LinearLayout busy=card(SOFT,14);busy.addView(t(state.chatLoading?"대화를 불러오는 중":state.pollPaused?"답변이 지연되고 있습니다.":"답변 작성 중  · · ·",13,BLUE,true));if(state.pendingUserId!=null)add(busy,link("답변 상태 확인",state::resumeChatPolling),4);add(page,busy,16);}
         if(!state.chatError.isEmpty()){add(page,t(state.chatError,13,0xff9B4033,false),12);if(state.pendingUserId!=null)add(page,link("답변 상태 확인",state::checkChat),4);else if(state.roomId!=null)add(page,link("대화 새로고침",()->state.loadChat(false)),4);}
         add(page,t("건강관리 참고용입니다. 진단·치료를 대신하지 않습니다.",10,MUTED,false),20);
+    }
+    private void sendChat(String content){
+        if(state.chatSending || state.chatLoading || state.pendingUserId!=null || content.trim().isEmpty() || content.length()>2000)return;
+        // Move focus before sendChat emits: rendering intentionally preserves a focused composer.
+        root.setFocusableInTouchMode(true);root.requestFocus();
+        WindowCompat.getInsetsController(getWindow(),root).hide(WindowInsetsCompat.Type.ime());
+        state.sendChat(content);
     }
     private void composer(LinearLayout shell,EditText reusable){
         LinearLayout bar=row(this);bar.setPadding(d(16),d(10),d(16),d(10));bar.setBackgroundColor(WHITE);
@@ -244,7 +251,7 @@ public final class LiveActivity extends AppCompatActivity {
             composer.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int b,int c){state.draft=s.toString();}public void afterTextChanged(Editable e){}});
         }else {composer=reusable;if(composer.getParent() instanceof ViewGroup)((ViewGroup)composer.getParent()).removeView(composer);}
         if(!composer.getText().toString().equals(state.draft))composer.setText(state.draft);bar.addView(composer,weighted());
-        View send=iconButton("send","메시지 보내기",()->{if(state.draft.trim().isEmpty()){composer.setError("메시지를 입력하세요.");return;}state.sendChat(state.draft.trim());});send.setBackground(round(this,BLUE,24,0));((IconView)((FrameLayout)send).getChildAt(0)).setIconColor(WHITE);send.setEnabled(!state.chatSending && !state.chatLoading && state.pendingUserId==null);send.setAlpha(send.isEnabled()?1:.4f);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(d(48),d(48));p.leftMargin=d(8);bar.addView(send,p);shell.addView(bar);
+        View send=iconButton("send","메시지 보내기",()->{if(state.draft.trim().isEmpty()){composer.setError("메시지를 입력하세요.");return;}sendChat(state.draft.trim());});send.setBackground(round(this,BLUE,24,0));((IconView)((FrameLayout)send).getChildAt(0)).setIconColor(WHITE);send.setEnabled(!state.chatSending && !state.chatLoading && state.pendingUserId==null);send.setAlpha(send.isEnabled()?1:.4f);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(d(48),d(48));p.leftMargin=d(8);bar.addView(send,p);shell.addView(bar);
     }
     private void leaveChat(){if(state.creatingRoom){Toast.makeText(this,"채팅 준비 중입니다. 잠시만 기다려주세요.",Toast.LENGTH_SHORT).show();return;}if(!state.draft.isEmpty() && !state.chatSending)ConfirmSheet.show(this,"코치로 돌아갈까요?","입력 중인 내용은 지워집니다.","이동","계속 작성",false,state::closeChat);else state.closeChat();}
     private void recordChooser(LocalDate date){ChoiceSheet.show(this,"기록 추가",date.format(DAY),new String[]{"식사","운동","체중"},-1,i->openRecord(new String[]{"FOOD","EXERCISE","WEIGHT"}[i],date,null));}
