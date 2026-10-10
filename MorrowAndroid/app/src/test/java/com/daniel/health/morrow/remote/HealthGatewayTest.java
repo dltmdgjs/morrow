@@ -201,6 +201,60 @@ public final class HealthGatewayTest {
         assertEquals("/api/members/17/records/calendar?startDate=2026-09-22&endDate=2026-09-28", take().getPath());
     }
 
+    @Test public void exerciseEstimateUsesBoundPostAndPreservesServerNumbersWithoutSaving() throws Exception {
+        seed(); SessionSnapshot sessionBefore = store.current();
+        JsonObject memberBefore = gateway.currentMember();
+        JsonObject proposal = object("{\"date\":\"2026-09-28\",\"exerciseMasterId\":7,\"durationMinutes\":23}");
+        JsonObject estimate = object("{\"exerciseMasterId\":7,\"durationMinutes\":23,\"estimatedCalories\":184,\"bodyWeightUsed\":68.4}");
+        server.enqueue(json(estimate.toString()));
+        Result<JsonObject> result = new Result<>(); gateway.estimateExercise(proposal, result);
+        JsonObject response = result.success();
+        assertEquals(estimate, response);
+        assertEquals(184, response.get("estimatedCalories").getAsInt());
+        assertEquals(7, response.get("exerciseMasterId").getAsInt());
+        assertEquals(23, response.get("durationMinutes").getAsInt());
+        assertEquals(68.4, response.get("bodyWeightUsed").getAsDouble(), 0);
+        RecordedRequest request = take();
+        assertEquals("POST", request.getMethod());
+        assertEquals("/api/members/17/exercises/estimate", request.getPath());
+        assertEquals("Bearer fixture-access", request.getHeader("Authorization"));
+        assertEquals(proposal, body(request));
+        assertEquals(3, proposal.size());
+        assertSame(sessionBefore, store.current());
+        assertEquals(memberBefore, gateway.currentMember());
+        assertFalse(gateway.currentMember().has("estimatedCalories"));
+        assertFalse(gateway.currentMember().has("bodyWeightUsed"));
+        assertEquals(1, server.getRequestCount());
+    }
+
+    @Test public void exerciseEstimateWithoutSessionDoesNotReachServer() throws Exception {
+        Result<JsonObject> result = new Result<>();
+        gateway.estimateExercise(object("{\"date\":\"2026-09-28\",\"exerciseMasterId\":7,\"durationMinutes\":30}"), result);
+        assertTrue(result.failure().isUnauthorized());
+        assertNull(gateway.currentMember());
+        assertEquals(0, server.getRequestCount());
+    }
+
+    @Test public void exerciseEstimateFailureDoesNotFallbackSaveOrRetryThePost() throws Exception {
+        seed(); SessionSnapshot sessionBefore = store.current();
+        JsonObject proposal = object("{\"date\":\"2026-09-28\",\"exerciseMasterId\":7,\"durationMinutes\":30}");
+        server.enqueue(json("{\"message\":\"Not found\"}").setResponseCode(404));
+        Result<JsonObject> missing = new Result<>(); gateway.estimateExercise(proposal, missing);
+        assertEquals(404, missing.failure().status);
+        assertEquals("/api/members/17/exercises/estimate", take().getPath());
+        assertEquals(1, server.getRequestCount());
+        server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST));
+        Result<JsonObject> disconnected = new Result<>(); gateway.estimateExercise(proposal, disconnected);
+        assertEquals("NETWORK_ERROR", disconnected.failure().code);
+        RecordedRequest request = take();
+        assertEquals("POST", request.getMethod());
+        assertEquals("/api/members/17/exercises/estimate", request.getPath());
+        assertEquals(proposal, body(request));
+        assertEquals(2, server.getRequestCount());
+        assertSame(sessionBefore, store.current());
+        assertEquals(sessionBefore.member, gateway.currentMember());
+    }
+
     @Test public void pendingMissionIsSuccessAndAbsentMissionRemains404() throws Exception {
         seed(); server.enqueue(json("{\"status\":\"PENDING\"}").setResponseCode(202));
         Result<JsonObject> pending = new Result<>(); gateway.mission(true, pending);
