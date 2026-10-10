@@ -22,7 +22,7 @@
 - 운동 검색 → 시간 → 근거 체중과 소모량 추정 → 저장.
 - 7일·30일 체중 추세, 기록한 날의 평균 칼로리, 날짜별 빈 기록.
 - 오늘의 실천 요청·상세·종류별 기록 진입·완료 확인·지연 시 복구.
-- 목표 대비 실제 섭취 게이지, 상단 기록 연속 일수, 커스텀 달력·선택·토글·하단 탐색.
+- 목표 대비 실제 열량·탄단지 섭취 게이지, 상단 기록 연속 일수, 커스텀 달력·선택·토글·하단 탐색.
 - 코치 채팅방 생성·목록·삭제, 방별 대화 조회·전송·진행 상태 확인·실패 재시도. 이전 기본 대화는 별도 진입.
 - 답변의 제목·목록·표를 선택 가능한 텍스트 카드로 표시. 음식·운동·영양소 질문 바로가기.
 - 명시적 위치 동의 → 주변 식당 검색 → 한 화면에서 Google 지도·좌우 카드 탐색. **실제 지도 사용은 별도 Google 키 설정이 필요합니다.**
@@ -92,6 +92,24 @@
 ```
 
 합성 화면 캡처는 선택적으로 `-Pandroid.testInstrumentationRunnerArguments.foodNutritionScreenshots=true`를 추가합니다. 해당 옵션은 키보드 표시와 실제 가시 영역도 검사하며, 기기의 키보드 설정을 자동 변경하지 않습니다. 캡처는 `.e2e` 앱의 임시 검증용 파일이고 저장소에 포함하지 않습니다.
+
+### 홈 · 하루 탄단지 목표와 게이지
+
+홈의 오늘 기록은 **오늘 누적 섭취량 / 하루 목표량**을 표시합니다. 탄수화물·단백질·지방 각각의 섭취량 바로 옆에 작은 회색 목표량(예: `120.35 g / 250 g`)을 두고, 아래의 커스텀 가로 게이지로 목표 대비 섭취 비율을 보여줍니다. 좁은 화면이나 큰 글씨에서는 값이 잘리지 않도록 행을 재배치합니다. 확인된 0은 `0 g`, 누락된 섭취량은 `— g`로 구분하며, 목표 미설정 때에는 임의 수치를 넣지 않습니다. 목표를 넘으면 실제 섭취 숫자를 그대로 유지하고 게이지 채움만 100%에서 멈춥니다.
+
+목표는 회원의 저장된 하루 칼로리와 기존 초기 설정의 50%/20%/30% 배분을 사용하는 앱 계획값이며 의학적인 섭취 허용 한도가 아닙니다. `DailyNutritionTargets`를 홈과 식사 미리보기가 공유하므로 화면별 목표 계산이 달라지지 않습니다. 홈은 서버의 `nutritionSummary` 누적값을 그대로 사용하고, 식사 편집은 입력 중인 한 끼만 계산합니다. 기존 기록 저장 후 재조회와 회원 목표 갱신에 따라 화면을 다시 그리며 추가 API 요청이나 서버·DB 변경은 필요하지 않습니다.
+
+2026-10-07 홈 후속 검증: 전체 Android 단위 295개와 격리 기기 14개(홈 영양 행 4·식사 영양 카드 4·식사 편집 Activity 4·상태 응답 보호 2)가 모두 통과했습니다. 실패·오류·건너뜀 0개, debug/e2e/검사 APK 빌드 성공, lint 오류 0개·기존 경고 12개입니다. 320dp에서 작은 회색 목표량의 인접 배치와 기준선, 1.8배 글씨의 줄바꿈·전체 행 스크롤 가시성, 긴 수치·0·미확인·목표 미설정·목표 초과와 50%/100%/초과 게이지 픽셀을 검사했습니다. 홈 화면 구성요소 검사는 합성 기록/회원 자료를 사용하는 검사 전용 화면이며 실제 로그인·저장·HTTP·MySQL 전체 시나리오를 뜻하지 않습니다. 기존 식사 입력의 같은 세션 목표 반영과 포커스/값 보존도 다시 검사했습니다. 실제 debug 앱은 설치하지 않았고, 별도 `.e2e`와 검사 APK만 데이터 보존 덮어 설치하여 선택한 검사를 직접 실행했습니다. 서버·사용자 DB·기기 전역 설정은 변경하지 않았습니다.
+
+관련 격리 검사를 다시 실행하려면 다음을 사용합니다. 홈 합성 캡처는 선택적으로 `-Pandroid.testInstrumentationRunnerArguments.homeMacroScreenshots=true`를 추가하며 저장소에는 포함하지 않습니다.
+
+```sh
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+./gradlew :app:connectedE2eAndroidTest -PmorrowTestBuildType=e2e \
+  -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true \
+  -Pandroid.injected.androidTest.uninstallIncompatibleApks=false \
+  -Pandroid.testInstrumentationRunnerArguments.class=com.daniel.health.morrow.HomeMacroIntakeLayoutTest,com.daniel.health.morrow.FoodNutritionPreviewLayoutTest,com.daniel.health.morrow.remote.FoodEditorPreviewJourneyTest,com.daniel.health.morrow.LiveStateGuardTest
+```
 
 ## 실행
 

@@ -13,6 +13,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.*;
 import androidx.lifecycle.ViewModelProvider;
+import com.daniel.health.morrow.data.DailyMacroIntake;
 import com.daniel.health.morrow.remote.*;
 import com.daniel.health.morrow.ui.*;
 import com.google.gson.*;
@@ -112,15 +113,15 @@ public final class LiveActivity extends AppCompatActivity {
         mission(page);
         section(page,"오늘의 기록","＋ 기록 추가",()->recordChooser(state.today));
         JsonObject nutrition=object(state.todayRecord,"nutritionSummary"),exercise=object(state.todayRecord,"exerciseSummary"),weight=object(state.todayRecord,"weight");
-        LinearLayout calories=card(WHITE,20);
+        LinearLayout calories=card(WHITE,20);calories.setTag("home-intake-card");
         LinearLayout top=row(this);top.addView(t("섭취 칼로리",14,INK,true),weighted());top.addView(t("목표 "+integer(num(state.member,"dailyCalorieGoal"))+" kcal",12,MUTED,false));calories.addView(top);
         if(state.todayRecord==null)add(calories,t(state.loading?"기록을 불러오는 중입니다.":"기록을 확인하지 못했습니다. 연결되면 자동 갱신합니다.",14,MUTED,false),30);
         else{
             calories.addView(new IntakeGaugeView(this,num(nutrition,"totalCalories"),num(state.member,"dailyCalorieGoal")),new LinearLayout.LayoutParams(-1,d(178)));
             double gap=num(state.member,"dailyCalorieGoal")-num(nutrition,"totalCalories");
             TextView balance=t((gap<0?"목표보다 "+integer(-gap)+" kcal 높음":"목표까지 "+integer(gap)+" kcal"),12,MUTED,false);balance.setGravity(Gravity.CENTER);add(calories,balance,6);
-            LinearLayout macros=row(this);String[] names={"탄수화물","단백질","지방"},keys={"carbohydrate","protein","fat"};int[] colors={BLUE,0xff538F88,0xffC88F5B};
-            for(int i=0;i<3;i++){LinearLayout cell=column(this);cell.setPadding(d(10),d(12),d(8),d(6));cell.addView(t(names[i],11,MUTED,false));add(cell,t(decimal(num(nutrition,keys[i]))+" g",16,INK,true),6);View line=new View(this);line.setBackground(round(this,colors[i],2,0));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(d(22),d(3));p.topMargin=d(8);cell.addView(line,p);macros.addView(cell,weighted());}add(calories,macros,14);
+            DailyMacroIntakeView macros=new DailyMacroIntakeView(this);
+            macros.update(DailyMacroIntake.calculate(nutrition,state.member));add(calories,macros,16);
         }add(page,calories,12);
         LinearLayout quick=row(this);String[] labels={"식사 기록","운동 기록","체중 기록"},types={"FOOD","EXERCISE","WEIGHT"},icons={"meal","activity","weight"};
         for(int i=0;i<3;i++){final String type=types[i];LinearLayout cell=column(this);cell.setGravity(Gravity.CENTER);cell.setPadding(d(8),d(12),d(8),d(12));cell.setBackground(round(this,WHITE,16,LINE));cell.addView(new IconView(this,icons[i],BLUE),new LinearLayout.LayoutParams(d(20),d(20)));TextView text=t(labels[i],12,INK,true);text.setGravity(Gravity.CENTER);add(cell,text,8);click(cell,labels[i],()->openRecord(type,state.today,"WEIGHT".equals(type)?weight:null));LinearLayout.LayoutParams p=weighted();p.leftMargin=i==0?0:d(8);quick.addView(cell,p);}add(page,quick,12);
