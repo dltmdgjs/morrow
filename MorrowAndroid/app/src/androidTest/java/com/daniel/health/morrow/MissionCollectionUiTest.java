@@ -130,7 +130,7 @@ public final class MissionCollectionUiTest {
         assertEquals(0, responses.completes.get());
     }
 
-    @Test public void missionsOnlyAppearAtTheBottomOfCoachHomeNotOnToday() {
+    @Test public void missionsAppearBeforeTodaysWorkoutAtCoachHomeAndNeitherAppearsOnToday() {
         launch();
         scenario.onActivity(activity -> {
             assertEquals(2, state(activity).tab);
@@ -138,14 +138,17 @@ public final class MissionCollectionUiTest {
             View mission = root(activity).findViewWithTag("mission-collection");
             assertNotNull(mission);
             ViewGroup page = (ViewGroup) mission.getParent();
-            assertSame("The mission card must be the last coach-home section", mission,
-                    page.getChildAt(page.getChildCount() - 1));
+            View workout = root(activity).findViewWithTag("today-workout");
+            assertNotNull(workout);assertSame(page,workout.getParent());
+            assertTrue("Today's workout belongs directly below today's missions",
+                    page.indexOfChild(workout)==page.indexOfChild(mission)+1);
             assertTrue(containsText(mission, "오늘의 미션"));
             assertFalse(containsText(mission, "오늘의 실천"));
             View navigation = root(activity).findViewWithTag("nav-today");
             assertNotNull(navigation);assertTrue(navigation.performClick());
             assertEquals(0, state(activity).tab);
             assertNull(root(activity).findViewWithTag("mission-collection"));
+            assertNull(root(activity).findViewWithTag("today-workout"));
         });
         assertNoRecordOrLegacyMutation();
     }

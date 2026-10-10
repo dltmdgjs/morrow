@@ -5,6 +5,15 @@ import com.example.myserver.dto.chat.ChatMessageContext;
 import com.example.myserver.exception.AiChatGenerationException;
 import com.example.myserver.exception.AiChatProviderUnavailableException;
 import com.example.myserver.service.chatguard.ChatIntentDecision.RecordType;
+import com.example.myserver.domain.exercise.ExerciseCategory;
+import com.example.myserver.domain.exercise.ExerciseInputType;
+import com.example.myserver.dto.exercise.ExerciseMasterSearchResponse;
+import com.example.myserver.service.ChatPresentationAssembler;
+import com.example.myserver.service.ExerciseMasterService;
+import com.example.myserver.service.FoodMasterService;
+import com.example.myserver.service.AiHealthDataToolService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.math.BigDecimal;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
 import java.nio.charset.StandardCharsets;
@@ -126,6 +135,133 @@ class SpringAiConversationalGeneratorTest {
                 List.of(callback("showMealOptions")), decision(ChatIntent.CASUAL_COACHING), new ChatAttemptAudit()))
                 .isInstanceOf(AiChatGenerationException.class);
         verifyNoInteractions(models);
+    }
+
+    @Test void casualWorkoutProposalRequiresSearchAndSelectionBeforeProseAndNeverIncludesPrivateContext() {
+        setupModel();
+        var fixture = workoutFixture();
+        mockWorkoutModel("{\"workouts\":[{\"exerciseMasterId\":91,\"durationMinutes\":20,\"reason\":\"가볍게 시작해요\"}]}",
+                "걷기 20분을 가볍게 해보세요. 오늘의 운동으로 만들어 볼까요?");
+        var decision = new ChatIntentDecision(ChatIntent.CASUAL_COACHING, RecordType.EXERCISE, false, "오늘 운동 추천해줘");
+        var audit = new ChatAttemptAudit();
+        assertThat(generator.generate("private context must not appear", history("오늘 운동 추천해줘"),
+                fixture.tools(), decision, audit)).contains("20분", "만들어 볼까요");
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(isolated, times(3)).call(prompts.capture());
+        assertThat(prompts.getAllValues()).allSatisfy(prompt -> assertThat(prompt.getInstructions())
+                .noneMatch(message -> message.getText().contains("private context must not appear")));
+        assertThat(prompts.getAllValues().get(0).getInstructions().get(1).getText())
+                .contains("workout checklist proposal", "public catalog", "no write");
+        assertRequiredOnly(prompts.getAllValues().get(0), "searchWorkoutCatalog");
+        assertRequiredOnly(prompts.getAllValues().get(1), "showWorkoutOptions");
+        var finalOptions = (OpenAiChatOptions) prompts.getAllValues().get(2).getOptions();
+        assertThat(finalOptions.getToolCallbacks()).isEmpty();
+        assertThat(finalOptions.getToolChoice()).isNull();
+        assertThat(finalOptions.getInternalToolExecutionEnabled()).isFalse();
+        assertThat(fixture.attempt().presentation().blocks()).singleElement().satisfies(block -> {
+            assertThat(block.type()).isEqualTo("WORKOUT_OPTIONS");
+            assertThat(block.workouts()).singleElement().satisfies(workout -> {
+                assertThat(workout.exerciseMasterId()).isEqualTo(91L);
+                assertThat(workout.name()).isEqualTo("걷기");
+                assertThat(workout.durationMinutes()).isEqualTo(20);
+            });
+        });
+        assertThat(audit.count("mainProviderCalls")).isEqualTo(3);
+        assertThat(audit.count("healthToolCalls")).isZero();
+        verify(fixture.masters()).search("걷기");
+    }
+
+    @Test void personalWorkoutRequiresFreshHealthReadBeforeTheTwoBoundedProposalCalls() {
+        setupModel();
+        var fixture = workoutFixture();
+        var audit = new ChatAttemptAudit();
+        var read = callback("getExerciseRecords");
+        when(read.call("{}")).thenAnswer(invocation -> { audit.increment("healthToolCalls"); return "fresh owned record fixture"; });
+        mockWorkoutModel("{\"workouts\":[{\"exerciseMasterId\":91,\"durationMinutes\":20,\"reason\":\"기록을 참고한 가벼운 활동\"}]}",
+                "걷기 20분을 제안해요. 오늘의 운동으로 만들어 볼까요?");
+        var callbacks = new ArrayList<ToolCallback>(); callbacks.add(read); callbacks.addAll(fixture.tools());
+        var decision = new ChatIntentDecision(ChatIntent.PERSONAL_COACHING, RecordType.EXERCISE, false, "이번 주 기록을 참고해서 오늘 운동 추천해줘");
+        assertThat(generator.generate("owned profile context", history(decision.resolvedQuestion()), callbacks, decision, audit)).contains("20분");
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(isolated, times(4)).call(prompts.capture());
+        assertRequiredOnly(prompts.getAllValues().get(0), "getExerciseRecords");
+        assertRequiredOnly(prompts.getAllValues().get(1), "searchWorkoutCatalog");
+        assertRequiredOnly(prompts.getAllValues().get(2), "showWorkoutOptions");
+        assertThat(((OpenAiChatOptions) prompts.getAllValues().get(3).getOptions()).getToolCallbacks())
+                .extracting(tool -> tool.getToolDefinition().name()).containsExactly("getExerciseRecords");
+        verify(read).call("{}");
+        assertThat(audit.count("healthToolCalls")).isOne();
+        assertThat(audit.count("mainProviderCalls")).isEqualTo(4);
+        assertThat(fixture.attempt().presentation()).isNotNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"workouts\":[]}",
+            "{\"workouts\":[{\"exerciseMasterId\":999,\"durationMinutes\":20,\"reason\":\"미확인 운동\"}]}",
+            "{\"workouts\":[{\"exerciseMasterId\":91,\"durationMinutes\":20.5,\"reason\":\"소수 시간\"}]}",
+            "{\"workouts\":[{\"exerciseMasterId\":91,\"durationMinutes\":20,\"reason\":\"가벼운 활동\",\"caloriesBurned\":999}]}"})
+    void invalidWorkoutSelectionReturnsFixedNaturalFallbackWithoutCardOrAnotherProviderCall(String arguments) {
+        setupModel();
+        var fixture = workoutFixture();
+        mockWorkoutModel(arguments, "THIS_MUST_NOT_BE_CALLED");
+        var decision = new ChatIntentDecision(ChatIntent.CASUAL_COACHING, RecordType.EXERCISE, false, "오늘 운동 추천");
+        String answer = generator.generate("", history(decision.resolvedQuestion()), fixture.tools(), decision, new ChatAttemptAudit());
+        assertThat(answer).contains("계획표로 연결할 수 있는 운동을 찾지 못했어요")
+                .doesNotContain("만들어 볼까요", "THIS_MUST_NOT_BE_CALLED");
+        assertThat(fixture.attempt().presentation()).isNull();
+        verify(isolated, times(2)).call(any(Prompt.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[]", "not-json", "{\"items\":[],\"status\":\"UNAVAILABLE\"}",
+            "[{\"id\":91,\"name\":\"걷기\",\"inputType\":\"UNKNOWN\"}]"})
+    void emptyUnavailableOrMalformedPublicCatalogNeverCallsSelectionOrClaimsACard(String catalog) {
+        setupModel();
+        var search = callback("searchWorkoutCatalog"); var show = callback("showWorkoutOptions");
+        when(search.call(anyString())).thenReturn(catalog);
+        when(isolated.call(any(Prompt.class))).thenAnswer(invocation -> observe(invocation.getArgument(0),
+                () -> toolSelection("searchWorkoutCatalog", "{\"keyword\":\"걷기\"}")));
+        var decision = new ChatIntentDecision(ChatIntent.CASUAL_COACHING, RecordType.EXERCISE, false, "오늘 운동 추천");
+        assertThat(generator.generate("", history(decision.resolvedQuestion()), List.of(search, show), decision, new ChatAttemptAudit()))
+                .contains("찾지 못했어요").doesNotContain("만들어 볼까요");
+        verify(show, never()).call(anyString());
+        verify(isolated, times(1)).call(any(Prompt.class));
+    }
+
+    @Test void providerIgnoringRequiredSearchGetsFallbackRatherThanAFabricatedPlanOffer() {
+        setupModel(); respond("걷기 20분을 추천해요. 오늘의 운동으로 만들어 볼까요?");
+        var fixture = workoutFixture();
+        var decision = new ChatIntentDecision(ChatIntent.CASUAL_COACHING, RecordType.EXERCISE, false, "오늘 운동 추천");
+        assertThat(generator.generate("", history(decision.resolvedQuestion()), fixture.tools(), decision, new ChatAttemptAudit()))
+                .contains("찾지 못했어요").doesNotContain("만들어 볼까요");
+        assertThat(fixture.attempt().presentation()).isNull();
+        verifyNoInteractions(fixture.masters());
+        verify(isolated, times(1)).call(any(Prompt.class));
+    }
+
+    @Test void tomorrowRecommendationHasNoTodayToolsOrPlanCreationClaimEvenIfCallbacksWereSupplied() {
+        setupModel(); respond("내일은 부담 없는 걷기와 가벼운 스트레칭을 해보세요.");
+        var fixture = workoutFixture();
+        var decision = new ChatIntentDecision(ChatIntent.CASUAL_COACHING, RecordType.EXERCISE, false, "내일 운동 추천해줘");
+        assertThat(generator.generate("private context must not appear", history(decision.resolvedQuestion()), fixture.tools(), decision, new ChatAttemptAudit()))
+                .contains("내일").doesNotContain("오늘의 운동으로");
+        var prompt = capturePrompt();
+        assertThat(((OpenAiChatOptions) prompt.getOptions()).getToolCallbacks()).isEmpty();
+        assertThat(prompt.getInstructions()).noneMatch(message -> message.getText().contains("private context must not appear"));
+        assertThat(prompt.getInstructions().get(1).getText()).contains("not an eligible today's workout plan", "text only");
+        assertThat(fixture.attempt().presentation()).isNull();
+        verifyNoInteractions(fixture.masters());
+    }
+
+    @Test void workoutProposalToolsCannotReplaceTheMandatoryPersonalRecordRead() {
+        setupModel();
+        var read = callback("getExerciseRecords"); var show = callback("showWorkoutOptions");
+        when(isolated.call(any(Prompt.class))).thenAnswer(invocation -> observe(invocation.getArgument(0), () -> toolSelection("showWorkoutOptions")));
+        var decision = new ChatIntentDecision(ChatIntent.PERSONAL_COACHING, RecordType.EXERCISE, false, "내 기록으로 운동 추천해줘");
+        assertThatThrownBy(() -> generator.generate("", history("내 기록으로 운동 추천해줘"), List.of(read, show), decision, new ChatAttemptAudit()))
+                .isInstanceOf(AiChatGenerationException.class);
+        assertThat(((OpenAiChatOptions) capturePrompt().getOptions()).getToolCallbacks()).containsExactly(read);
+        verify(show, never()).call(anyString());
     }
 
     @Test
@@ -416,9 +552,46 @@ class SpringAiConversationalGeneratorTest {
 
     private static ChatResponse response(String answer) { return new ChatResponse(List.of(new Generation(new AssistantMessage(answer)))); }
     private static ChatResponse toolSelection(String name) {
-        return new ChatResponse(List.of(new Generation(AssistantMessage.builder().content("")
-                .toolCalls(List.of(new AssistantMessage.ToolCall("read-1", "function", name, "{}"))).build())));
+        return toolSelection(name, "{}");
     }
+    private static ChatResponse toolSelection(String name, String arguments) {
+        return new ChatResponse(List.of(new Generation(AssistantMessage.builder().content("")
+                .toolCalls(List.of(new AssistantMessage.ToolCall(name + "-fixture", "function", name, arguments))).build())));
+    }
+
+    private WorkoutFixture workoutFixture() {
+        var masters = mock(ExerciseMasterService.class);
+        when(masters.search("걷기")).thenReturn(List.of(new ExerciseMasterSearchResponse(91L, "걷기", ExerciseCategory.CARDIO,
+                new BigDecimal("3.5"), ExerciseInputType.DURATION)));
+        var mapper = new ObjectMapper();
+        var assembler = new ChatPresentationAssembler(mapper, mock(FoodMasterService.class), mock(AiHealthDataToolService.class), masters,
+                Clock.fixed(Instant.parse("2026-09-22T16:00:00Z"), ZoneOffset.UTC));
+        var attempt = assembler.newAttempt(7L, null);
+        return new WorkoutFixture(masters, attempt, ChatWorkoutPresentationTools.callbacks(attempt, mapper));
+    }
+
+    private void mockWorkoutModel(String selectionArguments, String answer) {
+        when(isolated.call(any(Prompt.class))).thenAnswer(invocation -> observe(invocation.getArgument(0), () -> {
+            var options = (OpenAiChatOptions) ((Prompt) invocation.getArgument(0)).getOptions();
+            if (!"required".equals(options.getToolChoice())) return response(answer);
+            String name = options.getToolCallbacks().get(0).getToolDefinition().name();
+            return toolSelection(name, switch (name) {
+                case "searchWorkoutCatalog" -> "{\"keyword\":\"걷기\"}";
+                case "showWorkoutOptions" -> selectionArguments;
+                default -> "{}";
+            });
+        }));
+    }
+
+    private static void assertRequiredOnly(Prompt prompt, String toolName) {
+        var options = (OpenAiChatOptions) prompt.getOptions();
+        assertThat(options.getToolChoice()).isEqualTo("required");
+        assertThat(options.getInternalToolExecutionEnabled()).isFalse();
+        assertThat(options.getParallelToolCalls()).isFalse();
+        assertThat(options.getToolCallbacks()).extracting(tool -> tool.getToolDefinition().name()).containsExactly(toolName);
+    }
+
+    private record WorkoutFixture(ExerciseMasterService masters, ChatPresentationAssembler.Attempt attempt, List<ToolCallback> tools) {}
     private static List<ChatMessageContext> history(String text) { return List.of(new ChatMessageContext(ChatMessageRole.USER, text)); }
     private static ChatIntentDecision decision(ChatIntent intent) { return new ChatIntentDecision(intent, RecordType.UNKNOWN, false, "질문"); }
     private static ToolCallback callback(String name) {
