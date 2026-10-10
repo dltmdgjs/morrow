@@ -848,6 +848,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     }
 
     private void renderPersonalization(LinearLayout page) {
+        if (state.result.mealGuidance.ready()) return;
         if (state.legacyFallback) {
             add(page, text(this, "서버 업데이트 후 기록 기반 추천을 이용할 수 있어요. 지금은 가까운 식당 목록만 표시합니다.", 13, BLUE, false), 16);
             return;
