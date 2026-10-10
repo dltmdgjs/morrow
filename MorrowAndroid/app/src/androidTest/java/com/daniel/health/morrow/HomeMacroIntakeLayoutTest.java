@@ -53,18 +53,19 @@ public final class HomeMacroIntakeLayoutTest {
         assertFalse(BuildConfig.MAPS_CONFIGURED);
     }
 
-    @Test public void normalFontGoalsAreSmallGrayAndImmediatelyBesideActualIntake() throws Exception {
+    @Test public void normalFontKeepsThreeCompactHorizontalCellsAndSmallGrayGoals() throws Exception {
         try (Fixture fixture = new Fixture(1f)) {
             fixture.update(summary("125", "50", "33.35", member()));
             fixture.host.onActivity(activity -> {
                 DailyMacroIntakeView view = fixture.macros;
-                assertEquals(DesignUi.dp(activity, 320) - 2 * DesignUi.dp(activity, 24)
-                        - 2 * DesignUi.dp(activity, 20), view.getWidth());
-                assertTrue("Three rows must remain compact: " + view.getHeight(),
-                        view.getHeight() <= DesignUi.dp(activity, 190));
-                assertEquals("125 g", amount(view, "carbohydrate").getText().toString());
-                assertEquals("50 g", amount(view, "protein").getText().toString());
-                assertEquals("33.35 g", amount(view, "fat").getText().toString());
+                assertEquals(DesignUi.dp(activity, 320) - 2 * DesignUi.dp(activity, 20)
+                        - 2 * DesignUi.dp(activity, 16), view.getWidth());
+                assertTrue("Three horizontal cells must remain compact: " + view.getHeight(),
+                        view.getHeight() <= DesignUi.dp(activity, 85));
+                assertHorizontalCells(view);
+                assertEquals("125", amount(view, "carbohydrate").getText().toString());
+                assertEquals("50", amount(view, "protein").getText().toString());
+                assertEquals("33.35", amount(view, "fat").getText().toString());
                 assertEquals("/ 250 g", target(view, "carbohydrate").getText().toString());
                 assertEquals("/ 100 g", target(view, "protein").getText().toString());
                 assertEquals("/ 66.7 g", target(view, "fat").getText().toString());
@@ -72,19 +73,24 @@ public final class HomeMacroIntakeLayoutTest {
                     String key = KEYS[i];
                     TextView actual = amount(view, key), goal = target(view, key);
                     LinearLayout values = view.findViewWithTag(DailyMacroIntakeView.tag(key, "values"));
-                    assertEquals(LinearLayout.HORIZONTAL, values.getOrientation());
-                    assertEquals(16f, actual.getTextSize() / actual.getResources().getDisplayMetrics().scaledDensity, .01f);
-                    assertEquals(11f, goal.getTextSize() / goal.getResources().getDisplayMetrics().scaledDensity, .01f);
+                    TextView label = view.findViewWithTag(DailyMacroIntakeView.tag(key, "label"));
+                    assertEquals("Typical known-goal values stay adjacent", LinearLayout.HORIZONTAL, values.getOrientation());
+                    assertEquals(11f, label.getTextSize() / label.getResources().getDisplayMetrics().scaledDensity, .01f);
+                    assertEquals(14f, actual.getTextSize() / actual.getResources().getDisplayMetrics().scaledDensity, .01f);
+                    assertEquals(10f, goal.getTextSize() / goal.getResources().getDisplayMetrics().scaledDensity, .01f);
                     assertTrue(goal.getTextSize() < actual.getTextSize());
+                    assertEquals(DesignUi.MUTED, label.getCurrentTextColor());
                     assertEquals(DesignUi.INK, actual.getCurrentTextColor());
                     assertEquals(DesignUi.MUTED, goal.getCurrentTextColor());
-                    assertEquals(actual.getRight() + DesignUi.dp(activity, 4), goal.getLeft());
+                    assertTrue("The shared displayed unit remains explicit to accessibility",
+                            actual.getContentDescription().toString().contains(actual.getText() + " g"));
+                    assertTrue("Goal must immediately follow its actual amount", goal.getLeft() >= actual.getRight());
+                    assertTrue("No wide gap between actual and goal", goal.getLeft() - actual.getRight() <= DesignUi.dp(activity, 4));
                     assertEquals(actual.getTop() + actual.getBaseline(), goal.getTop() + goal.getBaseline());
                     assertEquals(DesignUi.dp(activity, 6), bar(view, key).getHeight());
                     assertBarPixels(bar(view, key), COLORS[i], NutrientBarView.TRACK_COLOR);
                 }
-                assertEquals("하루 목표량 기준 · 탄단지 50·20·30%",
-                        ((TextView) view.findViewWithTag(DailyMacroIntakeView.PLAN_TAG)).getText().toString());
+                assertEquals("Only the three nutrient cells remain", 3, view.getChildCount());
                 assertAllTextFits(fixture.card);
                 assertNoStockProgressBar(view);
             });
@@ -92,20 +98,16 @@ public final class HomeMacroIntakeLayoutTest {
         }
     }
 
-    @Test public void largeFontAt320DpReflowsWithoutClippingAndEveryMacroRemainsReadable() throws Exception {
+    @Test public void largeFontAt320DpReflowsInsideEachOfThreeHorizontalCellsWithoutClipping() throws Exception {
         try (Fixture fixture = new Fixture(1.8f)) {
             fixture.update(summary("125", "100", "100", member()));
             fixture.host.onActivity(activity -> {
                 assertEquals(DesignUi.dp(activity, 320), fixture.screen.scroll.getWidth());
-                assertTrue(fixture.screen.scroll.canScrollVertically(1));
-                View previous = null;
+                assertHorizontalCells(fixture.macros);
                 for (String key : KEYS) {
-                    LinearLayout heading = fixture.macros.findViewWithTag(DailyMacroIntakeView.tag(key, "heading"));
-                    LinearLayout row = fixture.macros.findViewWithTag(DailyMacroIntakeView.tag(key, "row"));
-                    assertEquals(LinearLayout.VERTICAL, heading.getOrientation());
                     assertEquals(1.8f, amount(fixture.macros, key).getResources().getConfiguration().fontScale, .001f);
-                    if (previous != null) assertTrue("Macro rows must not overlap", row.getTop() >= previous.getBottom());
-                    previous = row;
+                    assertTrue("Large-font text reflows inside its cell", amount(fixture.macros, key).getWidth()
+                            <= ((View) fixture.macros.findViewWithTag(DailyMacroIntakeView.tag(key, "row"))).getWidth());
                 }
                 assertAllTextFits(fixture.card);
             });
@@ -119,8 +121,11 @@ public final class HomeMacroIntakeLayoutTest {
                 idle();
                 fixture.host.onActivity(activity -> assertFullyVisible(fixture.macros.findViewWithTag(DailyMacroIntakeView.tag(key, "row"))));
             }
-            onView(withTagValue(is((Object) DailyMacroIntakeView.PLAN_TAG))).perform(scrollTo()).check(matches(isDisplayed()));
-            fixture.host.onActivity(activity -> assertFullyVisible(fixture.macros.findViewWithTag(DailyMacroIntakeView.PLAN_TAG)));
+            onView(withTagValue(is((Object) DailyMacroIntakeView.TAG))).perform(scrollTo()).check(matches(isDisplayed()));
+            fixture.host.onActivity(activity -> {
+                assertHorizontalCells(fixture.macros);
+                assertFullyVisible(fixture.macros);
+            });
             captureIfRequested("home-macros-320dp-large-font-synthetic-bottom.png");
         }
     }
@@ -135,33 +140,33 @@ public final class HomeMacroIntakeLayoutTest {
                 assertBarPixels(originalBar, COLORS[0], NutrientBarView.TRACK_COLOR);
                 assertBarPixels(bar(view, "protein"), COLORS[1], COLORS[1]);
                 assertBarPixels(bar(view, "fat"), COLORS[2], COLORS[2]);
-                assertEquals("100 g", amount(view, "fat").getText().toString());
+                assertEquals("100", amount(view, "fat").getText().toString());
                 assertEquals("/ 66.7 g", target(view, "fat").getText().toString());
                 assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, originalBar.getImportantForAccessibility());
                 assertNull(originalBar.createAccessibilityNodeInfo().getRangeInfo());
 
                 view.update(summary("500", "200", "133.4", member()));
-                assertEquals("500 g", originalAmount.getText().toString());
+                assertEquals("500", originalAmount.getText().toString());
                 for (int i = 0; i < KEYS.length; i++) assertBarPixels(bar(view, KEYS[i]), COLORS[i], COLORS[i]);
 
                 view.update(summary("0", null, "0", member()));
-                assertEquals("0 g", originalAmount.getText().toString());
+                assertEquals("0", originalAmount.getText().toString());
                 assertFalse(originalAmount.getContentDescription().toString().contains("미확인"));
-                assertEquals("— g", amount(view, "protein").getText().toString());
+                assertEquals("—", amount(view, "protein").getText().toString());
                 assertTrue(amount(view, "protein").getContentDescription().toString().contains("미확인"));
                 for (String key : KEYS) assertBarPixels(bar(view, key), NutrientBarView.TRACK_COLOR, NutrientBarView.TRACK_COLOR);
 
                 view.update(summary("125", "50", "33.35", null));
                 assertEquals("125 g", originalAmount.getText().toString());
                 for (String key : KEYS) {
-                    assertEquals("/ 목표 미설정", target(view, key).getText().toString());
+                    assertEquals("목표 미설정", target(view, key).getText().toString());
                     assertBarPixels(bar(view, key), NutrientBarView.TRACK_COLOR, NutrientBarView.TRACK_COLOR);
                 }
 
                 view.update(null);
                 for (String key : KEYS) {
                     assertEquals("— g", amount(view, key).getText().toString());
-                    assertEquals("/ 목표 미설정", target(view, key).getText().toString());
+                    assertEquals("목표 미설정", target(view, key).getText().toString());
                     assertBarPixels(bar(view, key), NutrientBarView.TRACK_COLOR, NutrientBarView.TRACK_COLOR);
                 }
 
@@ -171,26 +176,27 @@ public final class HomeMacroIntakeLayoutTest {
                 assertSame(originalBar, bar(view, "carbohydrate"));
                 assertEquals("/ 250 g", originalTarget.getText().toString());
                 assertBarPixels(originalBar, COLORS[0], NutrientBarView.TRACK_COLOR);
+                assertHorizontalCells(view);
             });
             idle();
             fixture.host.onActivity(activity -> assertAllTextFits(fixture.card));
         }
     }
 
-    @Test public void longDailyTotalsAndMissingGoalReflowAtLargeFontWithoutEllipsis() {
+    @Test public void longDailyTotalsAndMissingGoalWrapInsideCellsWithoutStackingNutrients() {
         try (Fixture fixture = new Fixture(1.8f)) {
             fixture.update(summary("123456789.12", "0", null, null));
             fixture.host.onActivity(activity -> {
                 assertEquals("123456789.12 g", amount(fixture.macros, "carbohydrate").getText().toString());
                 LinearLayout values = fixture.macros.findViewWithTag(DailyMacroIntakeView.tag("carbohydrate", "values"));
                 assertEquals(LinearLayout.VERTICAL, values.getOrientation());
-                assertEquals("/ 목표 미설정", target(fixture.macros, "carbohydrate").getText().toString());
+                assertEquals("목표 미설정", target(fixture.macros, "carbohydrate").getText().toString());
+                assertHorizontalCells(fixture.macros);
                 assertAllTextFits(fixture.card);
             });
             fixture.update(summary("125", "50", "33.35", member()));
             fixture.host.onActivity(activity -> {
-                LinearLayout values = fixture.macros.findViewWithTag(DailyMacroIntakeView.tag("carbohydrate", "values"));
-                assertEquals("A reused value line returns to adjacent layout", LinearLayout.HORIZONTAL, values.getOrientation());
+                assertHorizontalCells(fixture.macros);
                 assertAllTextFits(fixture.card);
             });
         }
@@ -205,12 +211,14 @@ public final class HomeMacroIntakeLayoutTest {
         Fixture(float fontScale) {
             host.onActivity(activity -> {
                 screen = DesignUi.screen(activity);
+                screen.content.setPadding(DesignUi.dp(activity, 20), DesignUi.dp(activity, 16),
+                        DesignUi.dp(activity, 20), DesignUi.dp(activity, 28));
                 FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(DesignUi.dp(activity, 320), DesignUi.dp(activity, 480));
                 layout.gravity = Gravity.CENTER_HORIZONTAL;
                 screen.scroll.setLayoutParams(layout);
                 Context context = fontContext(activity, fontScale);
                 card = DesignUi.column(context);
-                int padding = DesignUi.dp(context, 20);
+                int padding = DesignUi.dp(context, 16);
                 card.setPadding(padding, padding, padding, padding);
                 card.setBackground(DesignUi.round(context, DesignUi.WHITE, 20, DesignUi.LINE));
                 DesignUi.add(card, DesignUi.text(context, "섭취 칼로리", 14, DesignUi.INK, true), 0);
@@ -256,6 +264,36 @@ public final class HomeMacroIntakeLayoutTest {
     private static TextView amount(DailyMacroIntakeView view, String key) { return view.findViewWithTag(DailyMacroIntakeView.tag(key, "amount")); }
     private static TextView target(DailyMacroIntakeView view, String key) { return view.findViewWithTag(DailyMacroIntakeView.tag(key, "target")); }
     private static NutrientBarView bar(DailyMacroIntakeView view, String key) { return view.findViewWithTag(DailyMacroIntakeView.tag(key, "bar")); }
+
+    private static void assertHorizontalCells(DailyMacroIntakeView view) {
+        assertEquals("Nutrients must never become stacked rows", LinearLayout.HORIZONTAL, view.getOrientation());
+        assertEquals(3, view.getChildCount());
+        LinearLayout previous = null;
+        View previousBar = null;
+        for (String key : KEYS) {
+            LinearLayout cell = view.findViewWithTag(DailyMacroIntakeView.tag(key, "row"));
+            assertNotNull(cell);
+            assertEquals(LinearLayout.VERTICAL, cell.getOrientation());
+            LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) cell.getLayoutParams();
+            assertEquals("Equal-weight nutrient cells", 1f, params.weight, 0f);
+            assertEquals(0, params.width);
+            assertTrue(cell.getWidth() > 0);
+            assertTrue("Cell stays within horizontal component", cell.getLeft() >= 0 && cell.getRight() <= view.getWidth());
+            if (previous != null) {
+                assertEquals("Nutrient cells stay on the same line", previous.getTop(), cell.getTop());
+                assertTrue("Horizontal cells must not overlap", previous.getRight() <= cell.getLeft());
+                assertTrue("Cell widths differ only by rounding", Math.abs(previous.getWidth() - cell.getWidth()) <= 1);
+            }
+            View values = view.findViewWithTag(DailyMacroIntakeView.tag(key, "values"));
+            View bar = bar(view, key);
+            assertTrue("Bar is below its nutrient values", bar.getTop() >= values.getBottom());
+            assertTrue("Bar remains inside its own cell", bar.getLeft() >= 0 && bar.getRight() <= cell.getWidth());
+            if (previousBar != null) assertEquals("All compact bars share a baseline",
+                    previous.getTop() + previousBar.getBottom(), cell.getTop() + bar.getBottom());
+            previous = cell;
+            previousBar = bar;
+        }
+    }
 
     private static void assertBarPixels(NutrientBarView bar, int beforeMiddle, int afterMiddle) {
         assertTrue(bar.getWidth() > 0);
