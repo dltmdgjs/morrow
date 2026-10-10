@@ -5,6 +5,7 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.view.View;
@@ -27,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Assume;
 import org.junit.Test;
@@ -57,6 +59,8 @@ public final class ExerciseVideoLiveVerificationTest {
         Assume.assumeTrue("Public network verification is opt-in, not part of offline tests",
                 "true".equalsIgnoreCase(InstrumentationRegistry.getArguments().getString("verifyPublicExerciseMedia", "false")));
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        assertEquals("Real rotation verification uses only the disposable test app",
+                "com.daniel.health.morrow.e2e", instrumentation.getTargetContext().getPackageName());
         try (ActivityScenario<MainActivity> host = ActivityScenario.launch(MainActivity.class)) {
             AtomicReference<MainActivity> sameActivity = new AtomicReference<>();
             AtomicReference<CoachAnswerView> answer = new AtomicReference<>();
@@ -124,17 +128,36 @@ public final class ExerciseVideoLiveVerificationTest {
             capture("14-exercise-inline-player-live.png");
             AtomicReference<Player> nativePlayer = new AtomicReference<>();
             AtomicReference<PlayerView> fullscreenPlayer = new AtomicReference<>();
+            AtomicInteger originalPolicy = new AtomicInteger(); AtomicInteger originalOrientation = new AtomicInteger();
             host.onActivity(activity -> {
                 nativePlayer.set(inlinePlayer.get().getPlayer()); inlinePlayer.get().showController();
+                originalPolicy.set(activity.getRequestedOrientation());
+                originalOrientation.set(activity.getResources().getConfiguration().orientation);
             });
             onView(withTagValue(is("exercise-inline-fullscreen-0"))).perform(click());
             ExerciseVideoFullscreenSystemPrompt.acknowledgeFirstUseEducation();
+            await(() -> {
+                AtomicBoolean landscape = new AtomicBoolean();
+                host.onActivity(activity -> {
+                    assertSame("Native fullscreen rotation must not recreate the chat", sameActivity.get(), activity);
+                    landscape.set(activity.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
+                });
+                return landscape.get();
+            }, 10_000, "Official video did not rotate to a real landscape configuration");
             fullscreenView(FULLSCREEN_PLAYER).check((view, missing) -> {
                 if (missing != null) throw missing;
                 assertTrue(view instanceof PlayerView); fullscreenPlayer.set((PlayerView) view);
             });
             await(() -> playerPausedAt(fullscreenPlayer.get(), paused.get()), 10_000,
                     "Expanding did not preserve the paused native video position");
+            await(() -> {
+                AtomicBoolean wide = new AtomicBoolean();
+                instrumentation.runOnMainSync(() -> {
+                    Rect bounds = new Rect();
+                    wide.set(fullscreenPlayer.get().getGlobalVisibleRect(bounds) && bounds.width() > bounds.height());
+                });
+                return wide.get();
+            }, 5_000, "Official fullscreen surface remained portrait-shaped after rotation");
             host.onActivity(activity -> {
                 assertSame(nativePlayer.get(), fullscreenPlayer.get().getPlayer());
                 assertNull("The inline surface must detach while fullscreen owns the player", inlinePlayer.get().getPlayer());
@@ -149,11 +172,21 @@ public final class ExerciseVideoLiveVerificationTest {
                     "Fullscreen native back button did not seek by 10 seconds");
             capture("15-exercise-fullscreen-player-live.png");
             fullscreenView("exercise-fullscreen-close-0").perform(click());
+            await(() -> {
+                AtomicBoolean restored = new AtomicBoolean();
+                host.onActivity(activity -> {
+                    assertSame(sameActivity.get(), activity);
+                    restored.set(activity.getRequestedOrientation() == originalPolicy.get()
+                            && activity.getResources().getConfiguration().orientation == originalOrientation.get());
+                });
+                return restored.get();
+            }, 10_000, "Official playback did not restore the original chat orientation policy/configuration");
             await(() -> playerPausedAt(inlinePlayer.get(), paused.get()), 5_000,
                     "Collapsing did not return the same paused video to its card");
             host.onActivity(activity -> {
                 assertSame(nativePlayer.get(), inlinePlayer.get().getPlayer()); assertNull(fullscreenPlayer.get().getPlayer());
                 assertNull(inlinePlayer.get().getPlayer().getPlayerError()); assertTrue(navigationAttempts.isEmpty());
+                assertEquals(originalPolicy.get(), activity.getRequestedOrientation());
             });
             host.moveToState(Lifecycle.State.CREATED);
             await(() -> playerReleased(inlinePlayer.get()), 5_000, "Backgrounding did not release native playback");
@@ -161,6 +194,7 @@ public final class ExerciseVideoLiveVerificationTest {
             host.onActivity(activity -> {
                 assertNull("Returning to the chat must not restart audio without a tap", inlinePlayer.get().getPlayer());
                 assertSame(sameActivity.get(), activity); assertTrue(navigationAttempts.isEmpty());
+                assertEquals(originalPolicy.get(), activity.getRequestedOrientation());
             });
             onView(withTagValue(is("exercise-guide-video-0"))).perform(scrollTo());
             await(() -> {
