@@ -64,7 +64,7 @@ class SpringAiConversationalGeneratorTest {
         var options = ArgumentCaptor.forClass(OpenAiChatOptions.class); verify(builder).defaultOptions(options.capture());
         assertThat(options.getValue().getModel()).isEqualTo("gpt-5.4-mini");
         assertThat(options.getValue().getToolCallbacks()).isEmpty();
-        assertThat(options.getValue().getToolChoice()).isEqualTo("none");
+        assertThat(options.getValue().getToolChoice()).isNull();
         assertThat(options.getValue().getInternalToolExecutionEnabled()).isFalse();
         assertThat(options.getValue().getResponseFormat()).isNull();
         var prompt = capturePrompt();
