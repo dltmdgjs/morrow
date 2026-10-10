@@ -9,6 +9,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.lifecycle.*;
 import com.daniel.health.morrow.data.RecordPayloads;
 import com.daniel.health.morrow.data.FoodCatalogSelection;
+import com.daniel.health.morrow.data.FoodNutritionPreview;
 import com.daniel.health.morrow.data.WeightScaleSeed;
 import com.daniel.health.morrow.remote.*;
 import com.daniel.health.morrow.ui.DesignUi;
@@ -16,12 +17,14 @@ import com.daniel.health.morrow.ui.CalendarSheet;
 import com.daniel.health.morrow.ui.ChoiceSheet;
 import com.daniel.health.morrow.ui.ConfirmSheet;
 import com.daniel.health.morrow.ui.IconButton;
+import com.daniel.health.morrow.ui.FoodNutritionCard;
 import com.daniel.health.morrow.ui.WeightScaleCard;
 import com.google.gson.*;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import retrofit2.Call;
 import static com.daniel.health.morrow.data.Jsons.*;
 import static com.daniel.health.morrow.ui.DesignUi.*;
@@ -32,6 +35,7 @@ public final class RecordActivity extends AppCompatActivity {
     private HealthGateway api;
     private final Map<String,Field> fields = new LinkedHashMap<>();
     private Screen screen;
+    private FoodNutritionCard foodNutritionCard;
     private final String[] meals={"BREAKFAST","LUNCH","DINNER","SNACK"};
     @Override protected void onCreate(Bundle saved){
         super.onCreate(saved);api=HealthGateway.get(this);
@@ -56,6 +60,10 @@ public final class RecordActivity extends AppCompatActivity {
             }
             state.initialized=true;
         }
+        if(state.kind.equals("FOOD")){
+            if(state.foodSessionValidity==null)state.foodSessionValidity=api.sessionValidity();
+            if(!state.foodSessionValidity.getAsBoolean()){leaveExpiredFoodEditor();return;}
+        }
         if(state.kind.equals("WEIGHT"))state.startWeight(api,false);
         state.changed.observe(this,ignored->{
             if(state.done){setResult(RESULT_OK);finish();return;}
@@ -65,9 +73,19 @@ public final class RecordActivity extends AppCompatActivity {
         });
         getOnBackPressedDispatcher().addCallback(this,new androidx.activity.OnBackPressedCallback(true){public void handleOnBackPressed(){back();}});
     }
+    @Override protected void onResume(){
+        super.onResume();
+        if(state==null||!"FOOD".equals(state.kind))return;
+        if(state.foodSessionValidity!=null&&!state.foodSessionValidity.getAsBoolean()){leaveExpiredFoodEditor();return;}
+        // Read the latest same-session profile without making a request on every keystroke.
+        updateFoodPreview();
+    }
+    private void leaveExpiredFoodEditor(){
+        startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();
+    }
     private void render(){
-        int y=screen==null?0:screen.scroll.getScrollY();screen=DesignUi.screen(this);fields.clear();LinearLayout page=screen.content;
-        LinearLayout header=row(this);if(state.kind.equals("WEIGHT"))header.addView(new IconButton(this,"back","기록 화면 나가기",this::back),new LinearLayout.LayoutParams(dp(this,48),dp(this,48)));else header.addView(button(this,"뒤로",false,this::back),new LinearLayout.LayoutParams(dp(this,72),-2));page.addView(header);
+        int y=screen==null?0:screen.scroll.getScrollY();screen=DesignUi.screen(this);fields.clear();foodNutritionCard=null;LinearLayout page=screen.content;
+        LinearLayout header=row(this);IconButton backButton=new IconButton(this,"back","기록 화면 나가기",this::back);backButton.setTag("record-back");header.addView(backButton,new LinearLayout.LayoutParams(dp(this,48),dp(this,48)));page.addView(header);
         String title=state.kind.equals("FOOD")?"식사":state.kind.equals("EXERCISE")?"활동":"체중";
         add(page,text(this,title+(state.id>0?" 수정":state.kind.equals("WEIGHT")?" 기록":" 남기기"),26,INK,true),18);
         add(page,text(this,state.kind.equals("WEIGHT")?"측정한 체중을 눈금에 맞춰주세요.":"저장 완료 후 내 기록에 반영됩니다.",14,MUTED,false),12);
@@ -85,7 +103,7 @@ public final class RecordActivity extends AppCompatActivity {
                     add(page,text(this,str(state.catalog,"name"),21,BLUE,true),16);
                     if(state.kind.equals("FOOD")){
                         String details=state.catalog.has("baseAmount")
-                                ?FoodCatalogSelection.basis(state.catalog)+"\n"+FoodCatalogSelection.nutrients(state.catalog)+"\n입력한 양에 맞춰 서버에서 영양소를 계산해요."
+                                ?FoodCatalogSelection.basis(state.catalog)+"\n"+FoodCatalogSelection.nutrients(state.catalog)
                                 :"기존 기록의 단위와 영양 기준을 유지해요. 양을 바꾸면 기록된 영양정보를 비례 계산합니다.";
                         add(page,text(this,details,13,MUTED,false),10);
                     }
@@ -97,12 +115,15 @@ public final class RecordActivity extends AppCompatActivity {
             weightInput(page);
         }else if(state.kind.equals("FOOD")){
             String unit=!state.manual&&state.catalog!=null?FoodCatalogSelection.unit(state.catalog):"g";
+            // Above the quantity field so the comparison remains visible when its keyboard opens.
+            if(!state.manual&&state.catalog!=null)addFoodPreview(page);
             input(page,"amount","섭취량 ("+unit+")","예: 100",true);
             if(!state.foodSelectionNotice.isEmpty())add(page,text(this,state.foodSelectionNotice,13,BLUE,false),10);
             if(state.manual){
                 add(page,text(this,"아래 영양정보는 100g 기준이 아니라 실제 먹은 양 전체의 값으로 입력해주세요. 모르는 값을 0으로 대신 입력하지 마세요.",13,MUTED,false),18);
                 input(page,"calories","섭취 칼로리 (kcal)","정수",true);
                 input(page,"carbohydrate","탄수화물 (g)","섭취량 전체",true);input(page,"protein","단백질 (g)","섭취량 전체",true);input(page,"fat","지방 (g)","섭취량 전체",true);
+                addFoodPreview(page);
             }
         }else{
             input(page,"duration","활동 시간 (분)","1~1440",true);
@@ -113,6 +134,17 @@ public final class RecordActivity extends AppCompatActivity {
         if(state.id>0){ActionButton delete=button(this,"기록 삭제",false,()->ConfirmSheet.show(this,"이 기록을 삭제할까요?","서버에서 삭제되며 되돌릴 수 없습니다.","삭제","취소",true,this::remove));delete.setEnabled(!state.busy);add(page,delete,6);}
         if(state.busy)add(page,text(this,"중복 저장을 방지하기 위해 결과를 기다리고 있어요.",12,MUTED,false),12);
         screen.scroll.post(()->screen.scroll.scrollTo(0,y));
+    }
+    private void addFoodPreview(LinearLayout page){
+        foodNutritionCard=new FoodNutritionCard(this);foodNutritionCard.setTag("food-nutrition-preview");add(page,foodNutritionCard,20);updateFoodPreview();
+    }
+    private void updateFoodPreview(){
+        if(foodNutritionCard==null||state==null||!"FOOD".equals(state.kind))return;
+        boolean sameSession=state.foodSessionValidity!=null&&state.foodSessionValidity.getAsBoolean();
+        JsonObject member=sameSession?api.currentMember():null;
+        // A replacement between the profile read and scope check must not mix accounts.
+        if(member!=null&&!state.foodSessionValidity.getAsBoolean())member=null;
+        foodNutritionCard.update(state.foodPreview(member));
     }
     private void weightInput(LinearLayout page){
         BigDecimal selected=state.selectedWeight();
@@ -144,8 +176,8 @@ public final class RecordActivity extends AppCompatActivity {
     private static String weightDate(LocalDate value){return value==null?"":value.format(DateTimeFormatter.ofPattern("M월 d일",Locale.KOREAN));}
     private void input(LinearLayout page,String key,String label,String placeholder,boolean numeric){
         Field field=field(this,label,placeholder,numeric?InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL:InputType.TYPE_CLASS_TEXT);
-        field.input.setContentDescription(label);field.input.setText(state.values.getOrDefault(key,""));field.input.setEnabled(!state.busy);field.input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(key.equals("name")?150:100)});
-        field.input.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void onTextChanged(CharSequence s,int start,int before,int count){state.values.put(key,s.toString());state.dirty=true;if(key.equals("duration"))state.estimate="";}public void afterTextChanged(Editable e){}});
+        field.input.setContentDescription(label);field.input.setTag("record-input-"+key);field.input.setText(state.values.getOrDefault(key,""));field.input.setEnabled(!state.busy);field.input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(key.equals("name")?150:100)});
+        field.input.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void onTextChanged(CharSequence s,int start,int before,int count){state.values.put(key,s.toString());state.dirty=true;if(key.equals("duration"))state.estimate="";if("FOOD".equals(state.kind)&&Arrays.asList("amount","calories","carbohydrate","protein","fat").contains(key))updateFoodPreview();}public void afterTextChanged(Editable e){}});
         if(state.fieldErrors.containsKey(key))field.error(state.fieldErrors.get(key));fields.put(key,field);add(page,field.layout,14);
     }
     private JsonObject payload(){
@@ -155,6 +187,7 @@ public final class RecordActivity extends AppCompatActivity {
     private void invalid(RecordPayloads.Invalid e){state.error=e.getMessage();state.fieldErrors.put(e.field,e.getMessage());render();Field f=fields.get(e.field);if(f!=null){f.input.requestFocus();screen.scroll.post(()->screen.scroll.smoothScrollTo(0,f.layout.getTop()));}}
     private void save(){
         if(state.busy)return;
+        if("FOOD".equals(state.kind)&&state.foodSessionValidity!=null&&!state.foodSessionValidity.getAsBoolean()){leaveExpiredFoodEditor();return;}
         if(state.kind.equals("WEIGHT")&&state.loadingWeight)return;
         if(state.kind.equals("WEIGHT")&&!state.weightConfirmed){
             ConfirmSheet.show(this,WeightScaleSeed.display(state.selectedWeight())+" kg을 기록할까요?","이전 기록이 없어 시작 눈금을 표시했습니다. 실제로 측정한 체중인지 확인해주세요.","이 체중으로 저장","다시 조절",false,()->{state.weightConfirmed=true;save();});return;
@@ -197,6 +230,7 @@ public final class RecordActivity extends AppCompatActivity {
         String kind,meal="BREAKFAST",error="",estimate="",foodSelectionNotice="";LocalDate date;long id;int searchEpoch;
         final Map<String,String> values=new LinkedHashMap<>(),fieldErrors=new LinkedHashMap<>();JsonObject catalog;JsonArray results;Call<?> call,searchCall;
         JsonObject foodOriginal;boolean foodCatalogReselected;
+        BooleanSupplier foodSessionValidity;
         JsonObject weightOriginal,weightDay,weightPrevious,weightCachedMember;
         WeightScaleSeed.Seed weightSeed;
         boolean loadingWeight,weightLoaded,weightTouched,weightConfirmed;
@@ -220,6 +254,10 @@ public final class RecordActivity extends AppCompatActivity {
             FoodCatalogSelection.Selection selection=foodSelection(chosen);
             catalog=chosen.deepCopy();values.put("name",str(chosen,"name"));values.put("amount",selection.amount);
             foodSelectionNotice=selection.notice;foodCatalogReselected=id>0;dirty=true;estimate="";error="";fieldErrors.remove("amount");emit();
+        }
+        FoodNutritionPreview.Preview foodPreview(JsonObject member){
+            boolean snapshot=!manual&&foodOriginal!=null&&num(foodOriginal,"foodMasterId")>0&&!foodCatalogReselected;
+            return FoodNutritionPreview.calculate(manual,catalog,foodOriginal,snapshot,values,member);
         }
         JsonObject recordPayload(){
             if(!kind.equals("WEIGHT")&&!manual&&catalog==null)throw new RecordPayloads.Invalid("query","검색 결과에서 항목을 먼저 선택해주세요.");
