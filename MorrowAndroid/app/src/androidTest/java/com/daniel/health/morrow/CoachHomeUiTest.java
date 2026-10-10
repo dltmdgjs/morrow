@@ -112,6 +112,7 @@ public final class CoachHomeUiTest {
         awaitState(state -> !state.roomsLoading && state.rooms.size() == 2);
         onView(tag("chat-room-open-201")).inRoot(isDialog()).check(matches(isDisplayed()));
         onView(tag("chat-room-open-202")).inRoot(isDialog()).check(matches(isDisplayed()));
+        assertNoLegacyEntry();
         onView(tag("chat-rooms-sheet")).inRoot(isDialog()).check((view, missing) -> assertSame(initialBody.get(), view));
         scenario.onActivity(activity -> {
             LiveState state = state(activity);
@@ -119,6 +120,7 @@ public final class CoachHomeUiTest {
         });
         idle(); SystemClock.sleep(150);
         onView(tag("chat-rooms-sheet")).inRoot(isDialog()).check((view, missing) -> assertSame(initialBody.get(), view));
+        assertNoLegacyEntry();
         assertEquals(1, fixture.listGets.get()); assertEquals(1, fixture.firstPageGets.get());
         assertNoUnexpectedMutation();
     }
@@ -198,14 +200,22 @@ public final class CoachHomeUiTest {
         assertEquals(3, fixture.listGets.get()); assertNoUnexpectedMutation();
     }
 
-    @Test public void emptyListPreservesTheLegacyConversationWithoutCreatingANewRoom() {
+    @Test public void emptyListHasNoLegacyEntryAndNeverReadsHistoryOrCreatesANewRoom() {
         launch(); coach(); fixture.empty = true; openList();
         awaitState(state -> !state.roomsLoading && state.rooms.isEmpty() && state.roomsError.isEmpty());
         onView(tag("chat-rooms-empty")).inRoot(isDialog()).check(matches(isDisplayed()));
-        clickSheet("chat-rooms-legacy");
-        awaitState(state -> state.chatOpen && Long.valueOf(0).equals(state.roomId) && !state.chatLoading && state.messages.size() == 2);
-        onView(tag("chat-rooms-sheet")).check(doesNotExist());
-        assertEquals(1, fixture.legacyHistoryGets.get()); assertEquals(0, fixture.historyGets.get());
+        assertNoLegacyEntry();
+        scenario.onActivity(activity -> {
+            LiveState state = state(activity);
+            assertFalse("Opening an empty list must not open a legacy or new conversation", state.chatOpen);
+            assertNull(state.roomId);
+            state.changed.setValue(state.changed.getValue() + 1);
+        });
+        idle();
+        onView(tag("chat-rooms-sheet")).inRoot(isDialog()).check(matches(isDisplayed()));
+        onView(tag("chat-rooms-empty")).inRoot(isDialog()).check(matches(isDisplayed()));
+        assertNoLegacyEntry();
+        assertEquals(1, fixture.listGets.get()); assertEquals(0, fixture.historyGets.get());
         assertNoUnexpectedMutation();
     }
 
@@ -307,6 +317,11 @@ public final class CoachHomeUiTest {
         assertEquals(0, fixture.missions.recordWrites.get());
         assertEquals(0, fixture.missions.legacyCalls.get());
         assertEquals(0, fixture.missions.completes.get());
+    }
+    private void assertNoLegacyEntry() {
+        onView(tag("chat-rooms-legacy")).check(doesNotExist());
+        onView(withText("이전 버전 대화 보기")).check(doesNotExist());
+        assertEquals("The room list must not read legacy conversation history", 0, fixture.legacyHistoryGets.get());
     }
     private static boolean ready(LiveState state) { return !state.loading && state.missionCollection != null && !state.missionBusy; }
     private static LiveState state(LiveActivity activity) { return new ViewModelProvider(activity).get(LiveState.class); }

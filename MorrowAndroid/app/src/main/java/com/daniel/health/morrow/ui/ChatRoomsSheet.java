@@ -82,9 +82,6 @@ public final class ChatRoomsSheet extends LinearLayout {
         if(hasMore){
             ActionButton more=button(context,"이전 채팅 더 보기",false,listener::onMore);more.setTag("chat-rooms-more");more.setEnabled(!busy);add(this,more,12);
         }
-        TextView legacy=text(context,"이전 버전 대화 보기",12,MUTED,false);legacy.setMinHeight(dp(context,48));legacy.setGravity(Gravity.CENTER_VERTICAL);
-        legacy.setTag("chat-rooms-legacy");legacy.setContentDescription("이전 버전 대화 보기");legacy.setFocusable(true);legacy.setEnabled(!busy);
-        legacy.setOnClickListener(v->listener.onOpen(0,"이전 대화"));add(this,legacy,12);
         post(()->{
             if(change!=revision)return;
             resize();ScrollView current=containingScroll();if(current!=null)current.scrollTo(0,position);
