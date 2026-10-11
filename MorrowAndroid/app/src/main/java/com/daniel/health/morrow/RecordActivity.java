@@ -21,6 +21,7 @@ import com.daniel.health.morrow.ui.CalendarSheet;
 import com.daniel.health.morrow.ui.ChoiceSheet;
 import com.daniel.health.morrow.ui.ConfirmSheet;
 import com.daniel.health.morrow.ui.IconButton;
+import com.daniel.health.morrow.ui.IconView;
 import com.daniel.health.morrow.ui.FoodNutritionCard;
 import com.daniel.health.morrow.ui.WeightScaleCard;
 import com.google.gson.*;
@@ -42,6 +43,12 @@ public final class RecordActivity extends AppCompatActivity {
     private FoodNutritionCard foodNutritionCard;
     private TextView exerciseEstimateValue,exerciseEstimateDetail;
     private ActionButton exerciseRecordWeight;
+    private final ActivityResultLauncher<Intent> photoMealEditor=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
+        if(state==null||!"FOOD".equals(state.kind))return;
+        if(result.getResultCode()==RESULT_OK){setResult(RESULT_OK,result.getData());finish();}
+        else render(); // A cancelled background search must not leave its old loading button visible.
+        // Cancellation leaves the search, date, meal and any typed draft unchanged.
+    });
     private final ActivityResultLauncher<Intent> exerciseWeightEditor=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
         if(state==null||!"EXERCISE".equals(state.kind))return;
         if(result.getResultCode()==RESULT_OK){state.stopExercisePreview();state.error="";state.exerciseSaveWeightRequired=false;state.refreshExercisePreview();state.emit();}
@@ -125,6 +132,7 @@ public final class RecordActivity extends AppCompatActivity {
         if(!state.kind.equals("WEIGHT")){
             SegmentControl mode=segmented(this,new String[]{"검색해서 입력","직접 입력"},state.manual?1:0,selected->{cancelSearch();state.changeMode(selected==1);state.refreshExercisePreview();render();});mode.setEnabled(!state.busy);add(page,mode,16);
             if(!state.manual){
+                if("FOOD".equals(state.kind)&&state.id==0)addPhotoEntry(page);
                 input(page,"query",state.kind.equals("FOOD")?"음식 검색":"운동 검색","검색어",false);
                 ActionButton find=button(this,state.searching?"검색 중…":"검색",false,this::search);find.setEnabled(!state.searching&&!state.busy);add(page,find,6);
                 if(state.catalog!=null){
@@ -162,6 +170,26 @@ public final class RecordActivity extends AppCompatActivity {
         if(state.id>0){ActionButton delete=button(this,"기록 삭제",false,()->ConfirmSheet.show(this,"이 기록을 삭제할까요?","서버에서 삭제되며 되돌릴 수 없습니다.","삭제","취소",true,this::remove));delete.setEnabled(!state.busy);add(page,delete,6);}
         if(state.busy)add(page,text(this,"중복 저장을 방지하기 위해 결과를 기다리고 있어요.",12,MUTED,false),12);
         screen.scroll.post(()->screen.scroll.scrollTo(0,y));
+    }
+    private void addPhotoEntry(LinearLayout page){
+        LinearLayout entry=row(this);
+        entry.setPadding(dp(this,14),dp(this,12),dp(this,14),dp(this,12));
+        entry.setBackground(round(this,WHITE,14,LINE));entry.setMinimumHeight(dp(this,64));
+        entry.addView(new IconView(this,"camera",BLUE),new LinearLayout.LayoutParams(dp(this,24),dp(this,24)));
+        LinearLayout copy=column(this);copy.setPadding(dp(this,12),0,dp(this,8),0);
+        copy.addView(text(this,"사진으로 기록",14,INK,true));
+        add(copy,text(this,"촬영하거나 앨범에서 선택",12,MUTED,false),3);
+        entry.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
+        entry.addView(new IconView(this,"arrow",MUTED),new LinearLayout.LayoutParams(dp(this,18),dp(this,18)));
+        entry.setTag("record-photo-entry");entry.setContentDescription("사진으로 식사 기록, 촬영하거나 앨범에서 선택");
+        entry.setClickable(true);entry.setFocusable(true);entry.setEnabled(!state.busy);entry.setAlpha(state.busy?.42f:1f);
+        entry.setOnClickListener(ignored->{
+            if(state.busy||!state.foodSessionValidity.getAsBoolean())return;
+            cancelSearch();
+            photoMealEditor.launch(new Intent(this,PhotoMealActivity.class)
+                    .putExtra("date",state.date.toString()).putExtra("mealType",state.meal));
+        });
+        add(page,entry,14);
     }
     private void addFoodPreview(LinearLayout page){
         foodNutritionCard=new FoodNutritionCard(this);foodNutritionCard.setTag("food-nutrition-preview");add(page,foodNutritionCard,20);updateFoodPreview();

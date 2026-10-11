@@ -6,7 +6,10 @@ import android.os.Looper;
 import com.daniel.health.morrow.BuildConfig;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.LinkedHashSet;
@@ -19,8 +22,12 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.BooleanSupplier;
 import okhttp3.HttpUrl;
+import okhttp3.MediaType;
+import okhttp3.MultipartBody;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
+import okhttp3.RequestBody;
+import okio.BufferedSink;
 import okio.Timeout;
 import retrofit2.Call;
 import retrofit2.Response;
@@ -36,6 +43,7 @@ import retrofit2.converter.gson.GsonConverterFactory;
 public final class HealthGateway {
     public static final int MENU_COMPARISON_CONSENT_VERSION = 1;
     public static final int MEAL_GUIDANCE_CONSENT_VERSION = 1;
+    public static final int MAX_FOOD_PHOTO_BYTES = 10 * 1024 * 1024;
     public interface Callback<T> {
         void onSuccess(T value);
         void onError(ApiError error);
@@ -487,6 +495,85 @@ public final class HealthGateway {
         return withSession(callback, scope -> api.foodBatch(scope.memberId, copy(body), scope));
     }
 
+    /**
+     * Explicit photo agreement and metadata-free JPEG preparation belong to the editor.
+     * Analysis never saves a record: the user reviews real master candidates before a separate save.
+     * The filename is constant and the body is streamed within the server's 10 MiB limit.
+     */
+    public Call<?> analyzeFoodPhoto(File jpeg, Callback<JsonObject> callback) {
+        Callback<JsonObject> safe = new Callback<JsonObject>() {
+            @Override public void onSuccess(JsonObject value) { callback.onSuccess(value); }
+            @Override public void onError(ApiError failure) { callback.onError(foodVisionError(failure)); }
+        };
+        return withSession(safe, scope -> api.analyzeFoodPhoto(scope.memberId,
+                MultipartBody.Part.createFormData("image", "meal.jpg", foodPhotoBody(jpeg)), scope));
+    }
+
+    private static RequestBody foodPhotoBody(File jpeg) {
+        if (jpeg == null || !jpeg.isFile() || !jpeg.canRead() || jpeg.length() == 0)
+            throw new FoodPhotoInputException(new ApiError(400, "FOOD_PHOTO_INVALID", "사진을 읽지 못했어요. 다시 선택해 주세요."));
+        final long length = jpeg.length();
+        if (length > MAX_FOOD_PHOTO_BYTES)
+            throw new FoodPhotoInputException(new ApiError(413, "FOOD_PHOTO_TOO_LARGE", "사진은 10MB 이하로 선택해 주세요."));
+        try (InputStream input = new FileInputStream(jpeg)) {
+            if (input.read() != 0xff || input.read() != 0xd8 || input.read() != 0xff)
+                throw new IOException("Invalid prepared JPEG");
+        } catch (IOException unreadable) {
+            throw new FoodPhotoInputException(new ApiError(400, "FOOD_PHOTO_INVALID", "사진을 읽지 못했어요. 다시 선택해 주세요."));
+        }
+        return new RequestBody() {
+            @Override public MediaType contentType() { return MediaType.get("image/jpeg"); }
+            @Override public long contentLength() { return length; }
+            @Override public void writeTo(BufferedSink sink) throws IOException {
+                // A replaced/growing file cannot bypass the preflight bound or change Content-Length.
+                if (!jpeg.isFile() || jpeg.length() != length || length > MAX_FOOD_PHOTO_BYTES)
+                    throw new IOException("Prepared photo changed before upload");
+                try (InputStream input = new FileInputStream(jpeg)) {
+                    if (input.read() != 0xff || input.read() != 0xd8 || input.read() != 0xff)
+                        throw new IOException("Prepared JPEG changed before upload");
+                    byte[] signature = {(byte) 0xff, (byte) 0xd8, (byte) 0xff};
+                    sink.write(signature);
+                    byte[] buffer = new byte[8192];
+                    long remaining = length - signature.length;
+                    while (remaining > 0) {
+                        int read = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                        if (read < 0) throw new IOException("Prepared photo changed during upload");
+                        sink.write(buffer, 0, read);
+                        remaining -= read;
+                    }
+                    if (input.read() != -1) throw new IOException("Prepared photo changed during upload");
+                }
+            }
+        };
+    }
+
+    /** Ignore untrusted server/provider wording for this image-upload surface. */
+    private static ApiError foodVisionError(ApiError failure) {
+        if ("SESSION_CHANGED".equals(failure.code) || "AUTH_REQUIRED".equals(failure.code)
+                || "REFRESH_UNAVAILABLE".equals(failure.code)) return failure;
+        if (failure.status == 401) return ApiError.unauthorized();
+        if (failure.status == 400)
+            return new ApiError(400, "FOOD_PHOTO_INVALID", "사진을 읽지 못했어요. 다시 선택해 주세요.");
+        if (failure.status == 413)
+            return new ApiError(413, "FOOD_PHOTO_TOO_LARGE", "사진은 10MB 이하로 선택해 주세요.");
+        if (failure.status == 415)
+            return new ApiError(415, "FOOD_PHOTO_UNSUPPORTED", "지원하지 않는 사진 형식이에요. 다른 사진을 선택해 주세요.");
+        if (failure.status == 403)
+            return new ApiError(403, "FOOD_VISION_FORBIDDEN", "이 계정으로 사진을 분석할 수 없어요. 로그인 상태를 확인해 주세요.");
+        if (failure.status == 502 || "INVALID_RESPONSE".equals(failure.code))
+            return new ApiError(failure.status, "FOOD_VISION_INVALID_RESPONSE", "사진 분석 결과를 확인하지 못했어요. 다시 시도해 주세요.");
+        if (failure.status == 404 || failure.status >= 500)
+            return new ApiError(failure.status, "FOOD_VISION_UNAVAILABLE", "지금은 사진을 분석할 수 없어요. 잠시 뒤 다시 시도해 주세요.");
+        if (failure.status == 0)
+            return new ApiError(0, "FOOD_VISION_NETWORK_ERROR", "사진을 분석하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.");
+        return new ApiError(failure.status, "FOOD_VISION_FAILED", "사진을 분석하지 못했어요. 다시 시도해 주세요.");
+    }
+
+    private static final class FoodPhotoInputException extends IllegalArgumentException {
+        final ApiError error;
+        FoodPhotoInputException(ApiError error) { super("Invalid prepared food photo"); this.error = error; }
+    }
+
     public Call<?> createExerciseFromMaster(JsonObject body, Callback<JsonObject> callback) {
         return createSpecial("exercises/from-master", body, callback);
     }
@@ -740,6 +827,7 @@ public final class HealthGateway {
             return reject(callback, ApiError.unauthorized());
         }
         try { return enqueue(factory.create(scope), scope, callback, emptyAllowed, update); }
+        catch (FoodPhotoInputException invalidPhoto) { return reject(callback, invalidPhoto.error); }
         catch (RuntimeException invalid) {
             return reject(callback, new ApiError(400, "INVALID_INPUT", "입력값과 날짜 범위를 확인해 주세요."));
         }

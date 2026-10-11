@@ -80,7 +80,9 @@ public final class LiveState extends ViewModel {
         if(value){if(chatOpen)exerciseReferences.loadNewest(messages);schedulePoll();if(missionNeedsReload){missionNeedsReload=false;loadMissions();}else if(missionAbsent)ensureMissingMissions();else scheduleMission();if(workoutNeedsReload){workoutNeedsReload=false;loadWorkoutPlans();}if(readFailed && !loading)reload();}
     }
     public void connectivityAvailable(){if(!visible)return;if(readFailed && !loading)reload();else if(recentCalendar.status==CalendarRecordState.Status.ERROR)recentCalendar.retry();if(!workoutError.isEmpty() && !workoutBusy)loadWorkoutPlans();}
-    public void recordChanged(){recordSaved=true;calendar.invalidate();reload();}
+    public void recordChanged(){recordChanged(true);}
+    /** Ambiguous photo saves also require fresh reads, but must never claim persistence succeeded. */
+    public void recordChanged(boolean savedConfirmed){recordSaved=savedConfirmed;calendar.invalidate();reload();}
     public void reload(){retries=0;reloadInternal(true);}
     private void reloadInternal(){reloadInternal(false);}
     private void reloadInternal(boolean refreshRecent){

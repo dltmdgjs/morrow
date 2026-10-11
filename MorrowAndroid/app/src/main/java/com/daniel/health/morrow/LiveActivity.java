@@ -56,7 +56,15 @@ public final class LiveActivity extends AppCompatActivity {
     private static final DateTimeFormatter DAY=DateTimeFormatter.ofPattern("M월 d일 EEEE",Locale.KOREAN);
     private final ActivityResultLauncher<Intent> editor=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
         // Do not skip this refresh when a pre-edit GET is still loading.
-        if(result.getResultCode()==RESULT_OK && state!=null)state.recordChanged();
+        if(result.getResultCode()==RESULT_OK && state!=null){
+            Intent data=result.getData();boolean uncertain=data!=null && data.getBooleanExtra("photoSaveUncertain",false);
+            if(uncertain){
+                try{LocalDate date=LocalDate.parse(data.getStringExtra("photoRecordDate"));if(!date.isAfter(state.today))state.selected=date;}
+                catch(RuntimeException ignored){/* The current record date is safe when no result date exists. */}
+                state.tab=1;state.scroll[1]=0;
+            }
+            state.recordChanged(!uncertain);
+        }
     });
     private final ActivityResultLauncher<Intent> workoutWeightEditor=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
         if(result.getResultCode()==RESULT_OK && state!=null){state.workoutWeightRecorded();state.recordChanged();}
