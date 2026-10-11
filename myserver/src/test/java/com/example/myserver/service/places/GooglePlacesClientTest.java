@@ -78,7 +78,8 @@ class GooglePlacesClientTest {
         assertThat(body.has("dailyCalorieGoal")).isFalse(); assertThat(body.has("health")).isFalse();
         assertThat(fieldMask.get()).isEqualTo(GooglePlacesClient.FIELDS).contains("places.types")
                 .contains("places.rating", "places.userRatingCount", "places.photos")
-                .doesNotContain("reviews", "websiteUri", "generativeSummary");
+                .contains("places.photos.name", "places.photos.authorAttributions.displayName", "places.photos.authorAttributions.uri", "places.photos.googleMapsUri")
+                .doesNotContain("reviews", "websiteUri", "generativeSummary", "photoUri", "widthPx", "heightPx");
     }
 
     @Test void recommendationCandidatesWidenToTwentyWithOnePopularityCallAndKeepProviderOrder() throws Exception {
@@ -117,6 +118,25 @@ class GooglePlacesClientTest {
         assertThat(body.path("rankPreference").asText()).isEqualTo("DISTANCE");
         assertThat(body.path("maxResultCount").asInt()).isEqualTo(8);
         assertThat(body.path("locationRestriction").path("circle").path("radius").asInt()).isEqualTo(300);
+        assertThat(requests.get()).isEqualTo(1);
+    }
+
+    @Test void supplementalSearchUsesOnlyClosedTypesSameRadiusAndFiltersUnroundedOutsideAndDuplicates() throws Exception {
+        payload = json.writeValueAsString(Map.of("places", List.of(placeAtDistance("inside", 99.6),
+                placeAtDistance("inside", 80), placeAtDistance("outside", 100.4))));
+        var location = new NearbyRestaurantsRequest(new BigDecimal("37.5"), new BigDecimal("127"), 100, 8, 1);
+        var result = client(true, "fixture", Duration.ofSeconds(2)).searchRelatedRecommendationCandidates(location,
+                List.of("korean_restaurant", "japanese_restaurant"));
+        assertThat(result.restaurants()).extracting(item -> item.placeId()).containsExactly("inside");
+        var body = json.readTree(requestBody.get());
+        assertThat(body.path("includedTypes").get(0).asText()).isEqualTo("korean_restaurant");
+        assertThat(body.path("includedTypes").get(1).asText()).isEqualTo("japanese_restaurant");
+        assertThat(body.path("maxResultCount").asInt()).isEqualTo(20);
+        assertThat(body.path("locationRestriction").path("circle").path("radius").asInt()).isEqualTo(100);
+        assertThat(body.size()).isEqualTo(5); assertThat(body.has("mealGuidanceConsentVersion")).isFalse();
+        assertThat(requests.get()).isEqualTo(1);
+        assertThatThrownBy(() -> client(true, "fixture", Duration.ofSeconds(2)).searchRelatedRecommendationCandidates(location, List.of("AI free text")))
+                .isInstanceOf(IllegalArgumentException.class);
         assertThat(requests.get()).isEqualTo(1);
     }
 
@@ -190,6 +210,27 @@ class GooglePlacesClientTest {
         }
     }
 
+    @Test void legitimateTwentyPlacePhotoMetadataOverOldBoundStillLoadsAttributionAndPhotosWithOneCall() throws Exception {
+        var largePlaces = IntStream.range(0, 20).mapToObj(index -> {
+            String id = "large-" + index;
+            return Map.of("id", id, "displayName", Map.of("text", "Synthetic large restaurant " + index),
+                    "location", Map.of("latitude", 37.5, "longitude", 127),
+                    "photos", IntStream.range(0, 10).mapToObj(photo -> Map.of(
+                            "name", "places/" + id + "/photos/fixture-" + photo,
+                            "googleMapsUri", "https://www.google.com/maps/place/photo?fixture=" + "a".repeat(260),
+                            "authorAttributions", List.of(Map.of("displayName", "가".repeat(300),
+                                    "uri", "https://maps.google.com/maps/contrib/" + "a".repeat(120))))).toList());
+        }).toList();
+        payload = json.writeValueAsString(Map.of("places", largePlaces));
+        assertThat(payload.getBytes(StandardCharsets.UTF_8).length).isGreaterThan(262144).isLessThan(GooglePlacesClient.MAX_METADATA_BYTES);
+        var result = client(true, "fixture", Duration.ofSeconds(2)).searchRecommendationCandidates(location());
+        assertThat(result.restaurants()).hasSize(20).allSatisfy(place -> {
+            assertThat(place.photos()).hasSize(1); assertThat(place.photos().get(0).authorAttributions()).hasSize(1);
+            assertThat(place.photos().get(0).authorAttributions().get(0).displayName()).hasSize(300);
+        });
+        assertThat(requests.get()).isEqualTo(1);
+    }
+
     @Test void photoRequiresValidResourcePresentAttributionArrayAndItsOwnSafeMapsLink() {
         for (String photo : java.util.List.of("{\"name\":\"places/fixture-place/photos/valid\"}",
                 "{\"name\":\"places/fixture-place/photos/../secret\",\"authorAttributions\":[]}",
@@ -233,10 +274,12 @@ class GooglePlacesClientTest {
     }
 
     @Test void rejectsOversizedAndMalformedProviderResponses() {
-        payload = "x".repeat(300000);
+        payload = "x".repeat(GooglePlacesClient.MAX_METADATA_BYTES + 1);
         assertThatThrownBy(() -> client(true, "fixture", Duration.ofSeconds(2)).search(location())).isInstanceOf(PlacesUnavailableException.class);
+        assertThat(requests.get()).isEqualTo(1);
         payload = "{\"places\":{}}";
         assertThatThrownBy(() -> client(true, "fixture", Duration.ofSeconds(2)).search(location())).isInstanceOf(PlacesUnavailableException.class);
+        assertThat(requests.get()).isEqualTo(2);
     }
 
     @Test void validEmptyResultsStayEmptyAndInvalidCoordinatesAreNotInvented() {

@@ -3,6 +3,7 @@ package com.example.myserver.service.places;
 import com.example.myserver.dto.places.NearbyRecommendationsResponse;
 import com.example.myserver.dto.places.NearbyRecommendationsResponse.MenuRecommendation;
 import com.example.myserver.dto.places.NearbyRecommendationsResponse.Personalization;
+import com.example.myserver.dto.places.NearbyRecommendationsResponse.MealGuidance;
 import com.example.myserver.dto.places.NearbyRecommendationsResponse.RecommendationPolicy;
 import com.example.myserver.dto.places.NearbyRecommendationsResponse.RestaurantRecommendation;
 import com.example.myserver.dto.places.NearbyRestaurantsResponse;
@@ -26,10 +27,96 @@ public class DiningRecommendationRanker {
             Map.entry("chinese_restaurant", "중식"), Map.entry("vegetarian_restaurant", "채식"),
             Map.entry("vegan_restaurant", "비건"), Map.entry("salad_shop", "샐러드"),
             Map.entry("sandwich_shop", "샌드위치"), Map.entry("fast_food_restaurant", "패스트푸드"),
-            Map.entry("pizza_restaurant", "피자"), Map.entry("seafood_restaurant", "해산물"), Map.entry("cafe", "카페"));
+            Map.entry("pizza_restaurant", "피자"), Map.entry("seafood_restaurant", "해산물"), Map.entry("cafe", "카페"),
+            Map.entry("mediterranean_restaurant", "지중해식"), Map.entry("steak_house", "스테이크"), Map.entry("barbecue_restaurant", "바비큐"));
     private final OfficialMenuCatalog catalog;
 
     public DiningRecommendationRanker(OfficialMenuCatalog catalog) { this.catalog = catalog; }
+
+    /** Match a separate own-data meal direction to transient Google categories, never nutrient scores. */
+    public NearbyRecommendationsResponse rankWithMealGuidance(NearbyRestaurantsResponse places, Personalization context, MealGuidance guidance) {
+        List<String> relatedTypes = MealGuidanceService.searchTypes(guidance);
+        List<NearbyRestaurantsResponse.Restaurant> ordered = places.restaurants();
+        boolean hasRelated = ordered.stream().anyMatch(place -> matchesTypes(place.types(), relatedTypes));
+        if (hasRelated) {
+            boolean compareRatings = ordered.stream().anyMatch(place -> hasReviewEvidence(place.rating(), place.userRatingCount()));
+            Comparator<NearbyRestaurantsResponse.Restaurant> comparator = Comparator
+                    .comparingLong((NearbyRestaurantsResponse.Restaurant place) -> compareRatings ? place.distanceMeters() / DISTANCE_BAND_METERS : place.distanceMeters())
+                    .thenComparingDouble(place -> compareRatings ? -confidenceAdjustedRating(place.rating(), place.userRatingCount()) : 0d)
+                    .thenComparingInt(place -> compareRatings && hasReviewEvidence(place.rating(), place.userRatingCount()) ? -place.userRatingCount() : 0)
+                    .thenComparingLong(NearbyRestaurantsResponse.Restaurant::distanceMeters)
+                    .thenComparing(NearbyRestaurantsResponse.Restaurant::placeId);
+            List<NearbyRestaurantsResponse.Restaurant> related = ordered.stream().filter(place -> matchesTypes(place.types(), relatedTypes)).sorted(comparator).toList();
+            List<NearbyRestaurantsResponse.Restaurant> ordinary = ordered.stream().filter(place -> !matchesTypes(place.types(), relatedTypes)).sorted(comparator).toList();
+            List<NearbyRestaurantsResponse.Restaurant> merged = new ArrayList<>();
+            merged.addAll(mixTypes(related, List.of())); merged.addAll(mixTypes(ordinary, merged)); ordered = List.copyOf(merged);
+        }
+        // Select the final 20 only AFTER type prioritization, retaining related rows from the one supplemental search.
+        var discovery = rankDiscovery(new NearbyRestaurantsResponse(places.provider(), places.attribution(), places.ranking(), ordered), context);
+        if (!"READY".equals(guidance.status())) return new NearbyRecommendationsResponse(discovery.provider(), discovery.attribution(),
+                discovery.ranking(), context, discovery.restaurants(), discovery.policy(), guidance);
+        List<RestaurantRecommendation> cards = new ArrayList<>();
+        for (var card : discovery.restaurants()) {
+            var direction = guidance.directions().stream().filter(value -> matchesTypes(card.types(), MealGuidanceDirections.ALL.get(value.id()).searchTypes())).findFirst().orElse(null);
+            boolean verifiedMenu = card.recommendedMenus().stream().anyMatch(menu -> !menu.developmentPreview());
+            String basis = direction != null ? "TYPE_GUIDANCE" : verifiedMenu ? "VERIFIED_MENU" : "GENERAL_DISCOVERY";
+            List<String> reasons = direction == null ? List.of(verifiedMenu ? "공식 출처가 확인된 메뉴를 함께 살펴볼 수 있어요."
+                    : "선택한 반경 안에서 찾은 식당이에요. 사진·거리·평점을 참고해 살펴보세요.")
+                    : List.of(direction.title() + " 방향으로 살펴볼 식당 유형이에요. " + direction.reason(),
+                            "Google 업종 분류를 연결했어요. 실제 메뉴·영양정보나 건강 적합성의 근거는 아니에요.");
+            cards.add(new RestaurantRecommendation(card.placeId(), card.name(), card.address(), card.latitude(), card.longitude(),
+                    card.distanceMeters(), card.googleMapsUri(), card.attributions(), card.types(), card.typeHints(), card.menuAvailability(),
+                    card.recommendedMenus().isEmpty() ? "" : card.menuGuide(), card.recommendedMenus(), card.rating(), card.userRatingCount(),
+                    card.photos(), direction != null ? "TYPE_GUIDANCE" : card.recommendationTier(), reasons, basis,
+                    direction == null ? List.of() : MealGuidanceDirections.ALL.get(direction.id()).orderingTips()));
+        }
+        List<String> criteria = List.of("내 목표와 기록에서 고른 식사 방향에 관련된 Google 식당 유형을 먼저 보여드려요. 건강 점수 순위는 아니에요.",
+                "관련 유형이 3곳 미만이면 같은 위치·반경으로 유형 검색을 한 번 더 해요. Google 검색은 최대 두 번이에요.",
+                "같은 그룹에서는 250m 거리 구간과 평가 수를 반영한 평점·거리를 비교하고, 가능하면 같은 유형이 세 번 연속 나오지 않도록 섞어요.",
+                "미확인 업종도 일반 탐색으로 남겨요. 실제 메뉴와 미공개 영양값을 만들어내지 않아요.",
+                "Google 식당·사진·리뷰·현재 위치는 식사 방향 AI에 보내거나 캐시하지 않아요.");
+        return new NearbyRecommendationsResponse(discovery.provider(), discovery.attribution(), hasRelated ? "MEAL_GUIDANCE_TYPES" : "POPULARITY",
+                context, List.copyOf(cards), new RecommendationPolicy("4.0", criteria, discovery.policy().verifiedMenuRestaurantCount(), 0), guidance);
+    }
+
+    private static boolean matchesTypes(List<String> types, List<String> related) {
+        return types != null && types.stream().anyMatch(related::contains);
+    }
+    private static double confidenceAdjustedRating(Double rating, Integer count) {
+        if (!hasReviewEvidence(rating, count)) return REVIEW_PRIOR_RATING;
+        return (count.doubleValue() * rating + REVIEW_PRIOR_COUNT * REVIEW_PRIOR_RATING) / (count.doubleValue() + REVIEW_PRIOR_COUNT);
+    }
+    private static List<NearbyRestaurantsResponse.Restaurant> mixTypes(List<NearbyRestaurantsResponse.Restaurant> sorted,
+            List<NearbyRestaurantsResponse.Restaurant> prefix) {
+        List<NearbyRestaurantsResponse.Restaurant> remaining = new ArrayList<>(sorted), result = new ArrayList<>();
+        String previous = ""; int consecutive = 0;
+        for (int index = prefix.size() - 1; index >= 0; index--) {
+            String type = primaryType(prefix.get(index));
+            if (consecutive == 0) previous = type;
+            if (!previous.equals(type)) break;
+            consecutive++;
+        }
+        while (!remaining.isEmpty()) {
+            int selected = 0;
+            if (consecutive >= 2 && primaryType(remaining.get(0)).equals(previous)) {
+                for (int index = 1; index < remaining.size(); index++) {
+                    if (!primaryType(remaining.get(index)).equals(previous)) { selected = index; break; }
+                }
+            }
+            var place = remaining.remove(selected); String type = primaryType(place);
+            consecutive = type.equals(previous) ? consecutive + 1 : 1; previous = type; result.add(place);
+        }
+        return List.copyOf(result);
+    }
+    private static String primaryType(NearbyRestaurantsResponse.Restaurant place) {
+        if (place.types() == null) return "restaurant";
+        String guidanceType = place.types().stream().filter(MealGuidanceDirections.allowedTypes()::contains).findFirst().orElse(null);
+        if (guidanceType != null) return guidanceType;
+        return place.types().stream().filter(type -> !SetHolder.GENERAL_TYPES.contains(type)).findFirst().orElse("restaurant");
+    }
+    private static final class SetHolder {
+        private static final java.util.Set<String> GENERAL_TYPES = java.util.Set.of("restaurant", "food", "point_of_interest", "establishment");
+    }
 
     /**
      * Discovery preserves Google's returned popularity order. Menu facts are attached locally;

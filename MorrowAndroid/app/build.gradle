@@ -10,6 +10,15 @@ def googleWebClientId = providers.environmentVariable('MORROW_GOOGLE_WEB_CLIENT_
         .orElse(mapsSecrets.getProperty('GOOGLE_WEB_CLIENT_ID', publicGoogleWebClientId)).get().trim()
 def quotedGoogleWebClientId = '"' + googleWebClientId.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
+// Ignored, machine-local opt-in keeps Android Studio Run enabled without changing rollout defaults.
+def localDevelopmentProperties = new Properties()
+def localDevelopmentPropertiesFile = rootProject.file('local.properties')
+if (localDevelopmentPropertiesFile.exists()) localDevelopmentPropertiesFile.withInputStream { localDevelopmentProperties.load(it) }
+def mealGuidanceOverride = providers.gradleProperty('morrowMealGuidanceEnabled')
+def debugMealGuidanceEnabled = mealGuidanceOverride
+        .orElse(localDevelopmentProperties.getProperty('morrowMealGuidanceEnabled', 'false')).get().toBoolean()
+def e2eMealGuidanceEnabled = mealGuidanceOverride.orElse('false').get().toBoolean()
+
 android {
     namespace 'com.daniel.health.morrow'
     compileSdk { version = release(37) }
@@ -21,6 +30,8 @@ android {
         versionName '0.8.0-weight-scale'
         manifestPlaceholders = [MAPS_API_KEY: mapsKey]
         buildConfigField 'boolean', 'MAPS_CONFIGURED', mapsKey.trim().isEmpty() ? 'false' : 'true'
+        // Production remains default-off regardless of this machine's development opt-in.
+        buildConfigField 'boolean', 'MEAL_GUIDANCE_ENABLED', 'false'
         buildConfigField 'String', 'GOOGLE_WEB_CLIENT_ID', quotedGoogleWebClientId
         buildConfigField 'boolean', 'GOOGLE_LOGIN_CONFIGURED', googleWebClientId.endsWith('.apps.googleusercontent.com') ? 'true' : 'false'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
@@ -32,6 +43,7 @@ android {
     buildFeatures { viewBinding true; buildConfig true; resValues true }
     buildTypes {
         debug {
+            buildConfigField 'boolean', 'MEAL_GUIDANCE_ENABLED', debugMealGuidanceEnabled ? 'true' : 'false'
             buildConfigField 'String', 'API_BASE_URL', '"' + (project.findProperty('morrowApiBaseUrl') ?: 'http://10.0.2.2:8080/') + '"'
         }
         release {
@@ -40,6 +52,8 @@ android {
         }
         e2e {
             initWith debug
+            // Isolated fixtures opt in explicitly; never inherit the machine-local debug flag.
+            buildConfigField 'boolean', 'MEAL_GUIDANCE_ENABLED', e2eMealGuidanceEnabled ? 'true' : 'false'
             manifestPlaceholders = [MAPS_API_KEY: '']
             buildConfigField 'boolean', 'MAPS_CONFIGURED', 'false'
             // Connected tests use a fake provider, never a real account or Google Play services.

@@ -32,8 +32,10 @@ import java.util.concurrent.TimeUnit;
 public class GooglePlacesClient {
     static final URI ENDPOINT = URI.create("https://places.googleapis.com/v1/places:searchNearby");
     static final int MAX_RECOMMENDATION_CANDIDATES = 20;
+    static final int MAX_METADATA_BYTES = 512 * 1024;
     // Ratings/count trigger Nearby Search Enterprise; photo bytes are separately requested on demand.
-    static final String FIELDS = "places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri,places.attributions,places.types,places.rating,places.userRatingCount,places.photos";
+    // Keep photo attribution/link fields, but omit unused dimensions and author-avatar URLs.
+    static final String FIELDS = "places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri,places.attributions,places.types,places.rating,places.userRatingCount,places.photos.name,places.photos.authorAttributions.displayName,places.photos.authorAttributions.uri,places.photos.googleMapsUri";
     private final ObjectMapper json;
     private final boolean enabled;
     private final String apiKey;
@@ -57,20 +59,27 @@ public class GooglePlacesClient {
     }
 
     public NearbyRestaurantsResponse search(NearbyRestaurantsRequest location) {
-        return search(location, "DISTANCE", false);
+        return search(location, "DISTANCE", false, List.of("restaurant"));
     }
 
     /** One bounded discovery call, not a claim of radius-wide coverage or nutritional suitability. */
     public NearbyRestaurantsResponse searchRecommendationCandidates(NearbyRestaurantsRequest location) {
-        return search(location, "POPULARITY", true);
+        return search(location, "POPULARITY", true, List.of("restaurant"));
+    }
+
+    /** At most one additional call, using only closed local type IDs, never health/AI text. */
+    public NearbyRestaurantsResponse searchRelatedRecommendationCandidates(NearbyRestaurantsRequest location, List<String> types) {
+        if (types == null || types.isEmpty() || types.size() > 20 || types.stream().anyMatch(type -> !MealGuidanceDirections.allowedTypes().contains(type)))
+            throw new IllegalArgumentException("Unsupported restaurant search types");
+        return search(location, "POPULARITY", true, types.stream().distinct().toList());
     }
 
     private NearbyRestaurantsResponse search(NearbyRestaurantsRequest location, String rankPreference,
-            boolean recommendationCandidates) {
+            boolean recommendationCandidates, List<String> includedTypes) {
         if (!enabled || apiKey == null || apiKey.isBlank() || !inFlight.tryAcquire()) throw new PlacesUnavailableException();
         try {
             int maxResults = recommendationCandidates ? MAX_RECOMMENDATION_CANDIDATES : location.effectiveMaxResults();
-            byte[] body = json.writeValueAsBytes(Map.of("includedTypes", List.of("restaurant"),
+            byte[] body = json.writeValueAsBytes(Map.of("includedTypes", includedTypes,
                     "maxResultCount", maxResults, "rankPreference", rankPreference, "languageCode", "ko",
                     "locationRestriction", Map.of("circle", Map.of("center", Map.of(
                             "latitude", location.latitude(), "longitude", location.longitude()), "radius", location.effectiveRadius()))));
@@ -81,7 +90,7 @@ public class GooglePlacesClient {
             HttpResponse<byte[]> response;
             try { response = pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS); }
             catch (Exception failure) { pending.cancel(true); throw failure; }
-            if (response.statusCode() != 200 || response.body().length > 262144) throw new PlacesUnavailableException();
+            if (response.statusCode() != 200 || response.body().length > MAX_METADATA_BYTES) throw new PlacesUnavailableException();
             JsonNode root = json.readTree(response.body());
             if (root == null || !root.isObject() || root.has("places") && !root.get("places").isArray()) throw new PlacesUnavailableException();
             List<Restaurant> results = new ArrayList<>();

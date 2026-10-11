@@ -104,6 +104,9 @@ interface HealthApi {
             @Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope);
     @POST("api/members/{member}/nearby-restaurants/recommendations") Call<JsonObject> nearbyRestaurantRecommendations(
             @Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @POST("api/members/{member}/nearby-restaurants/recommendations") Call<JsonObject> guidedNearbyRestaurantRecommendations(
+            @Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope,
+            @Tag HealthGateway.MealGuidanceScope consentScope);
     @POST("api/members/{member}/nearby-restaurants/photo") Call<byte[]> nearbyRestaurantPhoto(
             @Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope);
     @POST("api/members/{member}/dining/menu-comparisons") Call<JsonObject> compareMenus(

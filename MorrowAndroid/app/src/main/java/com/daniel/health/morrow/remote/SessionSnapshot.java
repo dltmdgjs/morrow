@@ -15,14 +15,16 @@ final class SessionSnapshot {
     final JsonObject member;
     // Local, purpose-specific permission. Authentication responses never grant this permission.
     final int menuComparisonConsentVersion;
+    // Independent automatic-guidance purpose: 0 unasked, -1 declined/withdrawn, 1 agreed.
+    final int mealGuidanceConsentVersion;
 
     SessionSnapshot(String key, long memberId, String access, String refresh,
                     long accessExpiresAt, long refreshExpiresAt, JsonObject member) {
-        this(key, memberId, access, refresh, accessExpiresAt, refreshExpiresAt, member, 0);
+        this(key, memberId, access, refresh, accessExpiresAt, refreshExpiresAt, member, 0, 0);
     }
 
     private SessionSnapshot(String key, long memberId, String access, String refresh,
-                    long accessExpiresAt, long refreshExpiresAt, JsonObject member, int consentVersion) {
+                    long accessExpiresAt, long refreshExpiresAt, JsonObject member, int consentVersion, int guidanceVersion) {
         this.sessionKey = key;
         this.memberId = memberId;
         this.accessToken = access;
@@ -31,6 +33,7 @@ final class SessionSnapshot {
         this.refreshExpiresAt = refreshExpiresAt;
         this.member = member.deepCopy();
         this.menuComparisonConsentVersion = consentVersion;
+        this.mealGuidanceConsentVersion = guidanceVersion;
     }
 
     static SessionSnapshot validate(JsonObject response, SessionSnapshot previous) {
@@ -55,7 +58,8 @@ final class SessionSnapshot {
         }
         return new SessionSnapshot(previous == null ? UUID.randomUUID().toString() : previous.sessionKey,
                 id, access, refresh, accessExpiry, refreshExpiry, member,
-                previous == null ? 0 : previous.menuComparisonConsentVersion);
+                previous == null ? 0 : previous.menuComparisonConsentVersion,
+                previous == null ? 0 : previous.mealGuidanceConsentVersion);
     }
 
     boolean sameSession(SessionSnapshot other) {
@@ -71,14 +75,21 @@ final class SessionSnapshot {
             throw new IllegalArgumentException("Member response mismatch");
         }
         return new SessionSnapshot(sessionKey, memberId, accessToken, refreshToken,
-                accessExpiresAt, refreshExpiresAt, value, menuComparisonConsentVersion);
+                accessExpiresAt, refreshExpiresAt, value, menuComparisonConsentVersion, mealGuidanceConsentVersion);
     }
 
     SessionSnapshot withMenuComparisonConsent(int version) {
         if (version != 0 && version != HealthGateway.MENU_COMPARISON_CONSENT_VERSION)
             throw new IllegalArgumentException("Unsupported menu comparison consent version");
         return new SessionSnapshot(sessionKey, memberId, accessToken, refreshToken,
-                accessExpiresAt, refreshExpiresAt, member, version);
+                accessExpiresAt, refreshExpiresAt, member, version, mealGuidanceConsentVersion);
+    }
+
+    SessionSnapshot withMealGuidanceConsent(int version) {
+        if (version != -1 && version != 0 && version != HealthGateway.MEAL_GUIDANCE_CONSENT_VERSION)
+            throw new IllegalArgumentException("Unsupported meal guidance consent version");
+        return new SessionSnapshot(sessionKey, memberId, accessToken, refreshToken,
+                accessExpiresAt, refreshExpiresAt, member, menuComparisonConsentVersion, version);
     }
 
     private static String token(JsonObject response, String field) {

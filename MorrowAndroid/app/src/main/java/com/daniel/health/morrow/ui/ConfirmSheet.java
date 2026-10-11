@@ -10,6 +10,10 @@ public final class ConfirmSheet {
     private ConfirmSheet() { }
     public static BottomSheetDialog show(Context context, String title, String message,
                                          String positive, String negative, boolean destructive, Runnable confirm) {
+        return show(context, title, message, positive, negative, destructive, confirm, () -> { });
+    }
+    public static BottomSheetDialog show(Context context, String title, String message,
+                                         String positive, String negative, boolean destructive, Runnable confirm, Runnable decline) {
         LinearLayout body = column(context);
         body.addView(text(context, message, 15, MUTED, false));
         BottomSheetDialog[] dialog = new BottomSheetDialog[1];
@@ -18,7 +22,7 @@ public final class ConfirmSheet {
         if (destructive) action.setTone(0xFFB9444C, WHITE, 0);
         add(body, action, 24);
         if (negative != null && !negative.isEmpty()) {
-            ActionButton cancel = button(context, negative, false, () -> dialog[0].dismiss());
+            ActionButton cancel = button(context, negative, false, () -> { dialog[0].dismiss(); decline.run(); });
             cancel.setId(android.R.id.button2); add(body, cancel, 6);
         }
         dialog[0] = SheetSupport.open(context, title, null, body); return dialog[0];
