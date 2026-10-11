@@ -60,6 +60,10 @@ public final class IconView extends View {
         canvas.scale(size / 24f, size / 24f);
         path.reset();
         switch (icon) {
+            case "camera":
+                path.moveTo(3,7);path.lineTo(7,7);path.lineTo(9,4);path.lineTo(15,4);path.lineTo(17,7);path.lineTo(21,7);
+                path.lineTo(21,20);path.lineTo(3,20);path.close();canvas.drawPath(path,paint);
+                canvas.drawCircle(12,13,4,paint);break;
             case "fire":
                 path.moveTo(13,2); path.cubicTo(14,8,21,9,19,16); path.cubicTo(17,23,6,23,4,16);
                 path.cubicTo(3,12,6,8,8,7); path.lineTo(9,12); path.cubicTo(12,10,13,6,13,2); canvas.drawPath(path,paint); break;

@@ -2,13 +2,16 @@ package com.daniel.health.morrow.remote;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import okhttp3.MultipartBody;
 import retrofit2.Call;
 import retrofit2.http.Body;
 import retrofit2.http.DELETE;
 import retrofit2.http.GET;
+import retrofit2.http.Multipart;
 import retrofit2.http.PATCH;
 import retrofit2.http.POST;
 import retrofit2.http.PUT;
+import retrofit2.http.Part;
 import retrofit2.http.Path;
 import retrofit2.http.Query;
 import retrofit2.http.Tag;
@@ -48,6 +51,9 @@ interface HealthApi {
             @Path("resource") String resource, @Path("id") long id, @Tag SessionSnapshot scope);
     @POST("api/members/{member}/foods/from-master/batch") Call<JsonArray> foodBatch(
             @Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @Multipart
+    @POST("api/members/{member}/food-vision/analyze") Call<JsonObject> analyzeFoodPhoto(
+            @Path("member") long member, @Part MultipartBody.Part image, @Tag SessionSnapshot scope);
     @GET("api/{resource}/search") Call<JsonArray> search(@Path("resource") String resource,
             @Query("keyword") String keyword, @Tag SessionSnapshot scope);
     @GET("api/foods/{id}") Call<JsonObject> foodMaster(@Path("id") long id, @Tag SessionSnapshot scope);
