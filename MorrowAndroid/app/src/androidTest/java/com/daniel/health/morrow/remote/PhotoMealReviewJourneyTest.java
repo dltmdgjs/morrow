@@ -19,7 +19,9 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.daniel.health.morrow.BuildConfig;
 import com.daniel.health.morrow.PhotoMealActivity;
 import com.daniel.health.morrow.data.FoodPhotoImage;
+import com.daniel.health.morrow.data.FoodPhotoReview;
 import com.daniel.health.morrow.ui.FoodNutritionCard;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -64,7 +66,7 @@ public final class PhotoMealReviewJourneyTest {
     private final AtomicInteger analyses = new AtomicInteger(), writes = new AtomicInteger(), searches = new AtomicInteger(), unexpected = new AtomicInteger();
     private final AtomicReference<JsonObject> submitted = new AtomicReference<>();
     private final CountDownLatch analysisResponseGate = new CountDownLatch(1);
-    private volatile boolean lowItem, unmatched, failSave, delayedAnalysis;
+    private volatile boolean lowItem, unmatched, failSave, delayedAnalysis, failSearch;
 
     @Before public void isolatedLoopbackFixtureOnly() throws Exception {
         context = InstrumentationRegistry.getInstrumentation().getTargetContext();
@@ -96,6 +98,7 @@ public final class PhotoMealReviewJourneyTest {
                         unexpected.incrementAndGet(); return json(400, "{}");
                     }
                     searches.incrementAndGet();
+                    if (failSearch) return json(500, "{}");
                     return json(200, "[" + candidate(8, "Synthetic soup", "ml", 150) + "]");
                 }
                 unexpected.incrementAndGet(); return json(400, "{}");
@@ -194,13 +197,61 @@ public final class PhotoMealReviewJourneyTest {
         assertFalse(enabled("photo-save")); assertFalse(hasTag("photo-review-amount-1"));
         assertEquals(0, searches.get()); assertEquals(0, writes.get());
         clickTag("photo-review-choose-1");
-        onView(withTagValue(is((Object) "photo-search-submit"))).perform(click());
-        await(() -> searches.get() == 1, "An explicit search should query the catalog once");
-        await(this::catalogResultsPresented, "Catalog results must be displayed before choosing one");
-        onView(withTagValue(is((Object) "choice-index-0"))).perform(click());
+        await(() -> searches.get() == 1, "An explicitly opened search should query its detected-name prefill once");
+        await(() -> searchHasTag("photo-search-result-0"), "Catalog results must appear inside the unchanged search sheet");
+        assertEquals("Synthetic soup", searchTextOf("photo-search-query"));
+        assertFalse(searchHasTag("photo-search-submit"));
+        assertFalse(enabled("photo-save")); assertEquals(0, writes.get());
+        onView(withTagValue(is((Object) "photo-search-result-0"))).perform(scrollTo(), click());
         await(() -> hasTag("photo-review-amount-1"), "The selected catalog food should resolve the detection");
         assertEquals("150", textOf("photo-review-amount-1")); assertTrue(enabled("photo-save"));
         assertEquals(1, analyses.get()); assertEquals(1, searches.get()); assertEquals(0, writes.get());
+    }
+    @Test public void inlinePhotoSearchDebouncesTypingAndClosingCancelsPendingReadAcrossRotation() throws Exception {
+        lowItem = true; unmatched = true; prepareSynthetic(false); analyzeWithConsent();
+        await(() -> hasTag("photo-review-item-1"), "An unresolved photo item should be available");
+        AtomicReference<View> originalInput = new AtomicReference<>();
+        host.onActivity(activity -> {
+            try {
+                Object state = draft(activity); Field reviewField = state.getClass().getDeclaredField("review"); reviewField.setAccessible(true);
+                FoodPhotoReview review = (FoodPhotoReview) reviewField.get(state);
+                Method search = PhotoMealActivity.class.getDeclaredMethod("showSearch", FoodPhotoReview.Item.class); search.setAccessible(true);
+                search.invoke(activity, review.items.get(1));
+                EditText query = (EditText) searchDialog(activity).getWindow().getDecorView().findViewWithTag("photo-search-query");
+                originalInput.set(query);
+                query.setText("S"); query.setText("Sy"); query.setText("Synthetic soup");
+                assertEquals("Typing must not synchronously issue an HTTP request", 0, searches.get());
+            } catch (Exception failure) { throw new AssertionError(failure); }
+        });
+        await(() -> searchHasTag("photo-search-result-0"), "Only the last debounced query should render inline");
+        assertEquals(1, searches.get()); assertEquals("Synthetic soup", searchTextOf("photo-search-query"));
+        host.onActivity(activity -> {
+            try {
+                BottomSheetDialog dialog = searchDialog(activity);
+                EditText query = (EditText) dialog.getWindow().getDecorView().findViewWithTag("photo-search-query");
+                assertSame("Results must not recreate the input or move it into another dialog", originalInput.get(), query);
+                query.setText(""); assertNull(dialog.getWindow().getDecorView().findViewWithTag("photo-search-result-0"));
+                query.setText("Synthetic soup"); dialog.dismiss();
+            } catch (Exception failure) { throw new AssertionError(failure); }
+        });
+        SystemClock.sleep(CatalogSearch.INPUT_DELAY_MS + 200);
+        assertEquals("Closing the sheet must cancel its queued search", 1, searches.get());
+        host.recreate(); assertFalse(searchHasTag("photo-search-query"));
+        assertFalse(hasTag("photo-review-amount-1")); assertFalse(enabled("photo-save"));
+        assertEquals(1, analyses.get()); assertEquals(0, writes.get());
+    }
+    @Test public void photoSearchReadFailureStaysInlineAndExplicitRetryDoesNotSelectOrSave() throws Exception {
+        lowItem = true; unmatched = true; failSearch = true; prepareSynthetic(false); analyzeWithConsent();
+        await(() -> hasTag("photo-review-item-1"), "An unresolved photo item should be available");
+        clickTag("photo-review-choose-1");
+        await(() -> searchHasTag("photo-search-retry"), "Read failures should show an inline retry instead of another popup");
+        assertEquals(1, searches.get()); assertEquals("Synthetic soup", searchTextOf("photo-search-query"));
+        assertFalse(searchHasTag("photo-search-result-0")); assertFalse(enabled("photo-save"));
+        failSearch = false;
+        onView(withTagValue(is((Object) "photo-search-retry"))).perform(scrollTo(), click());
+        await(() -> searchHasTag("photo-search-result-0"), "A successful retry should replace only inline results");
+        assertEquals(2, searches.get()); assertFalse(hasTag("photo-review-amount-1"));
+        assertFalse(enabled("photo-save")); assertEquals(1, analyses.get()); assertEquals(0, writes.get());
     }
     @Test public void ambiguousBatchOutcomeBlocksDoubleClickAndAnyAutomaticOrManualReplay() throws Exception {
         failSave = true; prepareSynthetic(false); analyzeWithConsent(); await(() -> hasTag("photo-review-item-0"), "Review should appear");
@@ -254,14 +305,19 @@ public final class PhotoMealReviewJourneyTest {
         AtomicReference<String> value = new AtomicReference<>(); host.onActivity(activity -> value.set(((TextView) activity.getWindow().getDecorView().findViewWithTag(tag)).getText().toString())); return value.get();
     }
     private void setAmount(String tag, String text) { host.onActivity(activity -> ((EditText) activity.getWindow().getDecorView().findViewWithTag(tag)).setText(text)); }
-    private boolean catalogResultsPresented() {
-        AtomicBoolean presented = new AtomicBoolean(); host.onActivity(activity -> {
+    private boolean searchHasTag(String tag) {
+        AtomicBoolean present = new AtomicBoolean(); host.onActivity(activity -> {
             try {
-                Field dialog = PhotoMealActivity.class.getDeclaredField("searchDialog"); dialog.setAccessible(true);
-                Object draft = draft(activity); Field results = draft.getClass().getDeclaredField("searchResults"); results.setAccessible(true);
-                presented.set(dialog.get(activity) == null && results.get(draft) != null);
+                BottomSheetDialog dialog = searchDialog(activity);
+                present.set(dialog != null && dialog.isShowing() && dialog.getWindow().getDecorView().findViewWithTag(tag) != null);
             } catch (Exception failure) { throw new AssertionError(failure); }
-        }); return presented.get();
+        }); return present.get();
+    }
+    private String searchTextOf(String tag) {
+        AtomicReference<String> text = new AtomicReference<>(); host.onActivity(activity -> {
+            try { text.set(((TextView) searchDialog(activity).getWindow().getDecorView().findViewWithTag(tag)).getText().toString()); }
+            catch (Exception failure) { throw new AssertionError(failure); }
+        }); return text.get();
     }
     private File preparedFile() {
         AtomicReference<File> file = new AtomicReference<>(); host.onActivity(activity -> {
@@ -281,6 +337,7 @@ public final class PhotoMealReviewJourneyTest {
         });
     }
     private static Object draft(PhotoMealActivity activity) throws Exception { Field field = PhotoMealActivity.class.getDeclaredField("state"); field.setAccessible(true); return field.get(activity); }
+    private static BottomSheetDialog searchDialog(PhotoMealActivity activity) throws Exception { Field field = PhotoMealActivity.class.getDeclaredField("searchDialog"); field.setAccessible(true); return (BottomSheetDialog) field.get(activity); }
     private static void await(BooleanSupplier ready, String message) {
         long end = SystemClock.uptimeMillis() + 10_000;
         do { if (ready.getAsBoolean()) return; SystemClock.sleep(75); } while (SystemClock.uptimeMillis() < end); fail(message);
