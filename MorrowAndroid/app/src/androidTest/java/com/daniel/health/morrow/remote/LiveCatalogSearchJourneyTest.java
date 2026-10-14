@@ -196,9 +196,10 @@ public final class LiveCatalogSearchJourneyTest {
     }
 
     @Test public void selectingExerciseIsExplicitAndFurtherTypingAndRotationPreserveMinutesAndEstimate() {
-        launch("EXERCISE"); setInput("record-input-duration", "20"); setQuery("walking");
+        launch("EXERCISE"); assertFalse(visible("record-input-duration")); setQuery("walking");
         await(() -> visible("record-search-result-0"), "Exercise search result should appear");
-        assertEquals(0, estimates.get()); clickTag("record-search-result-0");
+        assertFalse("Results are not a selection", visible("record-input-duration"));
+        assertEquals(0, estimates.get()); clickTag("record-search-result-0"); setInput("record-input-duration", "20");
         await(() -> "140 kcal".equals(text("exercise-calorie-value")), "The selected activity should estimate automatically for entered minutes");
         assertEquals("20", text("record-input-duration")); assertEquals(0, writes.get()); assertFalse(visible("record-search-result-0"));
         setQuery("stretch"); await(() -> visible("record-search-result-0"), "Further typing should only update alternatives");

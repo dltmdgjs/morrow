@@ -196,7 +196,7 @@ public final class PhotoMealReviewJourneyTest {
                     assertEquals("", item.amount); assertFalse(item.ready());
                     assertNull("Unconfirmed food cannot have calculated calories", item.preview(null).calories);
                 }
-                activity.getWindow().getDecorView().findViewWithTag("photo-save").performClick();
+                attemptHiddenSave(activity);
             } catch (Exception failure) { throw new AssertionError(failure); }
         });
         assertEquals(0, writes.get());
@@ -347,7 +347,7 @@ public final class PhotoMealReviewJourneyTest {
                 for (JsonObject candidate : item.candidates) {
                     assertFalse("A safe egg candidate is not an egg rice bowl", candidate.get("name").getAsString().contains("덮밥"));
                 }
-                activity.getWindow().getDecorView().findViewWithTag("photo-save").performClick();
+                attemptHiddenSave(activity);
             } catch (Exception failure) { throw new AssertionError(failure); }
         });
         assertEquals(0, writes.get()); chooseCandidate(0, 0);
@@ -458,7 +458,7 @@ public final class PhotoMealReviewJourneyTest {
             try {
                 FoodPhotoReview review = review(activity); assertTrue(review.items.isEmpty()); assertFalse(review.ready());
                 assertNull("No zero-valued nutrition is invented for an empty review", review.preview(null).calories);
-                activity.getWindow().getDecorView().findViewWithTag("photo-save").performClick();
+                attemptHiddenSave(activity);
             } catch (Exception failure) { throw new AssertionError(failure); }
         });
         assertEquals(0, searches.get()); assertEquals(0, writes.get()); assertEquals(1, analyses.get()); assertTrue(source.exists());
@@ -648,6 +648,13 @@ public final class PhotoMealReviewJourneyTest {
         return (PhotoMealFragment) activity.getSupportFragmentManager().findFragmentByTag(PhotoMealFragment.TAG);
     }
     private static Object draft(PhotoMealActivity activity) throws Exception { Field field = PhotoMealFragment.class.getDeclaredField("state"); field.setAccessible(true); return field.get(photoFragment(activity)); }
+    private static void attemptHiddenSave(PhotoMealActivity activity) throws Exception {
+        assertNull("Unconfirmed or empty reviews must not present a save action", activity.getWindow().getDecorView().findViewWithTag("photo-save"));
+        Object state = draft(activity);
+        Method save = state.getClass().getDeclaredMethod("save", HealthGateway.class); save.setAccessible(true);
+        // Hiding the button is presentation only: the draft must independently reject an invalid save.
+        save.invoke(state, HealthGateway.get(activity));
+    }
     private static FoodPhotoReview review(PhotoMealActivity activity) throws Exception {
         Object state = draft(activity); Field field = state.getClass().getDeclaredField("review"); field.setAccessible(true);
         return (FoodPhotoReview) field.get(state);
