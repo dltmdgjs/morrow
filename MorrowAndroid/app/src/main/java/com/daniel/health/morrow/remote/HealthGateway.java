@@ -42,7 +42,7 @@ import retrofit2.converter.gson.GsonConverterFactory;
  */
 public final class HealthGateway {
     public static final int MENU_COMPARISON_CONSENT_VERSION = 1;
-    public static final int MEAL_GUIDANCE_CONSENT_VERSION = 1;
+    public static final int MEAL_GUIDANCE_CONSENT_VERSION = 2;
     public static final int MAX_FOOD_PHOTO_BYTES = 10 * 1024 * 1024;
     public interface Callback<T> {
         void onSuccess(T value);
@@ -152,7 +152,8 @@ public final class HealthGateway {
     public boolean hasMealGuidanceDecision() {
         SessionSnapshot current = store.current();
         return current != null && current.refreshExpiresAt > System.currentTimeMillis()
-                && current.mealGuidanceConsentVersion != 0;
+                && (current.mealGuidanceConsentVersion == -1
+                || current.mealGuidanceConsentVersion == MEAL_GUIDANCE_CONSENT_VERSION);
     }
 
     public boolean grantMealGuidanceConsent() { return setMealGuidanceConsent(MEAL_GUIDANCE_CONSENT_VERSION); }

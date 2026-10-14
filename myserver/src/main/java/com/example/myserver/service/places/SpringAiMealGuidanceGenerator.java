@@ -35,6 +35,12 @@ public class SpringAiMealGuidanceGenerator implements MealGuidanceGenerator {
         Each direction needs 1-4 unique evidenceIds supporting that specific direction. Do not fill the count.
         Use the stored goal, today's partial food entries, recent averages over recorded days only,
         recorded exercise presence/minutes and the supplied weight goal direction to choose useful trade-offs.
+        If recordContext is present (separate v2 consent), also consider recorded food names and meal types,
+        per-meal observed totals, exercise names/categories/durations and recorded burn estimates.
+        Distinguish an active day from a rest day and repetitive recorded choices from varied choices.
+        Planning targets are the app's saved-goal allocation, not medically established needs or health scores.
+        DaysAgo is a relative observation window. Truncated details are a sample, never a complete history.
+        Do not convert exercise burn estimates into additional food allowance. Missing categories stay unknown.
         Never use fixed goal calories / 3, ideal macro ratios, static scores, or lowest-calories-is-best rules.
         No food records is NOT zero intake. These entries are incomplete, never a whole diet or allowance.
         Never infer vegetable/fiber deficiency from macro totals or recommend skipping meals, compensating

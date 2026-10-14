@@ -118,6 +118,11 @@ public class MenuComparisonService {
 
     List<MenuComparisonResponse.Ranking> validate(String output, MenuComparisonInput input, List<String> refs,
             Map<String, Entry> resolved) throws java.io.IOException {
+        return validate(output, input, refs, resolved, json);
+    }
+
+    static List<MenuComparisonResponse.Ranking> validate(String output, MenuComparisonInput input, List<String> refs,
+            Map<String, Entry> resolved, ObjectMapper json) throws java.io.IOException {
         if (output == null || output.isBlank() || output.length() > 12000) invalid();
         JsonNode root;
         try (var parser = json.getFactory().createParser(output)) {
@@ -141,7 +146,7 @@ public class MenuComparisonService {
             if (!ids.isArray() || ids.size() < 2 || ids.size() > 4) invalid();
             boolean own = false, personal = false; Set<String> used = new HashSet<>(); List<String> reasons = new ArrayList<>();
             String required = switch (focus) {
-                case "MENU_NAME" -> id + "_NAME";
+                case "MENU_NAME", "MENU_VARIETY", "EXERCISE_MEAL" -> id + "_NAME";
                 case "INFORMATION" -> id + "_PORTION";
                 case "CALORIES" -> id + "_CALORIES";
                 case "PROTEIN" -> id + "_PROTEIN";
@@ -149,9 +154,13 @@ public class MenuComparisonService {
                 default -> throw new IllegalArgumentException("Unsupported comparison focus");
             };
             Entry menu = resolved.get(refs.get(index));
-            if (!nutritionComparable(menu) && !"MENU_NAME".equals(focus)) invalid();
+            boolean qualitative = Set.of("MENU_NAME", "MENU_VARIETY", "EXERCISE_MEAL").contains(focus);
+            if (!nutritionComparable(menu) && !qualitative) invalid();
+            if (Set.of("MENU_VARIETY", "EXERCISE_MEAL").contains(focus) && input.recordContext() == null) invalid();
             reasons.add(switch (focus) {
                 case "MENU_NAME" -> "확인된 메뉴명과 기록을 참고한 선택지예요. 영양 수치를 비교한 결과는 아니에요.";
+                case "MENU_VARIETY" -> "최근 기록한 음식과 확인된 메뉴명을 함께 살펴본 선택지예요. 영양 수치를 비교한 결과는 아니에요.";
+                case "EXERCISE_MEAL" -> "오늘 운동 기록과 확인된 메뉴명을 함께 참고한 선택지예요. 영양 수치를 비교한 결과는 아니에요.";
                 case "CALORIES" -> "공개 열량과 기록을 함께 살펴볼 메뉴로 골랐어요.";
                 case "PROTEIN" -> "공개 단백질 정보와 기록을 함께 살펴볼 메뉴로 골랐어요.";
                 case "COMPOSITION" -> "공개 영양 구성과 기록을 함께 살펴볼 메뉴로 골랐어요.";
@@ -160,17 +169,19 @@ public class MenuComparisonService {
             for (JsonNode value : ids) {
                 String factId = string(value); var fact = facts.get(factId);
                 if (fact == null || !used.add(factId) || !fact.optionId().isEmpty() && !fact.optionId().equals(id)) invalid();
-                if ("MENU_NAME".equals(focus) && !fact.optionId().isEmpty() && !factId.equals(id + "_NAME")) invalid();
+                if (qualitative && !fact.optionId().isEmpty() && !factId.equals(id + "_NAME")) invalid();
                 own |= fact.optionId().equals(id); personal |= fact.optionId().isEmpty(); reasons.add(fact.text());
             }
             if (!own || !personal || !used.contains(required)) invalid();
+            if ("MENU_VARIETY".equals(focus) && !used.contains("C_FOODS")
+                    || "EXERCISE_MEAL".equals(focus) && !used.contains("C_EXERCISES")) invalid();
             List<String> limitations = new ArrayList<>(List.of("입력한 기록과 공개 메뉴 정보를 비교한 선택지이며 식사 처방은 아니에요."));
-            if ("MENU_NAME".equals(focus))
+            if (qualitative)
                 limitations.add("메뉴명 기준 참고예요. 열량·탄단지·분량·알레르기 안전성을 메뉴명만으로 판단하지 않았어요.");
             else if (menu.calories() == null || menu.carbohydrate() == null || menu.protein() == null || menu.fat() == null)
                 limitations.add("일부 영양정보는 공개되지 않았어요. 미공개 값은 추정하지 않았어요.");
             rankings.add(new MenuComparisonResponse.Ranking(refs.get(index), List.copyOf(reasons), List.copyOf(limitations),
-                    "MENU_NAME".equals(focus) ? "MENU_NAME" : "NUTRITION"));
+                    qualitative ? "MENU_NAME" : "NUTRITION"));
         }
         return List.copyOf(rankings);
     }

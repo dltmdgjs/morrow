@@ -15,7 +15,7 @@ final class SessionSnapshot {
     final JsonObject member;
     // Local, purpose-specific permission. Authentication responses never grant this permission.
     final int menuComparisonConsentVersion;
-    // Independent automatic-guidance purpose: 0 unasked, -1 declined/withdrawn, 1 agreed.
+    // Independent automatic-guidance purpose: 0 unasked, -1 declined/withdrawn, current version agreed.
     final int mealGuidanceConsentVersion;
 
     SessionSnapshot(String key, long memberId, String access, String refresh,

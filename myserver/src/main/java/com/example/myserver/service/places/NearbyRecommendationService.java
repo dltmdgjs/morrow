@@ -12,9 +12,16 @@ public class NearbyRecommendationService {
     private final GooglePlacesClient places;
     private final DiningRecommendationRanker ranker;
     private final MealGuidanceService guidance;
+    private final AutomaticMenuPersonalizationService menuPersonalization;
+    @org.springframework.beans.factory.annotation.Autowired
+    public NearbyRecommendationService(PersonalDiningContextService contexts, GooglePlacesClient places,
+            DiningRecommendationRanker ranker, MealGuidanceService guidance, AutomaticMenuPersonalizationService menuPersonalization) {
+        this.contexts = contexts; this.places = places; this.ranker = ranker; this.guidance = guidance;
+        this.menuPersonalization = menuPersonalization;
+    }
     public NearbyRecommendationService(PersonalDiningContextService contexts, GooglePlacesClient places,
             DiningRecommendationRanker ranker, MealGuidanceService guidance) {
-        this.contexts = contexts; this.places = places; this.ranker = ranker; this.guidance = guidance;
+        this(contexts, places, ranker, guidance, null);
     }
     public NearbyRecommendationsResponse recommend(Long memberId, NearbyRestaurantsRequest request) {
         var context = contexts.createForMenuDiscovery(memberId); // Read transaction finishes before network I/O.
@@ -36,6 +43,9 @@ public class NearbyRecommendationService {
                 // Supplemental discovery must not replace a successful base search with a connection error.
             }
         }
+        if (Integer.valueOf(2).equals(request.mealGuidanceConsentVersion()) && menuPersonalization != null)
+            return ranker.rankWithPersonalization(results, context, mealGuidance,
+                    menuPersonalization.compare(memberId, request.mealGuidanceConsentVersion(), context, results));
         return ranker.rankWithMealGuidance(results, context, mealGuidance);
     }
     private static boolean matches(List<String> placeTypes, List<String> relatedTypes) {

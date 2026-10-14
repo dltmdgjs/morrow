@@ -177,7 +177,8 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         header.addView(text(this, "주변 식당", 28, INK, true), titleParams); page.addView(header);
         int shownRadius = state.stage == Stage.RESULTS ? state.requestRadiusMeters : state.radiusMeters;
         String order = state.stage == Stage.RESULTS && "PERSONALIZED_MENU_REFERENCE".equals(state.result.ranking)
-                ? "확인된 메뉴 참고 순" : state.stage == Stage.RESULTS && "DISCOVERY_BALANCED".equals(state.result.ranking)
+                ? "확인된 메뉴 참고 순" : state.stage == Stage.RESULTS && "PERSONALIZED_MENU_CHOICES".equals(state.result.ranking)
+                ? "내 기록·메뉴 참고 순" : state.stage == Stage.RESULTS && "DISCOVERY_BALANCED".equals(state.result.ranking)
                 ? "거리·평점 참고 순" : state.stage == Stage.RESULTS && "MEAL_GUIDANCE_TYPES".equals(state.result.ranking)
                 ? "이번 식사 선택 참고 순" : state.stage == Stage.RESULTS && "POPULARITY".equals(state.result.ranking)
                 ? "Google 인기 순" : "가까운 순";
@@ -236,11 +237,11 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 add(page, text(this, "검색 반경을 넓히거나 Google Maps에서 직접 찾아볼 수 있어요.", 14, MUTED, false), 10);
             } else {
                 // One result surface: the map and swipe cards always share the same selection.
+                renderMealGuidance(page);
                 mapSection = column(this);
                 mapSection.setTag("restaurant-map-section");
                 add(page, mapSection, 0);
                 renderMap(mapSection);
-                renderMealGuidance(page);
                 renderMenuComparison(page);
                 renderRestaurantCards(page);
             }
@@ -269,7 +270,8 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         comparisonSettings.setTag("restaurant-menu-comparison-settings"); comparisonSettings.setFocusable(true);
         comparisonSettings.setOnClickListener(view -> showMenuComparisonSettings());
         add(page, comparisonSettings, 0);
-        if (BuildConfig.MEAL_GUIDANCE_ENABLED || state.result.mealGuidance.ready()) {
+        if (BuildConfig.MEAL_GUIDANCE_ENABLED || state.result.mealGuidance.ready()
+                || "COMPARED".equals(state.result.menuPersonalization.status)) {
             TextView guidanceSettings = text(this, "식사 선택 안내 전송 설정", 12, MUTED, false);
             guidanceSettings.setGravity(Gravity.CENTER); guidanceSettings.setMinimumHeight(dp(this, 48));
             guidanceSettings.setTag("restaurant-meal-guidance-settings"); guidanceSettings.setFocusable(true);
@@ -339,8 +341,8 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             api.declineMealGuidanceConsent(); continueSearch.run();
         };
         ConfirmSheet.show(this, "기록 기반 식사 선택 안내",
-                "주변 식당에 들어오면 저장한 목표, 오늘 식사 요약, 최근 7일의 기록일 평균, 운동 여부·시간, 체중 목표 방향을 서버를 통해 OpenAI에 보내 이번 식사 선택을 안내합니다.\n\n"
-                        + "이름·이메일·GPS 위치·Google 식당 정보·사진·리뷰는 보내지 않습니다. 식당 유형은 탐색 기준이며 실제 메뉴나 영양값을 보장하지 않습니다.\n\n"
+                "주변 식당에 들어오면 저장한 목표와 목표 영양 수치, 체중 목표 방향, 오늘과 최근 7일의 식사·운동 기록을 서버를 통해 OpenAI에 보내 이번 식사를 안내합니다. 식사 이름·식사 시간대·영양 요약, 운동 이름·시간·소모량, 출처가 확인된 공식 메뉴 이름과 공개 영양정보도 함께 참고합니다.\n\n"
+                        + "이름·이메일·회원 ID·GPS 위치·Google 식당 정보·사진·리뷰는 보내지 않습니다. 영양정보 없는 메뉴는 메뉴명만 비교하며 영양값이나 분량을 만들어내지 않습니다. 식당 유형은 탐색 기준이며 실제 메뉴나 영양값을 보장하지 않습니다.\n\n"
                         + "동의하지 않아도 지도와 일반 검색을 이용할 수 있어요. 이 계정의 선택을 저장하며 전송 설정에서 언제든 해제할 수 있습니다.",
                 "동의하고 안내 받기", "일반 검색만 이용", false, () -> {
                     guidanceConsentPending = false;
@@ -362,7 +364,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         final long memberId = api.memberId(); final BooleanSupplier session = api.sessionValidity();
         ConfirmSheet.show(this, "식사 선택 안내 전송 설정",
-                "주변 검색에서 목표와 기록 요약만 OpenAI에 보냅니다. 해제하면 진행 중인 요청과 화면의 개인화 결과를 닫고 일반 검색으로 돌아갑니다. 이미 전송된 요청은 되돌릴 수 없습니다.",
+                "주변 검색에서 목표·목표 영양 수치, 식사 이름·시간대·영양 요약, 운동 이름·시간·소모량, 체중 목표 방향과 공식 메뉴 이름·공개 영양정보를 OpenAI에 보냅니다. 계정 식별정보·위치·Google 식당 정보·사진·리뷰는 보내지 않습니다. 해제하면 진행 중인 요청과 화면의 개인화 결과를 닫고 일반 검색으로 돌아갑니다. 이미 전송된 요청은 되돌릴 수 없습니다.",
                 "전송 동의 해제", "유지하기", false, () -> {
                     if (!started || !resumed || isFinishing() || isDestroyed() || !session.getAsBoolean() || api.memberId() != memberId) return;
                     api.revokeMealGuidanceConsent();
@@ -379,9 +381,10 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         guidance.setPadding(dp(this, 14), dp(this, 12), dp(this, 14), dp(this, 12));
         guidance.setBackground(round(this, SOFT, 16, 0));
         MealGuidance meal = state.result.mealGuidance;
+        boolean menuReady = "COMPARED".equals(state.result.menuPersonalization.status);
         LinearLayout heading = row(this);
         heading.addView(text(this, "이번 식사 선택", 14, INK, true), new LinearLayout.LayoutParams(0, -2, 1));
-        if (meal.ready()) {
+        if (meal.ready() || menuReady) {
             TextView details = text(this, "기준 보기", 12, BLUE, true);
             details.setTag("restaurant-meal-guidance-details"); details.setGravity(Gravity.CENTER);
             details.setMinimumHeight(dp(this, 44)); details.setMinWidth(dp(this, 64)); details.setFocusable(true);
@@ -389,18 +392,21 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 StringBuilder message = new StringBuilder(meal.summary);
                 for (MealDirection direction : meal.directions) message.append("\n\n").append(direction.title).append("\n").append(direction.reason);
                 for (String limitation : meal.limitations) message.append("\n\n• ").append(limitation);
-                message.append("\n\n식당 유형은 탐색 기준입니다. 실제 판매 메뉴·조리법·영양값을 확인한 결과가 아니에요.");
+                if (menuReady) for (MenuComparisonRanking selection : state.result.menuPersonalization.rankings) {
+                    message.append("\n\n").append(selection.priorityLabel());
+                    for (String reason : selection.reasons) message.append("\n• ").append(reason);
+                    for (String limitation : selection.limitations) message.append("\n• ").append(limitation);
+                }
+                message.append("\n\n공식 메뉴명과 공개된 영양정보만 참고합니다. 미공개 영양값·분량은 비교하지 않으며, 실제 판매 여부는 주문 전에 확인하세요. 식당 유형만 연결한 후보는 메뉴가 확인된 결과가 아니에요.");
                 ConfirmSheet.info(this, "이번 식사 선택 기준", message.toString().trim(), "확인");
             });
             heading.addView(details, new LinearLayout.LayoutParams(-2, dp(this, 44)));
         }
         guidance.addView(heading);
-        String displayedSummary = meal.ready() ? meal.summary : meal.fallbackSummary();
-        if (meal.ready() && displayedSummary.equals(String.join(" · ", meal.directions.stream().map(direction -> direction.title).collect(java.util.stream.Collectors.toList()))))
-            displayedSummary = "저장한 목표와 기록을 참고한 식사 선택 안내예요.";
-        TextView summary = text(this, displayedSummary, 12, MUTED, false);
-        summary.setTag("restaurant-meal-guidance-summary"); summary.setMaxLines(2);
+        TextView summary = text(this, state.result.mealSummary(), 12, MUTED, false);
+        summary.setTag("restaurant-meal-guidance-summary"); summary.setMaxLines(3);
         summary.setEllipsize(android.text.TextUtils.TruncateAt.END); add(guidance, summary, 4);
+        if (menuReady) add(guidance, text(this, "공식 메뉴 " + state.result.menuPersonalization.rankings.size() + "개를 내 기록으로 비교", 12, BLUE, true), 5);
         if (meal.ready()) {
             LinearLayout labels = row(this);
             for (MealDirection direction : meal.directions) {
@@ -411,7 +417,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             }
             add(guidance, labels, 5);
         }
-        if (meal.ready()) add(guidance, text(this, "유형 참고 안내 · 실제 메뉴는 주문 전에 확인", 11, MUTED, false), 5);
+        if (meal.ready() && !menuReady) add(guidance, text(this, "유형 참고 안내 · 실제 메뉴는 주문 전에 확인", 11, MUTED, false), 5);
         add(page, guidance, 14);
     }
 
@@ -562,7 +568,9 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             case UNAVAILABLE: message = "지금은 메뉴를 비교할 수 없어요. 식당 검색과 공식 메뉴 정보는 계속 이용할 수 있어요."; break;
             case ERROR: message = state.aiError; break;
             case STOPPED: message = "메뉴 비교를 중단했어요. 원할 때 다시 눌러 비교할 수 있어요."; break;
-            default: message = refs.size() + "개의 공식 메뉴를 목표와 식사 기록으로 비교해요. 식당 순서는 바뀌지 않아요.";
+            default: message = "COMPARED".equals(state.result.menuPersonalization.status)
+                    ? "이번 검색의 추천 메뉴는 이미 목표와 식사·운동 기록을 참고해 골랐어요. 필요하면 메뉴만 다시 비교할 수 있어요."
+                    : refs.size() + "개의 공식 메뉴를 목표와 식사 기록으로 비교해요. 식당 순서는 바뀌지 않아요.";
         }
         TextView status = text(this, message, 12, MUTED, false);
         status.setTag("restaurant-menu-comparison-status");
@@ -770,11 +778,13 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         LinearLayout badges = row(this);
         boolean matched = "VERIFIED_MENU_MATCH".equals(place.recommendationTier);
         boolean typeGuidance = "TYPE_GUIDANCE".equals(place.recommendationBasis);
-        TextView tier = text(this, typeGuidance ? "식사 선택 참고 유형" : matched ? "목표·기록 참고 메뉴" : "VERIFIED_MENU_AVAILABLE".equals(place.recommendationTier)
-                ? "확인된 메뉴 있음" : "주변 식당 후보", 11, matched || typeGuidance ? BLUE : MUTED, true);
+        boolean recordMenuGuidance = "RECORD_MENU_GUIDANCE".equals(place.recommendationBasis);
+        TextView tier = text(this, recordMenuGuidance ? "내 기록으로 고른 메뉴" : typeGuidance ? "식사 선택 참고 유형" : matched ? "목표·기록 참고 메뉴" : "VERIFIED_MENU_AVAILABLE".equals(place.recommendationTier)
+                ? "확인된 메뉴 있음" : "주변 식당 후보", 11, matched || typeGuidance || recordMenuGuidance ? BLUE : MUTED, true);
         tier.setPadding(dp(this, 9), dp(this, 6), dp(this, 9), dp(this, 6));
-        tier.setBackground(round(this, matched || typeGuidance ? SOFT : BG, 9, 0)); badges.addView(tier);
+        tier.setBackground(round(this, matched || typeGuidance || recordMenuGuidance ? SOFT : BG, 9, 0)); badges.addView(tier);
         add(card, badges, 10);
+        if (recordMenuGuidance) renderReasons(card, place);
         renderRating(card, place);
         add(card, text(this, place.address.isEmpty() ? "주소 정보가 없어요" : place.address, 14, MUTED, false), 8);
         String distance = Double.isFinite(place.distanceMeters) ? place.distanceMeters >= 1000
@@ -782,8 +792,8 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 : String.format(Locale.KOREA, "직선 거리 %.0fm", place.distanceMeters) : "거리 정보가 없어요";
         add(card, text(this, distance, 13, BLUE, false), 10);
         if (!place.typeHints.isEmpty()) add(card, text(this, String.join(" · ", place.typeHints), 12, MUTED, false), 8);
-        renderReasons(card, place);
-        if (typeGuidance && !place.orderingTips.isEmpty()) {
+        if (!recordMenuGuidance) renderReasons(card, place);
+        if ((typeGuidance || recordMenuGuidance) && !place.orderingTips.isEmpty()) {
             TextView title = text(this, "주문할 때 참고", 12, BLUE, true);
             title.setTag("restaurant-ordering-tips-title"); add(card, title, 14);
             for (String tip : place.orderingTips) {
@@ -792,7 +802,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             }
         }
         if ("AVAILABLE".equals(place.menuAvailability) && !place.menus.isEmpty()) {
-            add(card, text(this, "확인된 메뉴 참고", 14, INK, true), 16);
+            add(card, text(this, recordMenuGuidance ? "이번 식사에 살펴볼 메뉴" : "확인된 메뉴 참고", 14, INK, true), 16);
             for (int i = 0; i < Math.min(3, place.menus.size()); i++) renderMenu(card, place.menus.get(i));
         }
         add(card, button(this, "Google Maps에서 보기", false, () -> openMaps(MapLinks.forPlace(place.googleMapsUri, place.name, place.address, place.placeId))), 10);
@@ -810,7 +820,8 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     private void renderReasons(LinearLayout card, Place place) {
         LinearLayout reason = column(this); reason.setPadding(dp(this, 12), dp(this, 12), dp(this, 12), dp(this, 12));
         reason.setBackground(round(this, BG, 13, 0));
-        reason.addView(text(this, "GENERAL_DISCOVERY".equals(place.recommendationBasis) ? "탐색 참고" : "추천 이유", 11, BLUE, true));
+        reason.addView(text(this, "GENERAL_DISCOVERY".equals(place.recommendationBasis) ? "탐색 참고"
+                : "RECORD_MENU_GUIDANCE".equals(place.recommendationBasis) ? "내 기록과 메뉴 비교" : "추천 이유", 11, BLUE, true));
         List<String> reasons = place.recommendationReasons;
         if (reasons.isEmpty()) add(reason, text(this, "DISCOVERY_ONLY".equals(place.recommendationTier)
                 ? "주변 식당을 둘러보고 실제 메뉴를 확인해 보세요."
@@ -824,7 +835,8 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             StringBuilder detail = new StringBuilder();
             for (String value : reasons) detail.append("• ").append(value).append("\n\n");
             if (!place.menuGuide.isEmpty()) detail.append(place.menuGuide).append("\n\n");
-            if ("TYPE_GUIDANCE".equals(place.recommendationBasis)) detail.append("식당 유형만 참고한 탐색 안내입니다. 실제 판매 메뉴나 영양값을 확인한 결과는 아니에요.");
+            if ("RECORD_MENU_GUIDANCE".equals(place.recommendationBasis)) detail.append("내 목표와 식사·운동 기록을 공식 메뉴와 함께 참고했어요. 메뉴명만 비교한 항목은 영양값·분량을 확인한 결과가 아니에요. 실제 판매 여부는 주문 전에 확인하세요.");
+            else if ("TYPE_GUIDANCE".equals(place.recommendationBasis)) detail.append("식당 유형만 참고한 탐색 안내입니다. 실제 판매 메뉴나 영양값을 확인한 결과는 아니에요.");
             else if ("DISCOVERY_ONLY".equals(place.recommendationTier)) detail.append("일반 탐색 후보예요. 건강 목표에 맞는 식당이라고 판단한 결과는 아닙니다.");
             else detail.append("확인된 메뉴와 입력한 목표를 참고한 안내예요. 실제 판매 메뉴와 분량은 주문 전에 확인하세요.");
             ConfirmSheet.info(this, "추천 이유 · " + place.name, detail.toString().trim(), "확인");
@@ -848,7 +860,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     }
 
     private void renderPersonalization(LinearLayout page) {
-        if (state.result.mealGuidance.ready()) return;
+        if (state.result.mealGuidance.ready() || "COMPARED".equals(state.result.menuPersonalization.status)) return;
         if (state.legacyFallback) {
             add(page, text(this, "서버 업데이트 후 기록 기반 추천을 이용할 수 있어요. 지금은 가까운 식당 목록만 표시합니다.", 13, BLUE, false), 16);
             return;
@@ -924,21 +936,25 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
 
     private void renderMenuAnnotations(LinearLayout annotation, Menu menu) {
         annotation.removeAllViews();
-        MenuComparisonRanking comparison = state.aiStage == AiStage.COMPARED ? state.aiResult.forRef(menu.comparisonRef) : null;
+        boolean automatic = state.aiStage != AiStage.COMPARED;
+        MenuComparisonRanking comparison = automatic ? state.result.menuPersonalization.forRef(menu.comparisonRef)
+                : state.aiResult.forRef(menu.comparisonRef);
         if (comparison != null) {
-            TextView priority = text(this, comparison.priorityLabel(), 11, BLUE, true);
-            priority.setTag("menu-comparison-priority");
+            final MenuComparisonRanking selected = comparison;
+            String tagPrefix = automatic ? "menu-personalization-" : "menu-comparison-";
+            TextView priority = text(this, automatic ? comparison.personalizationLabel() : comparison.priorityLabel(), 11, BLUE, true);
+            priority.setTag(tagPrefix + "priority");
             priority.setPadding(dp(this, 8), dp(this, 5), dp(this, 8), dp(this, 5));
             priority.setBackground(round(this, SOFT, 8, 0));
             add(annotation, priority, 7);
             if ("MENU_NAME".equals(comparison.comparisonBasis)) {
                 TextView basis = text(this, "메뉴명만 참고한 안내예요. 영양값과 분량을 비교한 결과는 아니에요.", 11, MUTED, false);
-                basis.setTag("menu-comparison-basis-note");
+                basis.setTag(tagPrefix + "basis-note");
                 add(annotation, basis, 5);
             }
             for (int index = 0; index < Math.min(3, comparison.reasons.size()); index++) {
                 TextView reason = text(this, comparison.reasons.get(index), 12, INK, false);
-                reason.setTag("menu-comparison-reason"); reason.setMaxLines(3);
+                reason.setTag(tagPrefix + "reason"); reason.setMaxLines(3);
                 reason.setEllipsize(android.text.TextUtils.TruncateAt.END); add(annotation, reason, 6);
             }
             if (!comparison.limitations.isEmpty()) {
@@ -949,11 +965,11 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             // Always expose the complete plain-text evidence, not just extra array entries.
             if (!comparison.reasons.isEmpty()) {
                 TextView details = text(this, "비교 이유 자세히", 12, BLUE, false);
-                details.setTag("menu-comparison-details"); details.setMinimumHeight(dp(this, 44)); details.setGravity(Gravity.CENTER_VERTICAL);
+                details.setTag(tagPrefix + "details"); details.setMinimumHeight(dp(this, 44)); details.setGravity(Gravity.CENTER_VERTICAL);
                 details.setFocusable(true); details.setOnClickListener(view -> {
                     StringBuilder message = new StringBuilder();
-                    for (String reason : comparison.reasons) message.append("• ").append(reason).append("\n\n");
-                    for (String limitation : comparison.limitations) message.append("• ").append(limitation).append("\n\n");
+                    for (String reason : selected.reasons) message.append("• ").append(reason).append("\n\n");
+                    for (String limitation : selected.limitations) message.append("• ").append(limitation).append("\n\n");
                     ConfirmSheet.info(this, "메뉴 비교 · " + menu.name, message.toString().trim(), "확인");
                 });
                 add(annotation, details, 2);
@@ -979,10 +995,15 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             badge.topMargin = dp(this, 7); item.addView(review, badge);
         }
         add(item, text(this, "UNKNOWN".equals(menu.portionStatus) ? "분량 미공개" : menu.portion, 12, MUTED, false), 5);
-        add(item, text(this, menu.nutritionLabel(), 11, menu.developmentPreview ? MUTED : BLUE, !menu.developmentPreview), 8);
-        add(item, text(this, "열량 " + known(menu.calories, " kcal"), 15, INK, true), 8);
-        add(item, text(this, "탄수화물 " + known(menu.carbohydrate, " g") + " · 단백질 " + known(menu.protein, " g")
-                + " · 지방 " + known(menu.fat, " g"), 12, MUTED, false), 6);
+        if (menu.hasPublishedNutrition()) {
+            add(item, text(this, menu.nutritionLabel(), 11, menu.developmentPreview ? MUTED : BLUE, !menu.developmentPreview), 8);
+            add(item, text(this, "열량 " + known(menu.calories, " kcal"), 15, INK, true), 8);
+            add(item, text(this, "탄수화물 " + known(menu.carbohydrate, " g") + " · 단백질 " + known(menu.protein, " g")
+                    + " · 지방 " + known(menu.fat, " g"), 12, MUTED, false), 6);
+        } else {
+            TextView missingNutrition = text(this, menu.developmentPreview ? "개발용 · 영양 정보 미확인" : "영양 정보 미공개 · 메뉴명 참고", 12, MUTED, false);
+            missingNutrition.setTag("menu-nutrition-unpublished"); add(item, missingNutrition, 8);
+        }
         for (String reason : menu.reasons) add(item, text(this, reason, 12, INK, false), 8);
         String checked = dateLabel(menu.checkedAt);
         if (!checked.isEmpty()) add(item, text(this, "정보 확인 " + checked, 11, MUTED, false), 8);
@@ -1444,6 +1465,11 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         private void received(JsonObject response) {
             if (cleared) return;
             request = null; result = PlacesResult.parse(response);
+            // A response cannot expand the accepted purpose. Ordinary/legacy searches never
+            // retain automatic annotations, even if an incompatible server includes them.
+            if ((guidanceSessionValid == null || !guidanceSessionValid.getAsBoolean())
+                    && (result.mealGuidance.ready() || "COMPARED".equals(result.menuPersonalization.status)))
+                result = result.withoutMealGuidance();
             selected = result.places.isEmpty() ? null : result.places.get(0);
             revision++; stage = Stage.RESULTS; emit();
         }
@@ -1469,6 +1495,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         final Personalization personalization;
         final RecommendationPolicy policy;
         final MealGuidance mealGuidance;
+        final MenuComparisonResult menuPersonalization;
         PlacesResult(String attribution, List<Place> places) { this(attribution, "DISTANCE", null, places); }
         PlacesResult(String attribution, String ranking, Personalization personalization, List<Place> places) {
             this(attribution, ranking, personalization, null, places);
@@ -1477,16 +1504,31 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             this(attribution, ranking, personalization, policy, places, MealGuidance.empty());
         }
         PlacesResult(String attribution, String ranking, Personalization personalization, RecommendationPolicy policy, List<Place> places, MealGuidance mealGuidance) {
+            this(attribution, ranking, personalization, policy, places, mealGuidance, MenuComparisonResult.empty());
+        }
+        PlacesResult(String attribution, String ranking, Personalization personalization, RecommendationPolicy policy,
+                     List<Place> places, MealGuidance mealGuidance, MenuComparisonResult menuPersonalization) {
             this.attribution = attribution; this.ranking = ranking; this.personalization = personalization;
             this.policy = policy;
             this.mealGuidance = mealGuidance;
+            this.menuPersonalization = menuPersonalization;
             this.places = Collections.unmodifiableList(new ArrayList<>(places));
         }
         static PlacesResult empty() { return new PlacesResult("", Collections.emptyList()); }
+        String mealSummary() {
+            if (mealGuidance.ready()) return mealGuidance.displaySummary();
+            if ("COMPARED".equals(menuPersonalization.status) && !menuPersonalization.rankings.isEmpty()
+                    && !menuPersonalization.rankings.get(0).reasons.isEmpty())
+                return menuPersonalization.rankings.get(0).reasons.get(0);
+            return mealGuidance.fallbackSummary();
+        }
         PlacesResult withoutMealGuidance() {
             List<Place> ordinary = new ArrayList<>();
             for (Place place : places) ordinary.add(place.withoutMealGuidance());
-            return new PlacesResult(attribution, "POPULARITY", personalization, policy, ordinary);
+            // The previous provider order is not recoverable from a personalized response.
+            // Remove its ranking immediately; a fresh ordinary search can restore Google order.
+            ordinary.sort(Comparator.comparingDouble(place -> Double.isFinite(place.distanceMeters) ? place.distanceMeters : Double.POSITIVE_INFINITY));
+            return new PlacesResult(attribution, "DISTANCE", personalization, policy, ordinary);
         }
         static PlacesResult parse(JsonObject object) {
             List<Place> places = new ArrayList<>();
@@ -1496,18 +1538,26 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 }
             String ranking = value(object, "ranking");
             MealGuidance mealGuidance = MealGuidance.parse(object(object, "mealGuidance"));
-            if (!mealGuidance.ready()) {
-                for (int index = 0; index < places.size(); index++) places.set(index, places.get(index).withoutMealGuidance());
-                if ("MEAL_GUIDANCE_TYPES".equals(ranking)) ranking = "POPULARITY";
+            MenuComparisonResult menuPersonalization = MenuComparisonResult.parseAutomatic(object(object, "menuPersonalization"), places);
+            for (int index = 0; index < places.size(); index++) {
+                Place place = places.get(index);
+                boolean hasSelectedMenu = false;
+                for (Menu menu : place.menus) if (menuPersonalization.forRef(menu.comparisonRef) != null) hasSelectedMenu = true;
+                if (("TYPE_GUIDANCE".equals(place.recommendationBasis) && !mealGuidance.ready())
+                        || ("RECORD_MENU_GUIDANCE".equals(place.recommendationBasis) && !hasSelectedMenu))
+                    places.set(index, place.withoutMealGuidance());
             }
+            if (!mealGuidance.ready() && "MEAL_GUIDANCE_TYPES".equals(ranking)) ranking = "POPULARITY";
+            if (!"COMPARED".equals(menuPersonalization.status) && "PERSONALIZED_MENU_CHOICES".equals(ranking))
+                ranking = "DISTANCE";
             if (!"PERSONALIZED_MENU_REFERENCE".equals(ranking) && !"DISCOVERY_BALANCED".equals(ranking) && !"POPULARITY".equals(ranking)
-                    && !"MEAL_GUIDANCE_TYPES".equals(ranking))
+                    && !"MEAL_GUIDANCE_TYPES".equals(ranking) && !"PERSONALIZED_MENU_CHOICES".equals(ranking))
                 places.sort(Comparator.comparingDouble(place -> Double.isFinite(place.distanceMeters) ? place.distanceMeters : Double.POSITIVE_INFINITY));
             JsonObject personalization = object(object, "personalization");
             JsonObject policy = object(object, "policy");
             return new PlacesResult(value(object, "attribution"), ranking.isEmpty() ? "DISTANCE" : ranking,
                     personalization == null ? null : new Personalization(personalization),
-                    policy == null ? null : new RecommendationPolicy(policy), places, mealGuidance);
+                    policy == null ? null : new RecommendationPolicy(policy), places, mealGuidance, menuPersonalization);
         }
     }
 
@@ -1528,6 +1578,18 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         static MealGuidance empty() { return new MealGuidance("NOT_CONSENTED", "", Collections.emptyList()); }
         boolean ready() { return "READY".equals(status) && !directions.isEmpty(); }
+        String displaySummary() {
+            if (!ready()) return fallbackSummary();
+            List<String> titles = new ArrayList<>(), reasons = new ArrayList<>();
+            for (MealDirection direction : directions) {
+                titles.add(direction.title);
+                if (!direction.reason.trim().isEmpty()) reasons.add(direction.reason.trim());
+            }
+            String directionTitles = String.join(" · ", titles);
+            if (summary.trim().isEmpty() || summary.trim().equals(directionTitles))
+                return reasons.isEmpty() ? directionTitles : String.join(" ", reasons);
+            return summary;
+        }
         String fallbackSummary() {
             if ("INSUFFICIENT_RECORDS".equals(status)) return "저장 목표를 확인하면 식사 선택 안내를 받을 수 있어요. 지금은 일반 검색을 이용해 주세요.";
             if ("UNAVAILABLE".equals(status)) return "식사 선택 안내를 잠시 제공할 수 없어요. 주변 식당은 계속 둘러볼 수 있어요.";
@@ -1606,15 +1668,20 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             this.menus = Collections.unmodifiableList(new ArrayList<>(menus));
             this.rating = rating; this.userRatingCount = userRatingCount;
             this.photos = Collections.unmodifiableList(new ArrayList<>(photos));
-            this.recommendationTier = "AVAILABLE".equals(menuAvailability) ? tier(recommendationTier, menus) : "DISCOVERY_ONLY";
-            this.recommendationReasons = Collections.unmodifiableList(new ArrayList<>(recommendationReasons));
             this.recommendationBasis = "TYPE_GUIDANCE".equals(recommendationBasis) ? "TYPE_GUIDANCE"
+                    : "RECORD_MENU_GUIDANCE".equals(recommendationBasis) && "AVAILABLE".equals(menuAvailability)
+                    && hasEligibleMenu(menus) ? "RECORD_MENU_GUIDANCE"
                     : "VERIFIED_MENU".equals(recommendationBasis) && hasVerifiedMenu(menus) ? "VERIFIED_MENU" : "GENERAL_DISCOVERY";
-            this.orderingTips = "TYPE_GUIDANCE".equals(this.recommendationBasis)
+            this.recommendationReasons = "RECORD_MENU_GUIDANCE".equals(recommendationBasis)
+                    && !"RECORD_MENU_GUIDANCE".equals(this.recommendationBasis) ? Collections.emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(recommendationReasons));
+            this.recommendationTier = "RECORD_MENU_GUIDANCE".equals(this.recommendationBasis) ? "RECORD_MENU_GUIDANCE"
+                    : "AVAILABLE".equals(menuAvailability) ? tier(recommendationTier, menus) : "DISCOVERY_ONLY";
+            this.orderingTips = "TYPE_GUIDANCE".equals(this.recommendationBasis) || "RECORD_MENU_GUIDANCE".equals(this.recommendationBasis)
                     ? Collections.unmodifiableList(new ArrayList<>(orderingTips)) : Collections.emptyList();
         }
         Place withoutMealGuidance() {
-            if (!"TYPE_GUIDANCE".equals(recommendationBasis)) return this;
+            if (!"TYPE_GUIDANCE".equals(recommendationBasis) && !"RECORD_MENU_GUIDANCE".equals(recommendationBasis)) return this;
             return new Place(placeId, name, address, googleMapsUri, distanceMeters, latitude, longitude, attributions, types, typeHints,
                     menuAvailability, menuGuide, menus, rating, userRatingCount, photos, recommendationTier, Collections.emptyList(),
                     hasVerifiedMenu(menus) ? "VERIFIED_MENU" : "GENERAL_DISCOVERY", Collections.emptyList());
@@ -1654,6 +1721,10 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         private static boolean hasVerifiedMenu(List<Menu> menus) {
             for (Menu menu : menus) if (!menu.developmentPreview) return true;
+            return false;
+        }
+        private static boolean hasEligibleMenu(List<Menu> menus) {
+            for (Menu menu : menus) if (menu.eligibleComparisonRef()) return true;
             return false;
         }
         static boolean validCoordinates(double latitude, double longitude) { return Double.isFinite(latitude) && Double.isFinite(longitude) && latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180; }
@@ -1764,13 +1835,38 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             return null;
         }
         static MenuComparisonResult parse(JsonObject response, List<String> allowedRefs) {
-            if (response == null || allowedRefs == null || allowedRefs.isEmpty() || allowedRefs.size() > 60) return empty();
+            return parse(response, allowedRefs, false);
+        }
+        static MenuComparisonResult parseAutomatic(JsonObject response, List<Place> places) {
+            Set<String> refs = new LinkedHashSet<>();
+            for (Place place : places) for (Menu menu : place.menus)
+                if (menu.eligibleComparisonRef()) refs.add(menu.comparisonRef);
+            MenuComparisonResult result = parse(response, new ArrayList<>(refs), true);
+            for (MenuComparisonRanking ranking : result.rankings) {
+                // v2 has an explicit evidence basis. Names-only facts cannot become nutrition facts.
+                if (ranking.comparisonBasis.isEmpty()) return empty();
+                for (Place place : places) for (Menu menu : place.menus)
+                    if (menu.comparisonRef.equals(ranking.comparisonRef) && "NUTRITION".equals(ranking.comparisonBasis)
+                            && (!"KNOWN".equals(menu.portionStatus) || menu.portion.isEmpty() || !menu.hasPublishedNutrition())) return empty();
+            }
+            return result;
+        }
+        private static MenuComparisonResult parse(JsonObject response, List<String> allowedRefs, boolean automatic) {
+            if (response == null) return empty();
             String status = textual(response, "status");
+            // A normal no-menu/disabled outcome needs no selected references. Preserve it
+            // instead of presenting missing catalog coverage as a provider failure.
+            if (automatic && ("DISABLED".equals(status) || "NOT_CONSENTED".equals(status)
+                    || "NO_ELIGIBLE_MENUS".equals(status) || "REVIEW_REQUIRED".equals(status) || "UNAVAILABLE".equals(status)))
+                return new MenuComparisonResult(status, 0, 0, Collections.emptyList());
+            if (allowedRefs == null || allowedRefs.isEmpty() || allowedRefs.size() > 60) return empty();
             if ("UNAVAILABLE".equals(status) || "NO_ELIGIBLE_MENUS".equals(status) || "REVIEW_REQUIRED".equals(status))
                 return new MenuComparisonResult(status, 0, 0, Collections.emptyList());
             if (!"COMPARED".equals(status) || !"OPENAI".equals(textual(response, "provider"))) return empty();
             int input = integer(response, "inputMenuCount"), compared = integer(response, "comparedMenuCount");
-            if (input < 1 || input > allowedRefs.size() || compared < 1 || compared > input) return empty();
+            // Automatic choices may compare a broader candidate pool before the final cards
+            // are selected. Only selected refs must exist in the displayed, approved menus.
+            if (input < 1 || input > (automatic ? 60 : allowedRefs.size()) || compared < 1 || compared > input) return empty();
             JsonElement array = response.get("rankings");
             if (array == null || !array.isJsonArray() || array.getAsJsonArray().size() < 1 || array.getAsJsonArray().size() > 3) return empty();
             Set<String> allowed = new LinkedHashSet<>(allowedRefs), seen = new LinkedHashSet<>();
@@ -1825,6 +1921,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             this.limitations = Collections.unmodifiableList(new ArrayList<>(limitations));
         }
         String priorityLabel() { return ("MENU_NAME".equals(comparisonBasis) ? "메뉴명 기준 참고" : "내 기록 비교") + " · " + priority + "순위"; }
+        String personalizationLabel() { return ("MENU_NAME".equals(comparisonBasis) ? "메뉴명 참고" : "기록 기반 추천") + " · " + priority + "순위"; }
     }
 
     static final class Menu {
@@ -1856,6 +1953,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             fat = hasNutrition ? nonnegative(data, "fat") : Double.NaN;
         }
         boolean completeNutrition() { return Double.isFinite(calories) && Double.isFinite(carbohydrate) && Double.isFinite(protein) && Double.isFinite(fat); }
+        boolean hasPublishedNutrition() { return Double.isFinite(calories) || Double.isFinite(carbohydrate) || Double.isFinite(protein) || Double.isFinite(fat); }
         boolean eligibleComparisonRef() {
             if (developmentPreview || comparisonRef.isEmpty()) return false;
             try { LocalDate today = LocalDate.now(); return !LocalDate.parse(checkedAt).isAfter(today) && !LocalDate.parse(expiresAt).isBefore(today); }

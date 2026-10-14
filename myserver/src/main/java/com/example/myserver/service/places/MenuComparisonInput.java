@@ -2,10 +2,19 @@ package com.example.myserver.service.places;
 
 import java.math.BigDecimal;
 import java.util.List;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.example.myserver.dto.places.NearbyRecommendationsResponse.DiningRecordContext;
 
-/** Explicit allowlist. No identity, date, weight, exercise, location, Google fields, URLs or catalog refs. */
+/** Explicit allowlist. v2 adds consented owned observations; no identity, actual dates, raw weight,
+ * location, Google fields, URLs or catalog refs. Legacy manual comparisons omit both optional fields. */
 public record MenuComparisonInput(Integer savedDailyCalorieGoal, RecordSummary today, RecentSummary recent,
-        List<Menu> menus, List<Evidence> evidence) {
+        List<Menu> menus, List<Evidence> evidence,
+        @JsonInclude(JsonInclude.Include.NON_NULL) DiningRecordContext recordContext,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String weightGoalDirection) {
+    public MenuComparisonInput(Integer savedDailyCalorieGoal, RecordSummary today, RecentSummary recent,
+            List<Menu> menus, List<Evidence> evidence) {
+        this(savedDailyCalorieGoal, today, recent, menus, evidence, null, null);
+    }
     public record RecordSummary(boolean foodRecorded, int recordCount, Long calories,
             BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat) {}
     public record RecentSummary(int windowDays, int foodRecordedDays, BigDecimal caloriesPerRecordedDay,

@@ -65,9 +65,10 @@ public class MealGuidanceService {
 
     public MealGuidance generate(Long memberId, Integer consentVersion, Personalization context) {
         if (!enabled) return unavailable("DISABLED");
-        if (!Integer.valueOf(1).equals(consentVersion)) return unavailable("NOT_CONSENTED");
+        if (!Integer.valueOf(1).equals(consentVersion) && !Integer.valueOf(2).equals(consentVersion))
+            return unavailable("NOT_CONSENTED");
         if (!"READY".equals(context.status())) return unavailable("INSUFFICIENT_RECORDS");
-        MealGuidanceInput input = input(context);
+        MealGuidanceInput input = input(context, Integer.valueOf(2).equals(consentVersion));
         Key key = key(memberId, input);
         FutureTask<MealGuidance> work;
         boolean start = false;
@@ -112,6 +113,10 @@ public class MealGuidanceService {
     }
 
     static MealGuidanceInput input(Personalization context) {
+        return input(context, false);
+    }
+
+    static MealGuidanceInput input(Personalization context, boolean detailedConsent) {
         var today = context.today(); var recent = context.recent();
         String weightDirection = "UNKNOWN";
         if (context.latestWeight() != null && context.goalWeight() != null) {
@@ -137,11 +142,26 @@ public class MealGuidanceService {
                 "LOSE".equals(weightDirection) ? "WEIGHT_LOSS_GOAL" : "GAIN".equals(weightDirection) ? "WEIGHT_GAIN_GOAL" : "WEIGHT_MAINTAIN_GOAL",
                 "LOSE".equals(weightDirection) ? "현재 기록보다 낮은 목표 체중을 저장했어요."
                         : "GAIN".equals(weightDirection) ? "현재 기록보다 높은 목표 체중을 저장했어요." : "현재 기록과 같은 목표 체중을 저장했어요."));
+        var details = detailedConsent ? context.diningRecordContext() : null;
+        if (details != null) {
+            if (!details.foodRecords().isEmpty()) evidence.add(new MealGuidanceInput.Evidence("RECENT_FOOD",
+                    "최근 기록한 음식: " + details.foodRecords().stream().limit(6)
+                            .map(food -> food.foodName()).distinct().collect(java.util.stream.Collectors.joining(" · "))
+                            + ". 일부 기록만 참고하며 실제 섭취 전체를 뜻하지 않아요."));
+            var exercises = details.exerciseRecords().stream().filter(exercise -> exercise.daysAgo() == 0).toList();
+            if (!exercises.isEmpty()) evidence.add(new MealGuidanceInput.Evidence("TODAY_EXERCISE",
+                    "오늘 기록한 운동: " + exercises.stream().limit(4)
+                            .map(exercise -> exercise.exerciseName() + " " + exercise.durationMinutes() + "분")
+                            .collect(java.util.stream.Collectors.joining(" · ")) + ". 기록 소모량은 추정치이며 추가 섭취 허용량이 아니에요."));
+            // Replace, rather than duplicate, aggregate evidence IDs with the richer owned-data text.
+            Map<String, MealGuidanceInput.Evidence> unique = new LinkedHashMap<>();
+            evidence.forEach(value -> unique.put(value.id(), value)); evidence = new ArrayList<>(unique.values());
+        }
         return new MealGuidanceInput(context.dailyCalorieGoal(), new MealGuidanceInput.Today(today.foodRecorded(), today.foodRecordCount(),
                 today.calories(), normalize(today.carbohydrate()), normalize(today.protein()), normalize(today.fat()), today.exerciseRecorded(), today.exerciseMinutes()),
                 new MealGuidanceInput.Recent(7, recent.foodRecordedDays(), normalize(recent.averageCaloriesPerRecordedDay()),
                         normalize(recent.averageCarbohydratePerRecordedDay()), normalize(recent.averageProteinPerRecordedDay()),
-                        normalize(recent.averageFatPerRecordedDay()), recent.exerciseRecordedDays(), recent.exerciseMinutes()), weightDirection, List.copyOf(evidence));
+                        normalize(recent.averageFatPerRecordedDay()), recent.exerciseRecordedDays(), recent.exerciseMinutes()), weightDirection, List.copyOf(evidence), details);
     }
 
     private MealGuidance parse(String response, MealGuidanceInput input) throws Exception {
