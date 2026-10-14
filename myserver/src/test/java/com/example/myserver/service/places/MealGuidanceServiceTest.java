@@ -113,9 +113,22 @@ class MealGuidanceServiceTest {
         assertThat(service.generate(1L, 1, context(1800, true, false, "23")).status()).isEqualTo("READY");
     }
 
+    @Test void validEmptySelectionIsInsufficientRecordsRatherThanProviderFailureAndIsReusedWithoutRetry() {
+        service = service(true, Clock.fixed(TODAY.atStartOfDay(SEOUL).toInstant(), SEOUL));
+        when(generator.generate(any())).thenReturn("{\"directions\":[]}");
+        var snapshot = context(1800, false, false, "0");
+        var result = service.generate(1L, 1, snapshot);
+        assertThat(result.status()).isEqualTo("INSUFFICIENT_RECORDS");
+        assertThat(result.directions()).isEmpty();
+        assertThat(MealGuidanceService.searchTypes(result)).isEmpty();
+        assertThat(result.summary()).doesNotContain("가져오지 못했어요");
+        assertThat(service.generate(1L, 1, snapshot)).isSameAs(result);
+        verify(generator, times(1)).generate(any());
+    }
+
     @Test void hallucinatedMenusNutritionUnsupportedEvidenceDuplicateOrIrrelevantDirectionsAreDiscarded() {
         service = service(true, Clock.fixed(TODAY.atStartOfDay(SEOUL).toInstant(), SEOUL));
-        List<String> invalid = List.of("{}", "{\"directions\":[]}", "{\"directions\":[],\"menu\":\"invented\"}",
+        List<String> invalid = List.of("{}", "{\"directions\":null}", "{\"directions\":{}}", "{\"directions\":[],\"menu\":\"invented\"}",
                 "{\"directions\":[{\"directionId\":\"BALANCED_MEAL\",\"evidenceIds\":[\"GPS\"]}]}",
                 "{\"directions\":[{\"directionId\":\"EXERCISE_RECOVERY\",\"evidenceIds\":[\"SAVED_GOAL\"]}]}",
                 "{\"directions\":[{\"directionId\":\"PROTEIN_OPTIONS\",\"evidenceIds\":[\"SAVED_GOAL\"]}]}",

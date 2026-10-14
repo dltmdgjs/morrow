@@ -125,8 +125,17 @@ class MenuComparisonServiceTest {
         assertThat(service.compare(1L, request(ref)).status()).isEqualTo("REVIEW_REQUIRED");
         verifyNoInteractions(generator);
     }
+    @Test void exactEmptySelectionIsANormalNoUsefulChoiceWithoutRetryOrInventedRankings() {
+        when(generator.generate(any())).thenReturn("{\"selections\":[]}");
+        var result = service.compare(1L, request(ref));
+        assertThat(result.status()).isEqualTo("NO_USEFUL_SELECTION");
+        assertThat(result.inputMenuCount()).isEqualTo(1);
+        assertThat(result.comparedMenuCount()).isZero();
+        assertThat(result.rankings()).isEmpty();
+        verify(generator, times(1)).generate(any());
+    }
     @Test void inventedRefsNumbersFreeProseDuplicateSelectionsAndWrongEvidenceAllFallBack() {
-        for (String invalid : List.of("not JSON", "{\"selections\":[]}", output("M99", "C_GOAL", "M99_PORTION"),
+        for (String invalid : List.of("not JSON", "{\"selections\":null}", "{\"selections\":{}}", output("M99", "C_GOAL", "M99_PORTION"),
                 output("M0", "C_GOAL", "M0_FAKE"), output("M0", "M0_PORTION", "M0_PROTEIN"),
                 "{\"selections\":[{\"optionId\":\"M0\",\"evidenceIds\":[\"C_GOAL\",\"M0_PORTION\"],\"focus\":\"INFORMATION\",\"reason\":\"Skip meals\"}]}",
                 "{\"selections\":[],\"calories\":0}", output("M0", "C_GOAL", "C_GOAL"),

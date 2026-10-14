@@ -37,6 +37,7 @@ class SpringAiMealGuidanceTransportTest {
     private OpenAiApi api;
     private volatile int status = 200;
     private volatile boolean holdOpen;
+    private volatile boolean fragmentWrites;
     private volatile String response;
 
     @BeforeEach void setup() throws Exception {
@@ -65,6 +66,8 @@ class SpringAiMealGuidanceTransportTest {
         var schema = body.path("response_format").path("json_schema");
         assertThat(schema.path("strict").asBoolean()).isTrue();
         assertThat(schema.path("schema")).isEqualTo(json.readTree(SpringAiMealGuidanceGenerator.SCHEMA));
+        String system = body.path("messages").get(0).path("content").asText();
+        assertThat(system).contains(SpringAiMealGuidanceGenerator.evidencePolicy());
         var payload = json.readTree(body.path("messages").get(1).path("content").asText());
         var fields = new ArrayList<String>(); payload.fieldNames().forEachRemaining(fields::add);
         assertThat(fields).containsExactlyInAnyOrder("savedDailyCalorieGoal", "today", "recent", "weightGoalDirection", "evidence");
@@ -92,6 +95,52 @@ class SpringAiMealGuidanceTransportTest {
         assertThatThrownBy(() -> generator(Duration.ofSeconds(5)).generate(SpringAiMealGuidanceGeneratorTest.input()))
                 .hasMessage("Meal guidance unavailable").hasNoCause();
         assertThat(calls.get()).isEqualTo(before + 1); assertPrivateLogs();
+        assertThat(logs.list).anySatisfy(event -> {
+            assertThat(event.getLoggerName()).isEqualTo(DiningAiDiagnostics.class.getName());
+            assertThat(event.getFormattedMessage()).contains("HTTP status=429");
+            assertThat(event.getThrowableProxy()).isNull();
+        });
+    }
+
+    @Test void realTransportAssemblesRoleContentAndStopEventsAcrossSeveralNativeWrites() throws Exception {
+        fragmentWrites = true;
+        response = event(Map.of("role", "assistant"), null)
+                + event(Map.of("content", "{\"directions\":["), null)
+                + event(Map.of("content", "{\"directionId\":\"EXERCISE_RECOVERY\","), null)
+                + event(Map.of("content", "\"evidenceIds\":[\"TODAY_EXERCISE\"]}]}"), null)
+                + event(Map.of(), "stop") + "data: [DONE]\n\n";
+        assertThat(generator(Duration.ofSeconds(5)).generate(SpringAiMealGuidanceGeneratorTest.input())).isEqualTo(VALID);
+        assertThat(calls.get()).isEqualTo(1);
+        assertPrivateLogs();
+    }
+
+    @Test void legitimateV2InputAboveSixteenKilobytesCrossesNativeHttpWithoutChangingItsAllowedData() throws Exception {
+        var detailed = SpringAiMealGuidanceGeneratorTest.detailedInput("🧠".repeat(78), "🧠".repeat(78));
+        assertThat(json.writeValueAsString(detailed).getBytes(StandardCharsets.UTF_8).length).isBetween(16385, 32768);
+        assertThat(generator(Duration.ofSeconds(5)).generate(detailed)).isEqualTo(VALID);
+        assertThat(calls.get()).isEqualTo(1);
+        var body = json.readTree(request.get());
+        var payload = json.readTree(body.path("messages").get(1).path("content").asText());
+        assertThat(body.path("messages").get(1).path("content").asText()).isEqualTo(json.writeValueAsString(detailed));
+        assertThat(payload.path("recordContext").path("foodRecords").size()).isEqualTo(20);
+        assertThat(payload.path("recordContext").path("exerciseRecords").size()).isEqualTo(12);
+        assertPrivateLogs();
+    }
+
+    @Test void privateInputAboveThirtyTwoKilobytesIsRejectedBeforeNativeHttpWithoutOriginalContentLogs() throws Exception {
+        var oversized = SpringAiMealGuidanceGeneratorTest.oversizedInput();
+        assertThat(json.writeValueAsString(oversized).getBytes(StandardCharsets.UTF_8).length).isGreaterThan(32768);
+        assertThatThrownBy(() -> generator(Duration.ofSeconds(5)).generate(oversized))
+                .hasMessage("Meal guidance unavailable").hasNoCause()
+                .satisfies(failure -> assertThat(DiningAiDiagnostics.reason(failure)).isEqualTo(DiningAiDiagnostics.Reason.INPUT_LIMIT));
+        assertThat(calls.get()).isZero();
+        assertThat(request.get()).isNull();
+        assertPrivateLogs();
+        assertThat(logs.list).anySatisfy(event -> {
+            assertThat(event.getLoggerName()).isEqualTo(DiningAiDiagnostics.class.getName());
+            assertThat(event.getFormattedMessage()).contains("operation=MEAL_GUIDANCE", "reason=INPUT_LIMIT");
+            assertThat(event.getThrowableProxy()).isNull();
+        });
     }
 
     @Test void completeResponseDeadlineCancelsNativeSocketWithoutRetry() throws Exception {
@@ -121,7 +170,13 @@ class SpringAiMealGuidanceTransportTest {
         try {
             if (!holdOpen) {
                 byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
-                exchange.sendResponseHeaders(status, bytes.length); exchange.getResponseBody().write(bytes);
+                exchange.sendResponseHeaders(status, bytes.length);
+                if (!fragmentWrites) exchange.getResponseBody().write(bytes);
+                else // Split even within event/UTF-8 boundaries; no reliance on one event per native buffer.
+                    for (int offset = 0; offset < bytes.length; offset += 37) {
+                        exchange.getResponseBody().write(bytes, offset, Math.min(37, bytes.length - offset));
+                        exchange.getResponseBody().flush();
+                    }
             } else {
                 exchange.sendResponseHeaders(200, 0);
                 exchange.getResponseBody().write(event(Map.of("content", "{"), null).getBytes(StandardCharsets.UTF_8));
@@ -139,8 +194,12 @@ class SpringAiMealGuidanceTransportTest {
         } finally { exchange.close(); }
     }
     private void assertPrivateLogs() {
-        assertThat(logs.list).noneMatch(event -> (event.getFormattedMessage() + " "
-                + (event.getThrowableProxy() == null ? "" : ch.qos.logback.classic.spi.ThrowableProxyUtil.asString(event.getThrowableProxy())))
-                .contains("PRIVATE"));
+        assertThat(logs.list).noneMatch(event -> {
+            String rendered = event.getFormattedMessage() + " "
+                    + (event.getThrowableProxy() == null ? "" : ch.qos.logback.classic.spi.ThrowableProxyUtil.asString(event.getThrowableProxy()));
+            return rendered.contains("PRIVATE") || rendered.contains("🧠");
+        });
+        assertThat(logs.list.stream().filter(event -> event.getLoggerName().equals(DiningAiDiagnostics.class.getName())))
+                .allSatisfy(event -> assertThat(event.getThrowableProxy()).isNull());
     }
 }

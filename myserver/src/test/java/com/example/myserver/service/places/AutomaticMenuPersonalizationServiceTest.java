@@ -78,6 +78,29 @@ class AutomaticMenuPersonalizationServiceTest {
         assertThat(service.compare(99L,2,context("밥",false),places()).status()).isEqualTo("NO_ELIGIBLE_MENUS");
         verify(generator,times(1)).generate(any());
     }
+    @Test void exactEmptySelectionIsANormalNoUsefulChoiceAndRefreshReusesItWithoutProviderRetry() {
+        when(generator.generate(any())).thenReturn("{\"selections\":[]}");
+        var snapshot = context("밥", false);
+        var result = service.compare(99L, 2, snapshot, places());
+        assertThat(result.status()).isEqualTo("NO_USEFUL_SELECTION");
+        assertThat(result.inputMenuCount()).isEqualTo(1);
+        assertThat(result.comparedMenuCount()).isZero();
+        assertThat(result.rankings()).isEmpty();
+        assertThat(service.compare(99L, 2, snapshot, places())).isSameAs(result);
+        verify(generator, times(1)).generate(any());
+    }
+    @Test void malformedEmptyExtraAndFabricatedSelectionsStillFailClosedRatherThanBecomingNormalNoChoice() {
+        List<String> invalid = List.of("{}", "{\"selections\":null}", "{\"selections\":{}}", "{\"selections\":[],\"menu\":\"invented\"}",
+                "{\"selections\":[],\"selections\":[]}", selection("MENU_NAME", "FAKE_RECORD"),
+                "{\"selections\":[{\"optionId\":\"M99\",\"evidenceIds\":[\"C_GOAL\",\"M99_NAME\"],\"focus\":\"MENU_NAME\"}]}");
+        for (int index = 0; index < invalid.size(); index++) {
+            when(generator.generate(any())).thenReturn(invalid.get(index));
+            var result = service.compare(200L + index, 2, context("밥", false), places());
+            assertThat(result.status()).as(invalid.get(index)).isEqualTo("UNAVAILABLE");
+            assertThat(result.rankings()).isEmpty();
+        }
+        verify(generator, times(invalid.size())).generate(any());
+    }
     @Test void duplicateBranchMenuFactsDoNotDuplicateModelOptions() {
         var duplicate = new NearbyRestaurantsResponse("Google","Google Maps","POPULARITY",
                 List.of(places().restaurants().get(0), places().restaurants().get(0)));

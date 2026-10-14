@@ -93,7 +93,17 @@ class SpringAiMenuComparisonTransportTest {
         assertThat(body.path("response_format").path("type").asText()).isEqualTo("json_schema");
         JsonNode schema = body.path("response_format").path("json_schema");
         assertThat(schema.path("strict").asBoolean()).isTrue();
-        assertThat(schema.path("schema")).isEqualTo(json.readTree(SpringAiMenuComparisonGenerator.SCHEMA));
+        JsonNode constraints = schema.path("schema");
+        assertThat(constraints).isEqualTo(json.readTree(generator(Duration.ofSeconds(5)).selectionSchema(input)));
+        assertThat(constraints.at("/properties/selections/maxItems").asInt()).isEqualTo(3);
+        assertThat(constraints.at("/properties/selections/items/properties/optionId/enum")).extracting(JsonNode::asText).containsExactly("M0");
+        assertThat(constraints.at("/properties/selections/items/properties/evidenceIds/items/enum")).extracting(JsonNode::asText)
+                .containsExactlyInAnyOrderElementsOf(input.evidence().stream().map(MenuComparisonInput.Evidence::id).toList());
+        assertThat(constraints.at("/properties/selections/items/properties/evidenceIds/minItems").asInt()).isEqualTo(2);
+        assertThat(constraints.at("/properties/selections/items/properties/evidenceIds/maxItems").asInt()).isEqualTo(4);
+        assertThat(constraints.at("/properties/selections/items/properties/focus/enum").toString()).contains("MENU_NAME")
+                .doesNotContain("MENU_VARIETY", "EXERCISE_MEAL");
+        assertThat(constraints.toString()).doesNotContain("GOOGLE_PLACE", "private-source", "Official synthetic meal", ref);
         JsonNode messages = body.path("messages");
         assertThat(messages.size()).isEqualTo(2);
         assertThat(messages.get(0).path("role").asText()).isEqualTo("system");
@@ -108,6 +118,17 @@ class SpringAiMenuComparisonTransportTest {
         MenuComparisonService validator = new MenuComparisonService(mock(OfficialMenuCatalog.class),
                 mock(PersonalDiningContextService.class), mock(MenuComparisonGenerator.class), json, true);
         assertThat(validator.validate(output, input, List.of(ref), Map.of(ref, menu))).hasSize(1);
+    }
+
+    @Test void validEmptyProviderSelectionKeepsOrdinaryDiscoveryWithoutFailureRepairOrSecondAttempt() throws Exception {
+        responseBody = event(Map.of("content", "{\"selections\":[]}"), "stop") + "data: [DONE]\n\n";
+        var result = service(generator(Duration.ofSeconds(5))).compare(1L, new MenuComparisonRequest(List.of(ref), 1));
+        assertThat(result.status()).isEqualTo("NO_USEFUL_SELECTION");
+        assertThat(result.inputMenuCount()).isEqualTo(1);
+        assertThat(result.comparedMenuCount()).isZero();
+        assertThat(result.rankings()).isEmpty();
+        assertThat(requests.get()).isEqualTo(1);
+        assertNoProviderBodyLogs();
     }
 
     @Test void refusalEvenAlongsideValidContentLengthAndMalformedSseFailClosedWithoutTextLeakOrRetry() throws Exception {

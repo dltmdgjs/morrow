@@ -1,7 +1,11 @@
 package com.example.myserver.service.places;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.example.myserver.dto.places.NearbyRecommendationsResponse.*;
+import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,9 +42,41 @@ class SpringAiMenuComparisonGeneratorTest {
         assertThat(request.getValue().messages()).hasSize(2);
         assertThat(request.getValue().messages().get(0).content()).contains("No tools", "NOT zero intake", "Do not use fixed");
         assertThat(request.getValue().messages().get(0).content()).contains("NAME_ONLY", "MUST use MENU_NAME", "do not assert");
-        assertThat(json.readTree(SpringAiMenuComparisonGenerator.SCHEMA).path("additionalProperties").asBoolean()).isFalse();
-        assertThat(json.readTree(SpringAiMenuComparisonGenerator.SCHEMA).at("/properties/selections/items/properties/focus/enum").toString())
-                .contains("MENU_NAME");
+        JsonNode schema = json.valueToTree(request.getValue().responseFormat().getJsonSchema().getSchema());
+        assertThat(schema.path("additionalProperties").asBoolean()).isFalse();
+        assertSchemaForInput(schema, input());
+        assertThat(schema.at("/properties/selections/items/properties/focus/enum").toString())
+                .contains("MENU_NAME").doesNotContain("MENU_VARIETY", "EXERCISE_MEAL");
+    }
+
+    @Test void recordSpecificFocusIsAddedOnlyWhenBothConsentedContextAndItsActualEvidenceArePresent() throws Exception {
+        when(bounded.chatCompletionStream(any())).thenReturn(Flux.just(chunk("{\"selections\":[]}", null, "stop")));
+        var contextOnly = recordInput(false, false);
+        var foodOnly = recordInput(true, false);
+        var exerciseOnly = recordInput(false, true);
+        var both = recordInput(true, true);
+        var factsWithoutConsent = new MenuComparisonInput(both.savedDailyCalorieGoal(), both.today(), both.recent(), both.menus(), both.evidence());
+        var inputs = List.of(contextOnly, foodOnly, exerciseOnly, both, factsWithoutConsent);
+        for (var input : inputs) generator.generate(input);
+        var capture = org.mockito.ArgumentCaptor.forClass(OpenAiApi.ChatCompletionRequest.class);
+        verify(bounded, times(inputs.size())).chatCompletionStream(capture.capture());
+        for (int index = 0; index < inputs.size(); index++) assertSchemaForInput(json.valueToTree(capture.getAllValues().get(index).responseFormat().getJsonSchema().getSchema()), inputs.get(index));
+        assertThat(focusEnum(capture.getAllValues().get(0))).doesNotContain("MENU_VARIETY", "EXERCISE_MEAL");
+        assertThat(focusEnum(capture.getAllValues().get(1))).contains("MENU_VARIETY").doesNotContain("EXERCISE_MEAL");
+        assertThat(focusEnum(capture.getAllValues().get(2))).contains("EXERCISE_MEAL").doesNotContain("MENU_VARIETY");
+        assertThat(focusEnum(capture.getAllValues().get(3))).contains("MENU_VARIETY", "EXERCISE_MEAL");
+        assertThat(focusEnum(capture.getAllValues().get(4))).doesNotContain("MENU_VARIETY", "EXERCISE_MEAL");
+    }
+
+    @Test void emptyMenuOrEvidenceInputsAreRejectedBeforeProviderWithoutLeakingData() {
+        var base = input();
+        for (var invalid : List.of(
+                new MenuComparisonInput(base.savedDailyCalorieGoal(), base.today(), base.recent(), List.of(), base.evidence()),
+                new MenuComparisonInput(base.savedDailyCalorieGoal(), base.today(), base.recent(), base.menus(), List.of()))) {
+            assertThatThrownBy(() -> generator.generate(invalid)).hasMessage("Menu comparison unavailable").hasNoCause()
+                    .satisfies(failure -> assertThat(DiningAiDiagnostics.reason(failure)).isEqualTo(DiningAiDiagnostics.Reason.INVALID_INPUT));
+        }
+        verifyNoInteractions(existing, builder, bounded);
     }
 
     @Test void timeoutCancelsPendingStreamAndDoesNotRetry() {
@@ -89,5 +125,41 @@ class SpringAiMenuComparisonGeneratorTest {
     }
     private static MenuComparisonInput input() { return new MenuComparisonInput(2000,
             new MenuComparisonInput.RecordSummary(false, 0, null, null, null, null),
-            new MenuComparisonInput.RecentSummary(7, 0, null, null, null, null), List.of(), List.of()); }
+            new MenuComparisonInput.RecentSummary(7, 0, null, null, null, null),
+            List.of(new MenuComparisonInput.Menu("M0", "Confirmed name-only synthetic meal", null, null, null, null, null, "NAME_ONLY"),
+                    new MenuComparisonInput.Menu("M1", "Confirmed numeric synthetic meal", "250 g", new BigDecimal("500"), new BigDecimal("50"), new BigDecimal("30"), new BigDecimal("15"), "NUTRITION_AVAILABLE")),
+            List.of(new MenuComparisonInput.Evidence("C_GOAL", "", "Stored daily goal 2000"),
+                    new MenuComparisonInput.Evidence("M0_NAME", "M0", "Confirmed name-only meal"),
+                    new MenuComparisonInput.Evidence("M1_NAME", "M1", "Confirmed numeric meal"),
+                    new MenuComparisonInput.Evidence("M1_PORTION", "M1", "250 g"),
+                    new MenuComparisonInput.Evidence("M1_CALORIES", "M1", "500 kcal"),
+                    new MenuComparisonInput.Evidence("M1_PROTEIN", "M1", "30 g"),
+                    new MenuComparisonInput.Evidence("M1_MACROS", "M1", "50 g carbohydrate / 30 g protein / 15 g fat"))); }
+    private static MenuComparisonInput recordInput(boolean food, boolean exercise) {
+        var base = input();
+        var facts = new ArrayList<>(base.evidence());
+        if (food) facts.add(new MenuComparisonInput.Evidence("C_FOODS", "", "PRIVATE_OWN_FOOD"));
+        if (exercise) facts.add(new MenuComparisonInput.Evidence("C_EXERCISES", "", "PRIVATE_OWN_EXERCISE"));
+        var details = new DiningRecordContext(null, food ? List.of(new FoodObservation(0, "LUNCH", "PRIVATE_OWN_FOOD")) : List.of(),
+                food ? 1 : 0, false, exercise ? List.of(new ExerciseObservation(0, "PRIVATE_OWN_EXERCISE", 30, 240, null)) : List.of(),
+                exercise ? 1 : 0, false, List.of());
+        return new MenuComparisonInput(base.savedDailyCalorieGoal(), base.today(), base.recent(), base.menus(), List.copyOf(facts), details, "LOSE");
+    }
+    private void assertSchemaForInput(JsonNode schema, MenuComparisonInput input) {
+        assertThat(schema.at("/properties/selections/maxItems").asInt()).isEqualTo(3);
+        assertThat(schema.at("/properties/selections/items/additionalProperties").asBoolean()).isFalse();
+        var optionEnum = schema.at("/properties/selections/items/properties/optionId/enum");
+        var evidenceEnum = schema.at("/properties/selections/items/properties/evidenceIds/items/enum");
+        assertThat(optionEnum.isArray()).isTrue(); assertThat(evidenceEnum.isArray()).isTrue();
+        assertThat(optionEnum).extracting(JsonNode::asText).containsExactlyInAnyOrderElementsOf(input.menus().stream().map(MenuComparisonInput.Menu::optionId).toList());
+        assertThat(evidenceEnum).extracting(JsonNode::asText).containsExactlyInAnyOrderElementsOf(input.evidence().stream().map(MenuComparisonInput.Evidence::id).toList());
+        assertThat(evidenceEnum.toString()).doesNotContain("M0_CALORIES", "M0_PORTION", "M0_PROTEIN", "M0_MACROS", "M99", "FAKE");
+        assertThat(schema.at("/properties/selections/items/properties/evidenceIds/minItems").asInt()).isEqualTo(2);
+        assertThat(schema.at("/properties/selections/items/properties/evidenceIds/maxItems").asInt()).isEqualTo(4);
+        assertThat(schema.toString()).doesNotContain("PRIVATE", "Confirmed", "sourceUrl", "latitude", "longitude", "memberId");
+    }
+    private String focusEnum(OpenAiApi.ChatCompletionRequest request) {
+        JsonNode schema = json.valueToTree(request.responseFormat().getJsonSchema().getSchema());
+        return schema.at("/properties/selections/items/properties/focus/enum").toString();
+    }
 }
