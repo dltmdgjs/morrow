@@ -5,6 +5,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import java.math.BigDecimal;
+import java.text.Normalizer;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -42,14 +43,14 @@ public final class FoodPhotoReview {
                     || !detection.has("candidates") || !detection.get("candidates").isJsonArray()) throw invalidResponse();
             JsonArray candidates = detection.getAsJsonArray("candidates");
             if (candidates.size() > MAX_CANDIDATES) throw invalidResponse();
-            Item item = new Item(name, confidence);
+            Item item = new Item(name, confidence, optionalBoolean(detection, "preparationRequired"));
             Set<Long> seen = new HashSet<>();
             for (JsonElement candidate : candidates) {
                 if (!candidate.isJsonObject()) continue;
                 JsonObject clean = validatedCandidate(candidate.getAsJsonObject());
                 if (clean != null && seen.add(masterId(clean))) item.candidates.add(clean);
             }
-            if (!"LOW".equals(confidence) && !item.candidates.isEmpty()) item.select(item.candidates.get(0));
+            // Image confidence identifies a label, not a matching catalog food. Every item starts unconfirmed.
             review.items.add(item);
         }
         return review;
@@ -57,7 +58,7 @@ public final class FoodPhotoReview {
 
     public Item addManual() {
         if (items.size() >= MAX_ITEMS) throw new Invalid("items", "한 번에 음식 10개까지 기록할 수 있어요.");
-        Item item = new Item("직접 추가", "LOW"); items.add(item); return item;
+        Item item = new Item("직접 추가", "LOW", false); items.add(item); return item;
     }
 
     public boolean ready() {
@@ -71,8 +72,8 @@ public final class FoodPhotoReview {
         if (items.isEmpty() || items.size() > MAX_ITEMS) throw new Invalid("items", "기록할 음식을 1~10개 선택해주세요.");
         JsonArray selected = new JsonArray();
         for (Item item : items) {
-            if (item == null || validatedCandidate(item.selected) == null)
-                throw new Invalid("foodMasterId", "각 음식에 맞는 검색 항목을 선택해주세요.");
+            if (item == null || !item.isConfirmed())
+                throw new Invalid("foodMasterId", "각 음식이 실제 먹은 음식과 같은지 확인하고 선택해주세요.");
             BigDecimal quantity = amount(item.amount);
             if (quantity == null) throw new Invalid("amount", "먹은 양을 0보다 큰 숫자로 소수점 둘째 자리까지 입력해주세요.");
             if (!item.ready()) throw new Invalid("amount", "먹은 양이 너무 커요. 입력한 양을 확인해주세요.");
@@ -104,30 +105,54 @@ public final class FoodPhotoReview {
 
     public static final class Item {
         public final String detectedName, confidence;
+        public final boolean preparationRequired;
         public final List<JsonObject> candidates = new ArrayList<>();
         public JsonObject selected;
         public String amount = "";
-        private Item(String name, String confidence) { detectedName = name; this.confidence = confidence; }
+        private boolean confirmed;
+        private JsonObject confirmedCatalog;
+        private Item(String name, String confidence, boolean preparationRequired) {
+            detectedName = name; this.confidence = confidence; this.preparationRequired = preparationRequired;
+        }
 
         /** Explicitly choosing a LOW/unmatched search result does not promote its image confidence. */
         public void select(JsonObject catalog) {
             JsonObject clean = validatedCandidate(catalog);
             if (clean == null) throw new Invalid("foodMasterId", "영양정보가 확인된 음식 항목을 선택해주세요.");
+            if (requiresPreparationSelection(clean))
+                throw new Invalid("foodMasterId", "계란의 조리 방법까지 확인해주세요. 삶은 계란이나 계란 프라이처럼 실제 먹은 항목을 선택해주세요.");
             selected = clean.deepCopy();
+            confirmedCatalog = clean.deepCopy();
+            confirmed = true;
             amount = FoodCatalogSelection.defaultAmount(clean);
             candidates.removeIf(value -> value == null || safeId(value) == masterId(clean));
             candidates.add(0, clean);
             while (candidates.size() > MAX_CANDIDATES) candidates.remove(candidates.size() - 1);
         }
 
+        /** Public draft fields cannot turn an unreviewed/replaced catalog object into a confirmed food. */
+        public boolean isConfirmed() {
+            JsonObject clean = validatedCandidate(selected);
+            return confirmed && clean != null && !requiresPreparationSelection(clean)
+                    && confirmedCatalog != null && confirmedCatalog.equals(clean);
+        }
+
+        private boolean requiresPreparationSelection(JsonObject catalog) {
+            if (!preparationRequired) return false;
+            String name = Normalizer.normalize(catalog.get("name").getAsString(), Normalizer.Form.NFC)
+                    .replaceAll("[\\s\\p{Z}]+", "");
+            return "계란".equals(name) || "달걀".equals(name);
+        }
+
         public boolean ready() {
-            if (validatedCandidate(selected) == null || FoodPhotoReview.amount(amount) == null) return false;
+            if (!isConfirmed() || FoodPhotoReview.amount(amount) == null) return false;
             FoodNutritionPreview.Preview value = preview(null);
             return value.quantityValid && value.calories != null && macroFits(value.carbohydrate)
                     && macroFits(value.protein) && macroFits(value.fat);
         }
 
         public FoodNutritionPreview.Preview preview(JsonObject member) {
+            if (!isConfirmed()) return FoodNutritionPreview.calculate(false, null, null, false, Map.of("amount", ""), member);
             JsonObject clean = validatedCandidate(selected);
             String quantity = FoodPhotoReview.amount(amount) == null ? "" : amount.trim();
             return FoodNutritionPreview.calculate(false, clean, null, false, Map.of("amount", quantity), member);
@@ -190,6 +215,12 @@ public final class FoodPhotoReview {
         String value = element.getAsString().trim();
         if (value.isEmpty() || value.length() > max) throw invalidResponse();
         return value;
+    }
+    private static boolean optionalBoolean(JsonObject object, String key) {
+        if (!object.has(key)) return false;
+        JsonElement value = object.get(key);
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) throw invalidResponse();
+        return value.getAsBoolean();
     }
     private static Invalid invalidResponse() { return new Invalid("response", "사진 분석 결과를 확인하지 못했어요. 다시 선택해주세요."); }
 }

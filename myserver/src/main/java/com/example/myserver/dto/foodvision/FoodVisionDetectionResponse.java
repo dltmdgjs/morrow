@@ -6,4 +6,5 @@ import java.util.List;
 public record FoodVisionDetectionResponse(
         String detectedName,
         FoodVisionConfidence confidence,
-        List<FoodMasterSearchResponse> candidates) {}
+        List<FoodMasterSearchResponse> candidates,
+        boolean preparationRequired) {}

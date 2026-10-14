@@ -23,7 +23,8 @@ public class FoodVisionMatchService {
                 .map(detection -> new FoodVisionDetectionResponse(
                         detection.detectedName(),
                         detection.confidence(),
-                        foodMasters.search(detection.detectedName(), MAX_CANDIDATES)))
+                        foodMasters.searchForPhoto(detection.detectedName(), MAX_CANDIDATES),
+                        FoodVisionCatalogMatchPolicy.resolve(detection.detectedName()).preparationRequired()))
                 .toList();
         return new FoodVisionAnalyzeResponse(detections);
     }
