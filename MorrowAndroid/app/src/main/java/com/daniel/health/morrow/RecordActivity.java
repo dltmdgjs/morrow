@@ -166,8 +166,12 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
                         add(page,text(this,details,13,MUTED,false),10);
                     }
                 }
-                else add(page,text(this,"검색 결과에서 항목을 선택해주세요.",14,MUTED,false),14);
             }else input(page,"name",state.kind.equals("FOOD")?"음식 이름":"활동 이름","이름",false);
+        }
+        // Search results alone are not a selection. Reveal the entry details only after
+        // an explicit catalog choice; later query edits must not hide an existing draft.
+        if(!state.kind.equals("WEIGHT")&&!state.manual&&state.catalog==null){
+            screen.scroll.post(()->screen.scroll.scrollTo(0,y));return;
         }
         if(state.kind.equals("WEIGHT")){
             weightInput(page);

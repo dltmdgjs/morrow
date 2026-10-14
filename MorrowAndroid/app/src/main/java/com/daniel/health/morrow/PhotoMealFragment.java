@@ -229,18 +229,23 @@ public final class PhotoMealFragment extends Fragment {
         sources.addView(select, new LinearLayout.LayoutParams(0, -2, 1));
         LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, -2, 1); right.leftMargin = dp(ctx(), 8);
         sources.addView(take, right);
-        ActionButton analyze = button(ctx(), state.analyzing ? "음식 확인 중…" : state.review == null ? "사진 속 음식 찾기" : "다시 분석", state.review == null, this::confirmAnalysis);
-        analyze.setTag("photo-analyze"); analyze.setEnabled(state.prepared != null && !state.busy() && !state.writeUncertain);
+        ActionButton analyze = null;
+        if (state.prepared != null) {
+            analyze = button(ctx(), state.analyzing ? "음식 확인 중…" : state.review == null ? "사진 속 음식 찾기" : "다시 분석", state.review == null, this::confirmAnalysis);
+            analyze.setTag("photo-analyze"); analyze.setEnabled(!state.busy() && !state.writeUncertain);
+        }
         if (state.review != null) {
             select.setTextSize(12); select.setPadding(dp(ctx(), 6), dp(ctx(), 8), dp(ctx(), 6), dp(ctx(), 8));
             take.setTextSize(12); take.setPadding(dp(ctx(), 6), dp(ctx(), 8), dp(ctx(), 6), dp(ctx(), 8));
-            analyze.setTextSize(12); analyze.setPadding(dp(ctx(), 6), dp(ctx(), 8), dp(ctx(), 6), dp(ctx(), 8));
-            LinearLayout.LayoutParams last = new LinearLayout.LayoutParams(0, -2, 1); last.leftMargin = dp(ctx(), 8);
-            sources.addView(analyze, last);
+            if (analyze != null) {
+                analyze.setTextSize(12); analyze.setPadding(dp(ctx(), 6), dp(ctx(), 8), dp(ctx(), 6), dp(ctx(), 8));
+                LinearLayout.LayoutParams last = new LinearLayout.LayoutParams(0, -2, 1); last.leftMargin = dp(ctx(), 8);
+                sources.addView(analyze, last);
+            }
         }
         add(page, sources, state.review == null ? 16 : 8);
         if (state.preparing) add(page, text(ctx(), "사진을 준비하고 있어요…", 14, MUTED, false), 12);
-        if (state.review == null) {
+        if (state.review == null && analyze != null) {
             add(page, analyze, 10);
             add(page, text(ctx(), "사진만으로 음식과 양을 정확히 알 수는 없어요. 분석 후 확인한 항목만 기록됩니다.", 12, MUTED, false), 10);
         }
@@ -254,16 +259,16 @@ public final class PhotoMealFragment extends Fragment {
             });
             meal.setContentDescription("사진 기록 식사 시간"); meal.setEnabled(!state.busy() && !state.writeUncertain); add(page, meal, 8);
         }
-        if (state.review == null) {
-            add(page, text(ctx(), "아직 저장된 음식은 없습니다.", 12, MUTED, false), 16);
-        } else {
+        if (state.review != null) {
             renderReview(page);
             nutrition = new FoodNutritionCard(ctx()); nutrition.setTag("photo-nutrition-preview"); add(page, nutrition, 22); updateNutrition();
             TextView missing = text(ctx(), "표시된 음식을 확인하면 영양정보가 보여요. 선택이 필요한 음식은 눌러주세요.", 12, MUTED, false);
             missing.setTag("photo-review-incomplete"); missing.setVisibility(state.review.items.isEmpty() || state.review.ready() ? View.GONE : View.VISIBLE); add(page, missing, 10);
         }
-        save = button(ctx(), state.saving ? "기록 저장 중…" : "확인한 음식 기록 저장", true, this::confirmSave);
-        save.setTag("photo-save"); save.setEnabled(state.canSave()); add(page, save, 22);
+        if (state.hasConfirmedFoods()) {
+            save = button(ctx(), state.saving ? "기록 저장 중…" : "확인한 음식 기록 저장", true, this::confirmSave);
+            save.setTag("photo-save"); save.setEnabled(state.canSave()); add(page, save, 22);
+        }
         if (state.writeUncertain) {
             ActionButton check = button(ctx(), "기록에서 확인하기", false, this::closeForRecordCheck);
             check.setTag("photo-check-records"); add(page, check, 8);
@@ -633,6 +638,12 @@ public final class PhotoMealFragment extends Fragment {
         boolean validSession() { try { return !cleared && !invalidSession && session != null && session.getAsBoolean(); } catch (RuntimeException invalid) { return false; } }
         boolean busy() { return preparing || analyzing || saving || pickerPending; }
         boolean contains(FoodPhotoReview.Item item) { return item != null && review != null && review.items.contains(item); }
+        /** Reveal save after confirmation; editing an invalid portion keeps that stage visible, but disabled. */
+        boolean hasConfirmedFoods() {
+            if (review == null || review.items.isEmpty() || review.items.size() > FoodPhotoReview.MAX_ITEMS) return false;
+            for (FoodPhotoReview.Item item : review.items) if (item == null || !item.isConfirmed()) return false;
+            return true;
+        }
         boolean canSave() { return validSession() && !busy() && !writeUncertain && review != null && review.ready(); }
         void emit() { if (!cleared) changed.setValue(changed.getValue() == null ? 0 : changed.getValue() + 1); }
         boolean active(int token) { if (cleared || token != generation) return false; if (!validSession()) { invalidateSession(); return false; } return true; }
