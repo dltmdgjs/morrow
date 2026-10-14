@@ -6,6 +6,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.*;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.lifecycle.*;
@@ -20,7 +22,6 @@ import com.daniel.health.morrow.ui.DesignUi;
 import com.daniel.health.morrow.ui.CalendarSheet;
 import com.daniel.health.morrow.ui.ConfirmSheet;
 import com.daniel.health.morrow.ui.IconButton;
-import com.daniel.health.morrow.ui.IconView;
 import com.daniel.health.morrow.ui.FoodNutritionCard;
 import com.daniel.health.morrow.ui.CatalogSearchResults;
 import com.daniel.health.morrow.ui.WeightScaleCard;
@@ -35,7 +36,7 @@ import static com.daniel.health.morrow.data.Jsons.*;
 import static com.daniel.health.morrow.ui.DesignUi.*;
 
 /** One record editor with explicit server-confirmed save/delete. State survives configuration changes. */
-public final class RecordActivity extends AppCompatActivity {
+public final class RecordActivity extends AppCompatActivity implements PhotoMealFragment.Host {
     private Editor state;
     private HealthGateway api;
     private final Map<String,Field> fields = new LinkedHashMap<>();
@@ -44,12 +45,9 @@ public final class RecordActivity extends AppCompatActivity {
     private CatalogSearchResults catalogResults;
     private TextView exerciseEstimateValue,exerciseEstimateDetail;
     private ActionButton exerciseRecordWeight;
-    private final ActivityResultLauncher<Intent> photoMealEditor=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
-        if(state==null||!"FOOD".equals(state.kind))return;
-        if(result.getResultCode()==RESULT_OK){setResult(RESULT_OK,result.getData());finish();}
-        else render(); // A cancelled background search must not leave its old loading button visible.
-        // Cancellation leaves the search, date, meal and any typed draft unchanged.
-    });
+    private FrameLayout photoContainer;
+    private SegmentControl entryModes,mealControl;
+    private ActionButton dateControl;
     private final ActivityResultLauncher<Intent> exerciseWeightEditor=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
         if(state==null||!"EXERCISE".equals(state.kind))return;
         if(result.getResultCode()==RESULT_OK){state.stopExercisePreview();state.error="";state.exerciseSaveWeightRequired=false;state.refreshExercisePreview();state.emit();}
@@ -105,6 +103,8 @@ public final class RecordActivity extends AppCompatActivity {
             render();
         });
         getOnBackPressedDispatcher().addCallback(this,new androidx.activity.OnBackPressedCallback(true){public void handleOnBackPressed(){back();}});
+        // The stable container must exist before restored fragments create their views at STARTED.
+        render();
     }
     @Override protected void onResume(){
         super.onResume();
@@ -113,6 +113,7 @@ public final class RecordActivity extends AppCompatActivity {
         if("EXERCISE".equals(state.kind)){state.exercisePreviewActive=true;state.refreshExercisePreview();return;}
         if(!"FOOD".equals(state.kind))return;
         if(state.foodSessionValidity!=null&&!state.foodSessionValidity.getAsBoolean()){leaveExpiredFoodEditor();return;}
+        syncPhotoPanel();
         // Read the latest same-session profile without making a request on every keystroke.
         updateFoodPreview();
     }
@@ -124,20 +125,35 @@ public final class RecordActivity extends AppCompatActivity {
         startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();
     }
     private void render(){
-        int y=screen==null?0:screen.scroll.getScrollY();screen=DesignUi.screen(this);fields.clear();foodNutritionCard=null;catalogResults=null;exerciseEstimateValue=null;exerciseEstimateDetail=null;exerciseRecordWeight=null;LinearLayout page=screen.content;
+        int y=screen==null?0:screen.scroll.getScrollY();screen=DesignUi.screen(this);fields.clear();foodNutritionCard=null;catalogResults=null;exerciseEstimateValue=null;exerciseEstimateDetail=null;exerciseRecordWeight=null;entryModes=null;mealControl=null;dateControl=null;LinearLayout page=screen.content;
         LinearLayout header=row(this);IconButton backButton=new IconButton(this,"back","기록 화면 나가기",this::back);backButton.setTag("record-back");header.addView(backButton,new LinearLayout.LayoutParams(dp(this,48),dp(this,48)));page.addView(header);
         String title=state.kind.equals("FOOD")?"식사":state.kind.equals("EXERCISE")?"활동":"체중";
         add(page,text(this,title+(state.id>0?" 수정":state.kind.equals("WEIGHT")?" 기록":" 남기기"),26,INK,true),18);
         add(page,text(this,state.kind.equals("WEIGHT")?"측정한 체중을 눈금에 맞춰주세요.":"저장 완료 후 내 기록에 반영됩니다.",14,MUTED,false),12);
-        if(!state.error.isEmpty())add(page,text(this,state.error,14,BLUE,false),16);
-        ActionButton date=button(this,state.date.toString()+" · 날짜 변경",false,()->CalendarSheet.show(this,state.date,selected->{if(selected.equals(state.date))return;state.date=selected;state.dirty=true;if(state.kind.equals("WEIGHT"))state.startWeight(api,true);else {state.refreshExercisePreview();render();}}));date.setEnabled(!state.busy);add(page,date,18);
+        if(!state.error.isEmpty()&&!state.photoMode)add(page,text(this,state.error,14,BLUE,false),16);
+        dateControl=button(this,state.date.toString()+" · 날짜 변경",false,()->{
+            if(inputLocked())return;
+            CalendarSheet.show(this,state.date,selected->{
+                if(inputLocked()||selected.equals(state.date))return;
+                state.date=selected;state.dirty=true;if(state.kind.equals("WEIGHT"))state.startWeight(api,true);else {state.refreshExercisePreview();render();}
+            });
+        });dateControl.setTag("record-date");dateControl.setEnabled(!inputLocked());add(page,dateControl,18);
         if(state.kind.equals("FOOD")){
-            add(page,text(this,"식사 시간",13,INK,true),16);SegmentControl meal=segmented(this,new String[]{"아침","점심","저녁","간식"},Math.max(0,Arrays.asList(meals).indexOf(state.meal)),position->{state.meal=meals[position];state.dirty=true;});meal.setContentDescription("식사 시간");meal.setEnabled(!state.busy);add(page,meal,8);
+            add(page,text(this,"식사 시간",13,INK,true),16);
+            mealControl=segmented(this,new String[]{"아침","점심","저녁","간식"},Math.max(0,Arrays.asList(meals).indexOf(state.meal)),position->{
+                if(inputLocked()){mealControl.setSelectedIndex(Math.max(0,Arrays.asList(meals).indexOf(state.meal)));return;}
+                state.meal=meals[position];state.dirty=true;syncPhotoPanel();
+            });mealControl.setTag("record-meal");mealControl.setContentDescription("식사 시간");mealControl.setEnabled(!inputLocked());add(page,mealControl,8);
         }
         if(!state.kind.equals("WEIGHT")){
-            SegmentControl mode=segmented(this,new String[]{"검색해서 입력","직접 입력"},state.manual?1:0,selected->{cancelSearch();state.changeMode(selected==1);state.refreshExercisePreview();if(!state.manual)state.updateCatalogSearch(state.values.getOrDefault("query",""));render();});mode.setEnabled(!state.busy);add(page,mode,16);
+            boolean unified=hasUnifiedMealModes();
+            entryModes=segmented(this,unified?new String[]{"검색","사진","직접 입력"}:new String[]{"검색해서 입력","직접 입력"},entryModeIndex(),selected->changeEntryMode(selected));
+            entryModes.setTag("record-entry-mode");entryModes.setContentDescription("기록 입력 방식");entryModes.setEnabled(!inputLocked());add(page,entryModes,16);
+            if(unified){
+                attachPhotoPanel(page);
+                if(state.photoMode){screen.scroll.post(()->screen.scroll.scrollTo(0,y));return;}
+            }
             if(!state.manual){
-                if("FOOD".equals(state.kind)&&state.id==0)addPhotoEntry(page);
                 input(page,"query",state.kind.equals("FOOD")?"음식 검색":"운동 검색","검색어",false);
                 catalogResults=new CatalogSearchResults(this,"record-search","FOOD".equals(state.kind),this::chooseCatalog,state::retryCatalogSearch);
                 add(page,catalogResults,8);updateCatalogResults();
@@ -177,25 +193,47 @@ public final class RecordActivity extends AppCompatActivity {
         if(state.busy)add(page,text(this,"중복 저장을 방지하기 위해 결과를 기다리고 있어요.",12,MUTED,false),12);
         screen.scroll.post(()->screen.scroll.scrollTo(0,y));
     }
-    private void addPhotoEntry(LinearLayout page){
-        LinearLayout entry=row(this);
-        entry.setPadding(dp(this,14),dp(this,12),dp(this,14),dp(this,12));
-        entry.setBackground(round(this,WHITE,14,LINE));entry.setMinimumHeight(dp(this,64));
-        entry.addView(new IconView(this,"camera",BLUE),new LinearLayout.LayoutParams(dp(this,24),dp(this,24)));
-        LinearLayout copy=column(this);copy.setPadding(dp(this,12),0,dp(this,8),0);
-        copy.addView(text(this,"사진으로 기록",14,INK,true));
-        add(copy,text(this,"촬영하거나 앨범에서 선택",12,MUTED,false),3);
-        entry.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
-        entry.addView(new IconView(this,"arrow",MUTED),new LinearLayout.LayoutParams(dp(this,18),dp(this,18)));
-        entry.setTag("record-photo-entry");entry.setContentDescription("사진으로 식사 기록, 촬영하거나 앨범에서 선택");
-        entry.setClickable(true);entry.setFocusable(true);entry.setEnabled(!state.busy);entry.setAlpha(state.busy?.42f:1f);
-        entry.setOnClickListener(ignored->{
-            if(state.busy||!state.foodSessionValidity.getAsBoolean())return;
-            cancelSearch();
-            photoMealEditor.launch(new Intent(this,PhotoMealActivity.class)
-                    .putExtra("date",state.date.toString()).putExtra("mealType",state.meal));
-        });
-        add(page,entry,14);
+    private boolean hasUnifiedMealModes(){return state!=null&&"FOOD".equals(state.kind)&&state.id==0;}
+    private int entryModeIndex(){return hasUnifiedMealModes()?(state.photoMode?1:state.manual?2:0):(state.manual?1:0);}
+    private PhotoMealFragment photoPanel(){return (PhotoMealFragment)getSupportFragmentManager().findFragmentByTag(PhotoMealFragment.TAG);}
+    private boolean inputLocked(){
+        PhotoMealFragment photo=photoPanel();return state==null||state.busy||(photo!=null&&photo.isInteractionLocked());
+    }
+    private void changeEntryMode(int selected){
+        if(inputLocked()){if(entryModes!=null)entryModes.setSelectedIndex(entryModeIndex());return;}
+        if("FOOD".equals(state.kind)&&state.foodSessionValidity!=null&&!state.foodSessionValidity.getAsBoolean()){leaveExpiredFoodEditor();return;}
+        View focus=getCurrentFocus();if(focus!=null){InputMethodManager keyboard=(InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);if(keyboard!=null)keyboard.hideSoftInputFromWindow(focus.getWindowToken(),0);focus.clearFocus();}
+        cancelSearch();
+        boolean photo=hasUnifiedMealModes()&&selected==1;
+        state.photoMode=photo;
+        if(!photo)state.changeMode(hasUnifiedMealModes()?selected==2:selected==1);
+        state.refreshExercisePreview();
+        if(!photo&&!state.manual){state.catalogResultsHidden=false;state.resumeCatalogSearch();}
+        render();
+    }
+    private void attachPhotoPanel(LinearLayout page){
+        if(photoContainer==null){photoContainer=new FrameLayout(this);photoContainer.setId(R.id.photo_meal_container);photoContainer.setTag("record-photo-panel");}
+        ViewGroup parent=(ViewGroup)photoContainer.getParent();if(parent!=null)parent.removeView(photoContainer);
+        photoContainer.setVisibility(state.photoMode?View.VISIBLE:View.GONE);add(page,photoContainer,16);
+        PhotoMealFragment photo=photoPanel();
+        if(state.photoMode&&photo==null&&!getSupportFragmentManager().isStateSaved()){
+            photo=PhotoMealFragment.newInstance(state.date,state.meal,true);
+            getSupportFragmentManager().beginTransaction().add(R.id.photo_meal_container,photo,PhotoMealFragment.TAG).commitNow();
+        }
+        syncPhotoPanel();
+    }
+    private void syncPhotoPanel(){
+        PhotoMealFragment photo=photoPanel();if(photo!=null){photo.setInputActive(state.photoMode);photo.setRecordContext(state.date,state.meal);}
+        updatePhotoControls();
+    }
+    private void updatePhotoControls(){
+        boolean enabled=!inputLocked();if(entryModes!=null)entryModes.setEnabled(enabled);if(dateControl!=null)dateControl.setEnabled(enabled);if(mealControl!=null)mealControl.setEnabled(enabled);
+    }
+    @Override public void onPhotoStateChanged(){updatePhotoControls();}
+    @Override public void onPhotoFinished(boolean saved,boolean uncertain,LocalDate date){
+        if(saved||uncertain){Intent result=uncertain?new Intent().putExtra("photoSaveUncertain",true).putExtra("photoRecordDate",date.toString()):null;setResult(RESULT_OK,result);}
+        else setResult(RESULT_CANCELED);
+        finish();
     }
     private void addFoodPreview(LinearLayout page){
         foodNutritionCard=new FoodNutritionCard(this);foodNutritionCard.setTag("food-nutrition-preview");add(page,foodNutritionCard,20);updateFoodPreview();
@@ -269,7 +307,7 @@ public final class RecordActivity extends AppCompatActivity {
     }
     private void invalid(RecordPayloads.Invalid e){state.error=e.getMessage();state.fieldErrors.put(e.field,e.getMessage());render();Field f=fields.get(e.field);if(f!=null){f.input.requestFocus();screen.scroll.post(()->screen.scroll.smoothScrollTo(0,f.layout.getTop()));}}
     private void save(){
-        if(state.busy)return;
+        if(inputLocked()||state.photoMode)return;
         if("FOOD".equals(state.kind)&&state.foodSessionValidity!=null&&!state.foodSessionValidity.getAsBoolean()){leaveExpiredFoodEditor();return;}
         if(state.kind.equals("WEIGHT")&&state.loadingWeight)return;
         if(state.kind.equals("WEIGHT")&&!state.weightConfirmed){
@@ -283,15 +321,15 @@ public final class RecordActivity extends AppCompatActivity {
         else if(catalog&&state.kind.equals("EXERCISE"))state.call=state.id>0?api.updateExerciseFromMaster(state.id,body,callback):api.createExerciseFromMaster(body,callback);
         else state.call=state.id>0?api.updateRecord(HealthGateway.RecordType.valueOf(state.kind),state.id,body,callback):api.createRecord(HealthGateway.RecordType.valueOf(state.kind),body,callback);
     }
-    private void remove(){if(state.busy)return;cancelSearch();state.stopExercisePreview();state.busy=true;state.error="";state.emit();state.call=api.deleteRecord(HealthGateway.RecordType.valueOf(state.kind),state.id,new HealthGateway.Callback<Void>(){public void onSuccess(Void v){state.busy=false;state.done=true;state.emit();}public void onError(ApiError e){state.failure(e);}});}
+    private void remove(){if(inputLocked()||state.photoMode)return;cancelSearch();state.stopExercisePreview();state.busy=true;state.error="";state.emit();state.call=api.deleteRecord(HealthGateway.RecordType.valueOf(state.kind),state.id,new HealthGateway.Callback<Void>(){public void onSuccess(Void v){state.busy=false;state.done=true;state.emit();}public void onError(ApiError e){state.failure(e);}});}
     private void cancelSearch(){state.stopCatalogSearch();state.catalogResultsHidden=true;}
     private void updateCatalogResults(){
         if(catalogResults==null||state.catalogSearch==null)return;
         catalogResults.setVisibility(state.catalogResultsHidden?View.GONE:View.VISIBLE);
-        catalogResults.update(state.catalogSearch.snapshot(),!state.busy&&!state.manual&&state.catalogSearchActive);
+        catalogResults.update(state.catalogSearch.snapshot(),!inputLocked()&&!state.manual&&!state.photoMode&&state.catalogSearchActive);
     }
     private void chooseCatalog(JsonObject chosen){
-        if(state.busy||state.manual||!state.catalogSearchActive||state.catalogSessionValidity==null||!state.catalogSessionValidity.getAsBoolean())return;
+        if(inputLocked()||state.manual||state.photoMode||!state.catalogSearchActive||state.catalogSessionValidity==null||!state.catalogSessionValidity.getAsBoolean())return;
         if(state.kind.equals("FOOD")&&chosen.has("nutritionComplete")&&!bool(chosen,"nutritionComplete"))return;
         if(state.kind.equals("FOOD")){
             if(state.foodSelection(chosen).confirmationRequired){
@@ -303,10 +341,16 @@ public final class RecordActivity extends AppCompatActivity {
         }
         cancelSearch();state.catalog=chosen.deepCopy();state.values.put("name",str(chosen,"name"));state.dirty=true;state.refreshExercisePreview();state.emit();
     }
-    private void back(){if(state.loadingSuggestedFood){if(state.call!=null)state.call.cancel();finish();return;}if(state.busy){Toast.makeText(this,"서버 처리 결과를 기다려주세요.",Toast.LENGTH_SHORT).show();return;}if(state.dirty)ConfirmSheet.show(this,"입력을 그만둘까요?","저장하지 않은 입력은 사라집니다.","나가기","계속 입력",false,this::finish);else finish();}
+    private void back(){
+        if(state.loadingSuggestedFood){if(state.call!=null)state.call.cancel();finish();return;}
+        if(state.busy){Toast.makeText(this,"서버 처리 결과를 기다려주세요.",Toast.LENGTH_SHORT).show();return;}
+        PhotoMealFragment photo=photoPanel();
+        if(photo!=null&&(photo.isWriteUncertain()||photo.isInteractionLocked())){photo.requestClose();return;}
+        if(state.dirty||(photo!=null&&photo.hasUnsavedDraft()))ConfirmSheet.show(this,"입력을 그만둘까요?","저장하지 않은 입력은 사라집니다.","나가기","계속 입력",false,this::finish);else finish();
+    }
     public static final class Editor extends ViewModel {
         final MutableLiveData<Integer> changed=new MutableLiveData<>(0);
-        boolean initialized,manual,busy,done,unauthorized,dirty;
+        boolean initialized,manual,photoMode,busy,done,unauthorized,dirty;
         String kind,meal="BREAKFAST",error="",foodSelectionNotice="";LocalDate date;long id;
         final Map<String,String> values=new LinkedHashMap<>(),fieldErrors=new LinkedHashMap<>();JsonObject catalog;Call<?> call;
         CatalogSearch catalogSearch;BooleanSupplier catalogSessionValidity;
@@ -330,11 +374,11 @@ public final class RecordActivity extends AppCompatActivity {
                     catalogSessionValidity,snapshot->{catalogSearchChanged.setValue(catalogSearchChanged.getValue()+1);if(snapshot.unauthorized){unauthorized=true;emit();}});
         }
         void updateCatalogSearch(String query){
-            if(catalogSearch==null||!catalogSearchActive||busy||manual||done)return;
+            if(catalogSearch==null||!catalogSearchActive||busy||manual||photoMode||done)return;
             catalogResultsHidden=false;catalogSearch.update(query);
         }
         void resumeCatalogSearch(){
-            if(catalogSearch==null||!catalogSearchActive||busy||manual||done||catalogResultsHidden)return;
+            if(catalogSearch==null||!catalogSearchActive||busy||manual||photoMode||done||catalogResultsHidden)return;
             CatalogSearch.Snapshot current=catalogSearch.snapshot();String query=values.getOrDefault("query","").trim();
             if(catalogSessionValidity.getAsBoolean()&&query.equals(current.query)
                     &&current.status!=CatalogSearch.Status.LOADING){
@@ -342,7 +386,7 @@ public final class RecordActivity extends AppCompatActivity {
             }
             catalogSearch.update(query);
         }
-        void retryCatalogSearch(){if(catalogSearch!=null&&catalogSearchActive&&!manual&&!busy&&!done)catalogSearch.retry();}
+        void retryCatalogSearch(){if(catalogSearch!=null&&catalogSearchActive&&!manual&&!photoMode&&!busy&&!done)catalogSearch.retry();}
         void stopCatalogSearch(){if(catalogSearch!=null)catalogSearch.stop();}
         void changeMode(boolean manualMode){
             if(manual==manualMode)return;
@@ -389,6 +433,7 @@ public final class RecordActivity extends AppCompatActivity {
             return FoodNutritionPreview.calculate(manual,catalog,foodOriginal,snapshot,values,member);
         }
         JsonObject recordPayload(){
+            if(photoMode)throw new RecordPayloads.Invalid("mode","사진에서 확인한 음식은 사진 기록 저장을 이용해주세요.");
             if(!kind.equals("WEIGHT")&&!manual&&catalog==null)throw new RecordPayloads.Invalid("query","검색 결과에서 항목을 먼저 선택해주세요.");
             JsonObject body=RecordPayloads.build(kind,date,meal,manual||catalog==null?null:id(catalog),values);
             if(kind.equals("FOOD")&&!manual&&catalog!=null&&id>0&&foodCatalogReselected)body.addProperty("useCurrentMaster",true);
