@@ -52,7 +52,8 @@ public class MenuComparisonService {
             // A source can expire while the model is running. Revalidate facts before publishing a selection.
             if (catalog.comparisonEntries(refs).size() != refs.size())
                 return MenuComparisonResponse.empty("NO_ELIGIBLE_MENUS", refs.size());
-            return new MenuComparisonResponse("COMPARED", "OPENAI", refs.size(), eligible.size(), rankings);
+            return rankings.isEmpty() ? MenuComparisonResponse.empty("NO_USEFUL_SELECTION", refs.size())
+                    : new MenuComparisonResponse("COMPARED", "OPENAI", refs.size(), eligible.size(), rankings);
         } catch (Exception unavailable) {
             // No provider errors, prompts, records or model text in logs, DB, chat history or responses.
             return MenuComparisonResponse.empty("UNAVAILABLE", refs.size());
@@ -132,18 +133,21 @@ public class MenuComparisonService {
         }
         exactFields(root, Set.of("selections"));
         JsonNode selections = root.get("selections");
-        if (!selections.isArray() || selections.isEmpty() || selections.size() > Math.min(3, refs.size())) invalid();
+        if (!selections.isArray() || selections.size() > Math.min(3, refs.size())) invalid(DiningAiDiagnostics.Reason.SELECTION_COUNT);
+        // The model is allowed not to force a recommendation. Keep strict shape validation
+        // above, but do not label a valid empty selection as a provider outage.
+        if (selections.isEmpty()) return List.of();
         Map<String, MenuComparisonInput.Evidence> facts = new HashMap<>();
         for (var fact : input.evidence()) facts.put(fact.id(), fact);
         Set<String> selected = new HashSet<>(); List<MenuComparisonResponse.Ranking> rankings = new ArrayList<>();
         for (JsonNode selection : selections) {
             exactFields(selection, Set.of("optionId", "evidenceIds", "focus"));
             String id = string(selection.get("optionId")), focus = string(selection.get("focus"));
-            if (!id.matches("M[0-9]{1,2}") || !selected.add(id)) invalid();
+            if (!id.matches("M[0-9]{1,2}") || !selected.add(id)) invalid(DiningAiDiagnostics.Reason.OPTION_REFERENCE);
             int index = Integer.parseInt(id.substring(1));
-            if (index >= refs.size()) invalid();
+            if (index >= refs.size()) invalid(DiningAiDiagnostics.Reason.OPTION_REFERENCE);
             JsonNode ids = selection.get("evidenceIds");
-            if (!ids.isArray() || ids.size() < 2 || ids.size() > 4) invalid();
+            if (!ids.isArray() || ids.size() < 2 || ids.size() > 4) invalid(DiningAiDiagnostics.Reason.EVIDENCE_COUNT);
             boolean own = false, personal = false; Set<String> used = new HashSet<>(); List<String> reasons = new ArrayList<>();
             String required = switch (focus) {
                 case "MENU_NAME", "MENU_VARIETY", "EXERCISE_MEAL" -> id + "_NAME";
@@ -151,12 +155,12 @@ public class MenuComparisonService {
                 case "CALORIES" -> id + "_CALORIES";
                 case "PROTEIN" -> id + "_PROTEIN";
                 case "COMPOSITION" -> id + "_MACROS";
-                default -> throw new IllegalArgumentException("Unsupported comparison focus");
+                default -> throw DiningAiDiagnostics.validation(DiningAiDiagnostics.Reason.UNSUPPORTED_FOCUS);
             };
             Entry menu = resolved.get(refs.get(index));
             boolean qualitative = Set.of("MENU_NAME", "MENU_VARIETY", "EXERCISE_MEAL").contains(focus);
-            if (!nutritionComparable(menu) && !qualitative) invalid();
-            if (Set.of("MENU_VARIETY", "EXERCISE_MEAL").contains(focus) && input.recordContext() == null) invalid();
+            if (!nutritionComparable(menu) && !qualitative) invalid(DiningAiDiagnostics.Reason.NUTRITION_REQUIRED);
+            if (Set.of("MENU_VARIETY", "EXERCISE_MEAL").contains(focus) && input.recordContext() == null) invalid(DiningAiDiagnostics.Reason.RECORD_CONTEXT_REQUIRED);
             reasons.add(switch (focus) {
                 case "MENU_NAME" -> "확인된 메뉴명과 기록을 참고한 선택지예요. 영양 수치를 비교한 결과는 아니에요.";
                 case "MENU_VARIETY" -> "최근 기록한 음식과 확인된 메뉴명을 함께 살펴본 선택지예요. 영양 수치를 비교한 결과는 아니에요.";
@@ -168,13 +172,13 @@ public class MenuComparisonService {
             });
             for (JsonNode value : ids) {
                 String factId = string(value); var fact = facts.get(factId);
-                if (fact == null || !used.add(factId) || !fact.optionId().isEmpty() && !fact.optionId().equals(id)) invalid();
-                if (qualitative && !fact.optionId().isEmpty() && !factId.equals(id + "_NAME")) invalid();
+                if (fact == null || !used.add(factId) || !fact.optionId().isEmpty() && !fact.optionId().equals(id)) invalid(DiningAiDiagnostics.Reason.EVIDENCE_REFERENCE);
+                if (qualitative && !fact.optionId().isEmpty() && !factId.equals(id + "_NAME")) invalid(DiningAiDiagnostics.Reason.QUALITATIVE_EVIDENCE);
                 own |= fact.optionId().equals(id); personal |= fact.optionId().isEmpty(); reasons.add(fact.text());
             }
-            if (!own || !personal || !used.contains(required)) invalid();
+            if (!own || !personal || !used.contains(required)) invalid(DiningAiDiagnostics.Reason.FOCUS_REQUIREMENT);
             if ("MENU_VARIETY".equals(focus) && !used.contains("C_FOODS")
-                    || "EXERCISE_MEAL".equals(focus) && !used.contains("C_EXERCISES")) invalid();
+                    || "EXERCISE_MEAL".equals(focus) && !used.contains("C_EXERCISES")) invalid(DiningAiDiagnostics.Reason.FOCUS_REQUIREMENT);
             List<String> limitations = new ArrayList<>(List.of("입력한 기록과 공개 메뉴 정보를 비교한 선택지이며 식사 처방은 아니에요."));
             if (qualitative)
                 limitations.add("메뉴명 기준 참고예요. 열량·탄단지·분량·알레르기 안전성을 메뉴명만으로 판단하지 않았어요.");
@@ -192,4 +196,5 @@ public class MenuComparisonService {
     private static String string(JsonNode node) { if (node == null || !node.isTextual()) invalid(); return node.asText(); }
     private static String label(BigDecimal number) { return number.stripTrailingZeros().toPlainString(); }
     private static void invalid() { throw new IllegalArgumentException("Unverified menu comparison"); }
+    private static void invalid(DiningAiDiagnostics.Reason reason) { throw DiningAiDiagnostics.validation(reason); }
 }

@@ -64,7 +64,7 @@ public final class BoundedMenuHttpConnector implements ClientHttpConnector {
                         .doOnDiscard(Response.class, Response::abort)
                         .cast(ClientHttpResponse.class);
             })).timeout(timeout);
-        }).onErrorMap(failure -> unavailable());
+        }).onErrorMap(failure -> unavailable(DiningAiDiagnostics.reason(failure)));
     }
 
     private static final class Request extends AbstractClientHttpRequest {
@@ -118,6 +118,7 @@ public final class BoundedMenuHttpConnector implements ClientHttpConnector {
 
         Response(HttpResponse<Flow.Publisher<List<ByteBuffer>>> response) {
             status = HttpStatusCode.valueOf(response.statusCode());
+            DiningAiDiagnostics.httpStatus(response.statusCode());
             HttpHeaders copy = new HttpHeaders(); response.headers().map().forEach(copy::put);
             headers = HttpHeaders.readOnlyHttpHeaders(copy); publisher = response.body();
             body = Flux.defer(() -> {
@@ -131,7 +132,7 @@ public final class BoundedMenuHttpConnector implements ClientHttpConnector {
                             else sink.next(BUFFERS.wrap(buffer));
                         })
                         .doOnCancel(this::abort).doOnError(failure -> abort())
-                        .onErrorMap(failure -> unavailable())
+                        .onErrorMap(failure -> unavailable(DiningAiDiagnostics.reason(failure)))
                         .doOnDiscard(DataBuffer.class, DataBufferUtils::release);
             });
         }
@@ -161,4 +162,7 @@ public final class BoundedMenuHttpConnector implements ClientHttpConnector {
         });
     }
     private static IllegalStateException unavailable() { return new IllegalStateException("Menu comparison transport unavailable"); }
+    private static IllegalStateException unavailable(DiningAiDiagnostics.Reason reason) {
+        return DiningAiDiagnostics.failure("Menu comparison transport unavailable", reason);
+    }
 }

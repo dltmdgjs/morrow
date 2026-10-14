@@ -563,12 +563,15 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             case CONSENT: message = "전송 내용을 확인한 뒤 선택해 주세요. 동의하지 않아도 검색할 수 있어요."; break;
             case COMPARING: message = "목표와 식사 기록을 참고해 메뉴를 비교하고 있어요…"; break;
             case COMPARED: message = "메뉴 " + state.aiResult.comparedMenuCount + "개를 비교했어요. 선택된 메뉴의 순위와 이유를 카드에서 확인해 주세요."; break;
+            case NO_USEFUL_SELECTION: message = "현재 기록만으로 특정 메뉴를 고르기 어려워요. 공개 메뉴를 둘러보세요."; break;
             case NO_ELIGIBLE_MENUS: message = "연결된 메뉴 자료를 지금 비교에 사용할 수 없어요. 메뉴 출처를 확인하거나 식당을 다시 검색해 주세요."; break;
             case REVIEW_REQUIRED: message = "저장한 목표와 식사 기록을 먼저 확인해 주세요. 식당 검색과 메뉴 정보는 그대로 이용할 수 있어요."; break;
             case UNAVAILABLE: message = "지금은 메뉴를 비교할 수 없어요. 식당 검색과 공식 메뉴 정보는 계속 이용할 수 있어요."; break;
             case ERROR: message = state.aiError; break;
             case STOPPED: message = "메뉴 비교를 중단했어요. 원할 때 다시 눌러 비교할 수 있어요."; break;
-            default: message = "COMPARED".equals(state.result.menuPersonalization.status)
+            default: message = "NO_USEFUL_SELECTION".equals(state.result.menuPersonalization.status)
+                    ? "현재 기록만으로 특정 메뉴를 고르기 어려워요. 공개 메뉴를 둘러보세요."
+                    : "COMPARED".equals(state.result.menuPersonalization.status)
                     ? "이번 검색의 추천 메뉴는 이미 목표와 식사·운동 기록을 참고해 골랐어요. 필요하면 메뉴만 다시 비교할 수 있어요."
                     : refs.size() + "개의 공식 메뉴를 목표와 식사 기록으로 비교해요. 식당 순서는 바뀌지 않아요.";
         }
@@ -1267,7 +1270,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     }
 
     enum Stage { CONSENT, READY, PERMISSION, LOCATING, SEARCHING, DENIED, LOCATION_OFF, TIMEOUT, STOPPED, RESULTS, ERROR, UNAUTHORIZED }
-    enum AiStage { IDLE, CONSENT, COMPARING, COMPARED, UNAVAILABLE, NO_ELIGIBLE_MENUS, REVIEW_REQUIRED, ERROR, STOPPED }
+    enum AiStage { IDLE, CONSENT, COMPARING, COMPARED, UNAVAILABLE, NO_ELIGIBLE_MENUS, NO_USEFUL_SELECTION, REVIEW_REQUIRED, ERROR, STOPPED }
 
     private static final class MenuAnnotationPanel {
         final LinearLayout view;
@@ -1366,6 +1369,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                     aiRequest = null; aiResult = MenuComparisonResult.parse(response, refs);
                     switch (aiResult.status) {
                         case "COMPARED": aiStage = AiStage.COMPARED; break;
+                        case "NO_USEFUL_SELECTION": aiStage = AiStage.NO_USEFUL_SELECTION; break;
                         case "NO_ELIGIBLE_MENUS": aiStage = AiStage.NO_ELIGIBLE_MENUS; break;
                         case "REVIEW_REQUIRED": aiStage = AiStage.REVIEW_REQUIRED; break;
                         default: aiStage = AiStage.UNAVAILABLE;
@@ -1859,6 +1863,16 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         private static MenuComparisonResult parse(JsonObject response, List<String> allowedRefs, boolean automatic) {
             if (response == null) return empty();
             String status = textual(response, "status");
+            if ("NO_USEFUL_SELECTION".equals(status)) {
+                // A valid empty selection is a normal result, not missing menu coverage or
+                // provider failure. No display refs are needed for an automatic empty outcome.
+                int input = integer(response, "inputMenuCount"), compared = integer(response, "comparedMenuCount");
+                JsonElement selections = response.get("rankings");
+                if (!"OPENAI".equals(textual(response, "provider")) || input < 1 || input > 60 || compared != 0
+                        || selections == null || !selections.isJsonArray() || selections.getAsJsonArray().size() != 0) return empty();
+                if (!automatic && (allowedRefs == null || allowedRefs.isEmpty() || allowedRefs.size() > 60 || input > allowedRefs.size())) return empty();
+                return new MenuComparisonResult(status, input, 0, Collections.emptyList());
+            }
             // A normal no-menu/disabled outcome needs no selected references. Preserve it
             // instead of presenting missing catalog coverage as a provider failure.
             if (automatic && ("DISABLED".equals(status) || "NOT_CONSENTED".equals(status)

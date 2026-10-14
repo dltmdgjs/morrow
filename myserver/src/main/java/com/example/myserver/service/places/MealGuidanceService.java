@@ -80,8 +80,17 @@ public class MealGuidanceService {
             work = pending.get(key);
             if (work == null) {
                 work = new FutureTask<>(() -> {
-                    try { return parse(generator.generate(input), input); }
-                    catch (Exception ignored) { return unavailable("UNAVAILABLE"); }
+                    String output;
+                    try { output = generator.generate(input); }
+                    catch (Exception failed) {
+                        DiningAiDiagnostics.record(DiningAiDiagnostics.Operation.MEAL_GUIDANCE, DiningAiDiagnostics.reason(failed));
+                        return unavailable("UNAVAILABLE");
+                    }
+                    try { return parse(output, input); }
+                    catch (Exception invalid) {
+                        DiningAiDiagnostics.record(DiningAiDiagnostics.Operation.MEAL_GUIDANCE, DiningAiDiagnostics.Reason.VALIDATION);
+                        return unavailable("UNAVAILABLE");
+                    }
                 });
                 pending.put(key, work); start = true;
             }
@@ -93,8 +102,13 @@ public class MealGuidanceService {
         MealGuidance result;
         try { result = work.get(timeout.toMillis(), TimeUnit.MILLISECONDS); }
         catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt(); work.cancel(true); result = unavailable("UNAVAILABLE");
-        } catch (Exception ignored) { work.cancel(true); result = unavailable("UNAVAILABLE"); }
+            Thread.currentThread().interrupt(); work.cancel(true);
+            DiningAiDiagnostics.record(DiningAiDiagnostics.Operation.MEAL_GUIDANCE, DiningAiDiagnostics.Reason.INTERRUPTED);
+            result = unavailable("UNAVAILABLE");
+        } catch (Exception failed) {
+            work.cancel(true); DiningAiDiagnostics.record(DiningAiDiagnostics.Operation.MEAL_GUIDANCE, DiningAiDiagnostics.reason(failed));
+            result = unavailable("UNAVAILABLE");
+        }
         synchronized (cache) {
             // A failure is reused briefly as well, so radius/refresh cannot silently retry external AI.
             if (!cache.containsKey(key)) {
@@ -168,7 +182,9 @@ public class MealGuidanceService {
         if (response == null || response.length() > 12000) throw new IllegalArgumentException("Invalid guidance");
         JsonNode root = json.readTree(response);
         if (root == null || !root.isObject() || root.size() != 1 || !root.path("directions").isArray()
-                || root.path("directions").isEmpty() || root.path("directions").size() > 2) throw new IllegalArgumentException("Invalid directions");
+                || root.path("directions").size() > 2) throw new IllegalArgumentException("Invalid directions");
+        // The provider is explicitly allowed to make no defensible selection. This is not an outage.
+        if (root.path("directions").isEmpty()) return unavailable("INSUFFICIENT_RECORDS");
         Map<String, String> evidence = new LinkedHashMap<>();
         input.evidence().forEach(value -> evidence.put(value.id(), value.description()));
         List<MealDirection> selected = new ArrayList<>();
@@ -203,7 +219,7 @@ public class MealGuidanceService {
     public static MealGuidance unavailable(String status) {
         String summary = switch (status) {
             case "NOT_CONSENTED" -> "동의하면 내 목표와 기록으로 식사 선택 방향을 볼 수 있어요.";
-            case "INSUFFICIENT_RECORDS" -> "저장 목표를 확인한 뒤 식사 선택 방향을 볼 수 있어요. 지금은 일반 식당 검색을 이용해 주세요.";
+            case "INSUFFICIENT_RECORDS" -> "식사 선택 방향을 제안할 기록이 아직 충분하지 않아요. 일반 식당 검색은 계속 이용할 수 있어요.";
             case "DISABLED" -> "사진·거리·평점을 참고해 식당을 살펴보세요.";
             default -> "식사 선택 방향을 지금 가져오지 못했어요. 식당 검색은 계속 이용할 수 있어요.";
         };
