@@ -30,6 +30,89 @@ public final class RecordMenuPersonalizationDataTest {
         assertEquals(Collections.singletonList("공식 메뉴 설명"), menu.reasons);
     }
 
+    @Test public void publicFactsKeepNamesAndSeparateGeneratedAnnotationsWithoutReproducingSourceContent() {
+        JsonObject data = response();
+        menu(data).addProperty("useBasis", "PUBLIC_FACTS_ONLY");
+        menu(data).addProperty("description", "원본 소개문구는 복제하지 않음");
+        menu(data).addProperty("imageUrl", "https://menu.example.invalid/original-photo.jpg");
+        menu(data).addProperty("originalTable", "원본 표는 복제하지 않음");
+        NearbyRestaurantsActivity.PlacesResult result = NearbyRestaurantsActivity.PlacesResult.parse(data);
+        NearbyRestaurantsActivity.Menu facts = result.places.get(0).menus.get(0);
+        assertEquals("PUBLIC_FACTS_ONLY", facts.useBasis); assertTrue(facts.publicFactsOnly());
+        assertFalse(facts.developmentPreview); assertTrue(facts.eligibleComparisonRef());
+        assertEquals("공식 검증용 식사", facts.name); assertTrue(facts.reasons.isEmpty());
+        assertFalse(facts.hasPublishedNutrition()); assertTrue(Double.isNaN(facts.calories));
+        assertEquals("COMPARED", result.menuPersonalization.status);
+        assertEquals("MENU_NAME", result.menuPersonalization.rankings.get(0).comparisonBasis);
+        assertEquals(Collections.singletonList("식사와 운동 기록을 함께 참고한 메뉴명 선택"),
+                result.menuPersonalization.rankings.get(0).reasons);
+        assertEquals("PERSONALIZED_MENU_CHOICES", result.ranking);
+        assertTrue(result.places.get(0).photos.isEmpty());
+        NearbyRestaurantsActivity.PlacesResult withdrawn = result.withoutMealGuidance();
+        assertSame(facts, withdrawn.places.get(1).menus.get(0));
+        assertTrue(withdrawn.places.get(1).menus.get(0).reasons.isEmpty());
+        assertTrue(withdrawn.menuPersonalization.rankings.isEmpty());
+    }
+
+    @Test public void publicPartialNutritionRemainsPublicFactsWithMissingValuesUnknown() {
+        JsonObject data = response(); JsonObject facts = menu(data);
+        facts.addProperty("useBasis", "PUBLIC_FACTS_ONLY");
+        facts.addProperty("nutritionStatus", "PARTIAL"); facts.addProperty("protein", 20);
+        facts.addProperty("fat", 0); facts.addProperty("nutritionSourceUrl", "https://menu.example.invalid/nutrition");
+        NearbyRestaurantsActivity.PlacesResult namesOnly = NearbyRestaurantsActivity.PlacesResult.parse(data);
+        assertEquals("COMPARED", namesOnly.menuPersonalization.status);
+        assertEquals(20, namesOnly.places.get(0).menus.get(0).protein, 0);
+        assertEquals(0, namesOnly.places.get(0).menus.get(0).fat, 0);
+        assertTrue(Double.isNaN(namesOnly.places.get(0).menus.get(0).calories));
+        ranking(data).addProperty("comparisonBasis", "NUTRITION"); assertGeneralFallback(data);
+        facts.addProperty("portionStatus", "KNOWN"); facts.addProperty("portion", "공개 자료의 1인분");
+        assertEquals("COMPARED", NearbyRestaurantsActivity.PlacesResult.parse(data).menuPersonalization.status);
+    }
+
+    @Test public void explicitUnknownOrMalformedUseBasisDoesNotGrantComparisonButKeepsExploration() {
+        for (String invalid : new String[]{"OTHER", "public_facts_only", " PUBLIC_FACTS_ONLY ", "", "null", "7", "{}", "[]"}) {
+            JsonObject data = response();
+            if (invalid.equals("OTHER") || invalid.equals("public_facts_only") || invalid.equals(" PUBLIC_FACTS_ONLY ") || invalid.isEmpty())
+                menu(data).addProperty("useBasis", invalid);
+            else menu(data).add("useBasis", JsonParser.parseString(invalid));
+            NearbyRestaurantsActivity.Menu facts = NearbyRestaurantsActivity.Menu.parse(menu(data));
+            assertNotNull(facts); assertEquals("", facts.comparisonRef); assertFalse(facts.eligibleComparisonRef());
+            assertGeneralFallback(data);
+        }
+    }
+
+    @Test public void approvedAndLegacyScopesRetainCompatibilityWhilePreviewCannotAcquireEligibility() {
+        NearbyRestaurantsActivity.Menu legacy = NearbyRestaurantsActivity.Menu.parse(menu(response()));
+        assertEquals("", legacy.useBasis); assertFalse(legacy.publicFactsOnly());
+        assertTrue(legacy.eligibleComparisonRef()); assertEquals(Collections.singletonList("공식 메뉴 설명"), legacy.reasons);
+        JsonObject approved = response(); menu(approved).addProperty("useBasis", "APPROVED_SOURCE");
+        assertEquals("COMPARED", NearbyRestaurantsActivity.PlacesResult.parse(approved).menuPersonalization.status);
+        assertFalse(NearbyRestaurantsActivity.Menu.parse(menu(approved)).publicFactsOnly());
+        JsonObject preview = response(); menu(preview).addProperty("useBasis", "DEVELOPMENT_PREVIEW");
+        menu(preview).addProperty("developmentPreview", false);
+        assertTrue(NearbyRestaurantsActivity.Menu.parse(menu(preview)).developmentPreview); assertGeneralFallback(preview);
+        JsonObject factsPreview = response(); menu(factsPreview).addProperty("useBasis", "PUBLIC_FACTS_ONLY");
+        menu(factsPreview).addProperty("developmentPreview", true); assertGeneralFallback(factsPreview);
+    }
+
+    @Test public void googleRestaurantPhotosStaySeparateFromExcludedMenuPhotosAndSurviveWithdrawal() {
+        JsonObject data = response(); menu(data).addProperty("useBasis", "PUBLIC_FACTS_ONLY");
+        JsonArray sourcePhotos = new JsonArray();
+        sourcePhotos.add(JsonParser.parseString("{\"imageUrl\":\"https://menu.example.invalid/menu-original.jpg\"}"));
+        menu(data).add("photos", sourcePhotos);
+        JsonObject google = JsonParser.parseString("{\"photoName\":\"places/far/photos/fixture-photo\","
+                + "\"googleMapsUri\":\"https://maps.google.com/maps/place/fixture\",\"authorAttributions\":[]}").getAsJsonObject();
+        JsonArray googlePhotos = new JsonArray(); googlePhotos.add(google);
+        data.getAsJsonArray("restaurants").get(0).getAsJsonObject().add("photos", googlePhotos);
+        NearbyRestaurantsActivity.PlacesResult result = NearbyRestaurantsActivity.PlacesResult.parse(data);
+        assertEquals(1, result.places.get(0).photos.size());
+        assertEquals("places/far/photos/fixture-photo", result.places.get(0).photos.get(0).photoName);
+        assertEquals("COMPARED", result.menuPersonalization.status);
+        NearbyRestaurantsActivity.PlacesResult withdrawn = result.withoutMealGuidance();
+        assertSame(result.places.get(0).photos.get(0), withdrawn.places.get(1).photos.get(0));
+        assertEquals(1, withdrawn.places.get(1).photos.size());
+    }
+
     @Test public void broaderAutomaticCandidateCountsDoNotRelaxTheManualParserOrDisplayedRefChecks() {
         JsonObject data = response();
         JsonObject comparison = data.getAsJsonObject("menuPersonalization");

@@ -20,6 +20,7 @@ import com.daniel.health.morrow.remote.HealthGateway;
 import com.daniel.health.morrow.ui.DesignUi;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.lang.reflect.Field;
 import java.time.LocalDate;
 import java.util.ArrayDeque;
@@ -159,6 +160,44 @@ public final class MenuComparisonLayoutTest {
                 assertTrue(Double.isNaN(value.result.places.get(1).menus.get(0).carbohydrate));
             });
             assertReadable("화면 검증용 공식 메뉴 2 · 실제 추천 아님");
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    @Test public void publicFactsShowCompactLabelAndSeparateAiReasonsWithoutSourceProseOrMenuPhotos() {
+        JsonObject data = fixture(false, true);
+        for (com.google.gson.JsonElement item : data.getAsJsonArray("restaurants")) {
+            JsonObject menu = item.getAsJsonObject().getAsJsonArray("recommendedMenus").get(0).getAsJsonObject();
+            menu.addProperty("useBasis", "PUBLIC_FACTS_ONLY");
+            menu.addProperty("description", "복제하면 안 되는 원본 소개문구");
+            menu.addProperty("imageUrl", "https://menu.example.invalid/original-photo.jpg");
+            menu.addProperty("originalTable", "복제하면 안 되는 원본 영양표");
+            JsonArray prose = new JsonArray(); prose.add("복제하면 안 되는 menu.reasons 소개문구"); menu.add("reasons", prose);
+            JsonArray photos = new JsonArray();
+            photos.add(JsonParser.parseString("{\"imageUrl\":\"https://menu.example.invalid/menu-original.jpg\"}"));
+            menu.add("photos", photos);
+        }
+        JsonObject automatic = comparison();
+        for (com.google.gson.JsonElement item : automatic.getAsJsonArray("rankings")) {
+            JsonObject selection = item.getAsJsonObject(); selection.addProperty("comparisonBasis", "NUTRITION");
+            JsonArray reasons = new JsonArray(); reasons.add("내 기록을 참고한 별도의 검증용 비교 근거"); selection.add("reasons", reasons);
+        }
+        data.add("menuPersonalization", automatic);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            host.onActivity(activity -> {
+                assertEquals("COMPARED", state(activity).result.menuPersonalization.status);
+                assertNotNull(findTag(activity.getWindow().getDecorView(), "menu-public-facts"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "공개 메뉴 정보"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "내 기록을 참고한 별도의 검증용 비교 근거"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "열량 450.5 kcal"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "메뉴 출처 보기"));
+                for (String excluded : new String[]{"복제하면 안 되는 원본 소개문구", "복제하면 안 되는 원본 영양표",
+                        "복제하면 안 되는 menu.reasons 소개문구"})
+                    assertNull(findText(activity.getWindow().getDecorView(), excluded));
+                assertNull(find(activity.getWindow().getDecorView(), view -> view instanceof RestaurantPhotoPanel));
+                SurfaceSnapshot surface = new SurfaceSnapshot(activity);
+                state(activity).emitAi(); surface.assertUnchanged(activity);
+            });
             assertNoLocationOrProviderRequest(host);
         }
     }
