@@ -22,10 +22,11 @@ public final class MealGuidanceUiDataTest {
     @Test public void withdrawalClearsTypeGuidanceReasonsAndTipsWhileKeepingTheRestaurantSurface() {
         NearbyRestaurantsActivity.PlacesResult original = NearbyRestaurantsActivity.PlacesResult.parse(fixture("READY"));
         NearbyRestaurantsActivity.PlacesResult ordinary = original.withoutMealGuidance();
-        assertFalse(ordinary.mealGuidance.ready()); assertEquals("POPULARITY", ordinary.ranking);
-        assertEquals(2, ordinary.places.size()); assertEquals("far", ordinary.places.get(0).placeId);
-        assertEquals("GENERAL_DISCOVERY", ordinary.places.get(0).recommendationBasis);
-        assertTrue(ordinary.places.get(0).recommendationReasons.isEmpty()); assertTrue(ordinary.places.get(0).orderingTips.isEmpty());
+        assertFalse(ordinary.mealGuidance.ready()); assertEquals("DISTANCE", ordinary.ranking);
+        assertEquals(2, ordinary.places.size()); assertEquals("near", ordinary.places.get(0).placeId);
+        assertEquals("far", ordinary.places.get(1).placeId);
+        assertEquals("GENERAL_DISCOVERY", ordinary.places.get(1).recommendationBasis);
+        assertTrue(ordinary.places.get(1).recommendationReasons.isEmpty()); assertTrue(ordinary.places.get(1).orderingTips.isEmpty());
     }
     @Test public void missingOrUnavailableGuidanceLeavesOrdinaryExplorationAvailable() {
         assertFalse(NearbyRestaurantsActivity.MealGuidance.parse(null).ready());
@@ -34,6 +35,21 @@ public final class MealGuidanceUiDataTest {
         assertTrue(unavailable.mealGuidance.fallbackSummary().contains("계속 둘러볼"));
         NearbyRestaurantsActivity.MealGuidance missing = NearbyRestaurantsActivity.MealGuidance.parse(json("{\"status\":\"INSUFFICIENT_RECORDS\"}"));
         assertTrue(missing.fallbackSummary().contains("저장 목표를 확인"));
+    }
+    @Test public void directionOnlyOrEmptySummariesExposeTheSelectedRecordReasonsInsteadOfGenericCopy() {
+        JsonObject data = fixture("READY").getAsJsonObject("mealGuidance");
+        data.addProperty("summary", "식사 구성 선택");
+        assertEquals("최근 기록을 참고해요", NearbyRestaurantsActivity.MealGuidance.parse(data).displaySummary());
+        JsonObject exercise = json("{\"id\":\"EXERCISE_RECOVERY\",\"title\":\"운동 후 식사\",\"reason\":\"오늘 운동 40분을 기록해 회복을 위한 식사를 참고해요.\"}");
+        data.getAsJsonArray("directions").add(exercise); data.addProperty("summary", "식사 구성 선택 · 운동 후 식사");
+        assertEquals("최근 기록을 참고해요 오늘 운동 40분을 기록해 회복을 위한 식사를 참고해요.",
+                NearbyRestaurantsActivity.MealGuidance.parse(data).displaySummary());
+        data.addProperty("summary", "  ");
+        assertEquals("최근 기록을 참고해요 오늘 운동 40분을 기록해 회복을 위한 식사를 참고해요.",
+                NearbyRestaurantsActivity.MealGuidance.parse(data).displaySummary());
+        data.addProperty("summary", "오늘 식사 기록과 운동 기록을 함께 참고한 별도 요약입니다.");
+        assertEquals("오늘 식사 기록과 운동 기록을 함께 참고한 별도 요약입니다.",
+                NearbyRestaurantsActivity.MealGuidance.parse(data).displaySummary());
     }
     @Test public void unknownDuplicateOrOversizedDirectionsAreRejectedInsteadOfCreatingFacts() {
         JsonObject data = fixture("READY").getAsJsonObject("mealGuidance");
@@ -52,9 +68,10 @@ public final class MealGuidanceUiDataTest {
         menu.addProperty("checkedAt", LocalDate.now().toString()); menu.addProperty("expiresAt", LocalDate.now().plusDays(30).toString());
         JsonArray menus = new JsonArray(); menus.add(menu); place.add("recommendedMenus", menus); place.addProperty("menuAvailability", "AVAILABLE");
         NearbyRestaurantsActivity.PlacesResult result = NearbyRestaurantsActivity.PlacesResult.parse(data).withoutMealGuidance();
-        assertEquals(1, result.places.get(0).menus.size()); assertTrue(result.places.get(0).menus.get(0).developmentPreview);
-        assertEquals("GENERAL_DISCOVERY", result.places.get(0).recommendationBasis); assertEquals("DISCOVERY_ONLY", result.places.get(0).recommendationTier);
-        assertTrue(Double.isNaN(result.places.get(0).menus.get(0).calories));
+        assertEquals("far", result.places.get(1).placeId);
+        assertEquals(1, result.places.get(1).menus.size()); assertTrue(result.places.get(1).menus.get(0).developmentPreview);
+        assertEquals("GENERAL_DISCOVERY", result.places.get(1).recommendationBasis); assertEquals("DISCOVERY_ONLY", result.places.get(1).recommendationTier);
+        assertTrue(Double.isNaN(result.places.get(1).menus.get(0).calories));
         place.remove("recommendationBasis"); assertEquals("GENERAL_DISCOVERY", NearbyRestaurantsActivity.Place.parse(place).recommendationBasis);
         place.addProperty("recommendationBasis", "VERIFIED_MENU"); assertEquals("GENERAL_DISCOVERY", NearbyRestaurantsActivity.Place.parse(place).recommendationBasis);
     }

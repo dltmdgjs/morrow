@@ -33,7 +33,7 @@ class MealGuidanceServiceTest {
         service = service(false, Clock.fixed(TODAY.atStartOfDay(SEOUL).toInstant(), SEOUL));
         assertThat(service.generate(1L, 1, context(1800, false, false, "0"))).extracting(MealGuidance::status).isEqualTo("DISABLED");
         service.close(); service = service(true, Clock.fixed(TODAY.atStartOfDay(SEOUL).toInstant(), SEOUL));
-        for (Integer consent : new Integer[]{null, 0, 2})
+        for (Integer consent : new Integer[]{null, 0, 3})
             assertThat(service.generate(1L, consent, context(1800, false, false, "0")).status()).isEqualTo("NOT_CONSENTED");
         Personalization original = context(1800, false, false, "0");
         var unsupported = new Personalization("GOAL_REVIEW_REQUIRED", TODAY, 300, null, null, null,

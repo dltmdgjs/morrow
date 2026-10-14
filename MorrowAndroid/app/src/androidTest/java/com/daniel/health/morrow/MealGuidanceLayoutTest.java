@@ -16,7 +16,10 @@ import com.daniel.health.morrow.data.NearbyLocationConsent;
 import com.daniel.health.morrow.remote.HealthGateway;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonNull;
 import java.util.ArrayDeque;
+import java.time.LocalDate;
 import java.io.File;
 import java.io.FileOutputStream;
 import org.junit.After;
@@ -77,18 +80,33 @@ public final class MealGuidanceLayoutTest {
             host.onActivity(activity -> assertEquals("far", state(activity).selected.placeId));
         }
     }
+    @Test public void summaryDisplaysTheRecordReasonWhenTheServerSummaryOnlyRepeatsDirectionTitles() {
+        JsonObject response = fixture("READY");
+        response.getAsJsonObject("mealGuidance").addProperty("summary", "식사 구성 살펴보기");
+        response.getAsJsonObject("mealGuidance").getAsJsonArray("directions").get(0).getAsJsonObject()
+                .addProperty("reason", "오늘 식사와 운동 40분을 기록한 검증 자료를 참고해 이번 식사 구성을 살펴보세요.");
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(response)) {
+            onView(withTagValue(is((Object) "restaurant-meal-guidance-summary"))).perform(scrollTo())
+                    .check(matches(withText("오늘 식사와 운동 40분을 기록한 검증 자료를 참고해 이번 식사 구성을 살펴보세요.")));
+            host.onActivity(activity -> {
+                assertNull(findText(activity, "저장한 목표와 기록을 참고한 식사 선택 안내예요."));
+                assertNoNetwork(activity);
+            });
+        }
+    }
     @Test public void withdrawalRemovesGuidanceAndOrderingTipsWithoutDeletingRestaurants() {
         try (ActivityScenario<NearbyRestaurantsActivity> host = show("READY")) {
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState value = state(activity);
                 value.withdrawMealGuidance(); value.emit();
                 assertEquals(2, value.result.places.size()); assertFalse(value.result.mealGuidance.ready());
+                assertEquals("DISTANCE", value.result.ranking); assertEquals("near", value.selected.placeId);
                 assertNull(findTag(activity, "restaurant-ordering-tip"));
                 assertNull(findText(activity, "식사 선택 참고 유형"));
                 assertNotNull(findText(activity, "주변 식당 후보")); assertNoNetwork(activity);
             });
             onView(withContentDescription("다음 식당")).perform(scrollTo(), click());
-            host.onActivity(activity -> assertEquals("near", state(activity).selected.placeId));
+            host.onActivity(activity -> assertEquals("far", state(activity).selected.placeId));
         }
     }
     @Test public void providerFailureAndInsufficientRecordsDoNotTurnSearchIntoAnError() {
@@ -106,14 +124,79 @@ public final class MealGuidanceLayoutTest {
             }
         }
     }
+    @Test public void automaticNamesOnlyMenusShowCompactRecordReasonsWithoutInventedNutrition() {
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(personalizedFixture())) {
+            onView(withTagValue(is((Object) "restaurant-meal-guidance"))).perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText("공식 메뉴 1개를 내 기록으로 비교")).check(matches(isDisplayed()));
+            onView(withTagValue(is((Object) "menu-personalization-priority"))).perform(scrollTo()).check(matches(isDisplayed()));
+            host.onActivity(activity -> {
+                NearbyRestaurantsActivity.PlacesResult result = state(activity).result;
+                assertEquals("COMPARED", result.menuPersonalization.status); assertFalse(result.mealGuidance.ready());
+                assertEquals("far", state(activity).selected.placeId);
+                assertNotNull(findText(activity, "내 기록으로 고른 메뉴"));
+                assertNotNull(findText(activity, "내 기록과 메뉴 비교"));
+                assertNotNull(findText(activity, "메뉴명 참고 · 1순위"));
+                assertNotNull(findText(activity, "오늘 식사와 운동 기록을 공식 메뉴명과 함께 참고한 검증 근거"));
+                assertNotNull(findText(activity, "영양 정보 미공개 · 메뉴명 참고"));
+                assertNull(findText(activity, "열량 미확인"));
+                assertNull(findText(activity, "탄수화물 미확인 · 단백질 미확인 · 지방 미확인"));
+                assertNull(findText(activity, "열량 0 kcal"));
+                assertFalse(result.places.get(0).menus.get(0).hasPublishedNutrition());
+                assertNoNetwork(activity);
+            });
+        }
+    }
+    @Test public void withdrawingAutomaticMenuSelectionKeepsOfficialMenusAndCardNavigation() {
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(personalizedFixture())) {
+            host.onActivity(activity -> {
+                NearbyRestaurantsActivity.NearbyState value = state(activity);
+                value.withdrawMealGuidance(); value.emit();
+                assertEquals(2, value.result.places.size()); assertTrue(value.result.menuPersonalization.rankings.isEmpty());
+                assertEquals("DISTANCE", value.result.ranking); assertEquals("near", value.selected.placeId);
+                assertEquals("공식 검증용 메뉴 · 실제 추천 아님", value.result.places.get(1).menus.get(0).name);
+                assertNull(findTag(activity, "menu-personalization-priority"));
+                assertNull(findText(activity, "내 기록으로 고른 메뉴"));
+                assertNull(findText(activity, "오늘 식사와 운동 기록을 공식 메뉴명과 함께 참고한 검증 근거"));
+                assertFalse(value.result.places.get(1).menus.get(0).hasPublishedNutrition()); assertNoNetwork(activity);
+            });
+            onView(withContentDescription("다음 식당")).perform(scrollTo(), click());
+            host.onActivity(activity -> {
+                assertEquals("far", state(activity).selected.placeId);
+                assertNotNull(findText(activity, "공식 검증용 메뉴 · 실제 추천 아님"));
+                assertNotNull(findText(activity, "확인된 메뉴 있음"));
+                assertNull(findTag(activity, "menu-personalization-priority"));
+            });
+        }
+    }
     private ActivityScenario<NearbyRestaurantsActivity> show(String status) {
+        return show(fixture(status));
+    }
+    private ActivityScenario<NearbyRestaurantsActivity> show(JsonObject response) {
         ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class);
         host.onActivity(activity -> {
             NearbyRestaurantsActivity.NearbyState value = state(activity);
             value.consented = true; value.initialSearchPending = false; value.stage = NearbyRestaurantsActivity.Stage.RESULTS;
-            value.result = NearbyRestaurantsActivity.PlacesResult.parse(fixture(status)); value.selected = value.result.places.get(0); value.emit();
+            value.result = NearbyRestaurantsActivity.PlacesResult.parse(response); value.selected = value.result.places.get(0); value.emit();
         });
         InstrumentationRegistry.getInstrumentation().waitForIdleSync(); return host;
+    }
+    private static JsonObject personalizedFixture() {
+        JsonObject response = fixture("UNAVAILABLE"); response.addProperty("ranking", "PERSONALIZED_MENU_CHOICES");
+        JsonObject place = response.getAsJsonArray("restaurants").get(0).getAsJsonObject();
+        place.addProperty("menuAvailability", "AVAILABLE"); place.addProperty("recommendationBasis", "RECORD_MENU_GUIDANCE");
+        place.addProperty("recommendationTier", "RECORD_MENU_GUIDANCE");
+        JsonObject menu = new JsonObject(); menu.addProperty("menuId", "fixture-menu"); menu.addProperty("name", "공식 검증용 메뉴 · 실제 추천 아님");
+        String ref = String.format(java.util.Locale.ROOT, "%064x", 1); menu.addProperty("comparisonRef", ref);
+        menu.addProperty("portionStatus", "UNKNOWN"); menu.add("portion", JsonNull.INSTANCE);
+        menu.addProperty("nutritionStatus", "UNAVAILABLE"); menu.add("nutritionSourceUrl", JsonNull.INSTANCE);
+        menu.addProperty("sourceUrl", "https://menu.example.invalid/fixture");
+        menu.addProperty("checkedAt", LocalDate.now().toString()); menu.addProperty("expiresAt", LocalDate.now().plusDays(7).toString());
+        JsonArray menus = new JsonArray(); menus.add(menu); place.add("recommendedMenus", menus);
+        JsonObject comparison = JsonParser.parseString("{\"status\":\"COMPARED\",\"provider\":\"OPENAI\",\"inputMenuCount\":8,\"comparedMenuCount\":5,"
+                + "\"rankings\":[{\"comparisonBasis\":\"MENU_NAME\",\"reasons\":[\"오늘 식사와 운동 기록을 공식 메뉴명과 함께 참고한 검증 근거\"],"
+                + "\"limitations\":[\"영양값과 분량은 공개되지 않은 검증용 자료입니다.\"]}]}").getAsJsonObject();
+        comparison.getAsJsonArray("rankings").get(0).getAsJsonObject().addProperty("comparisonRef", ref);
+        response.add("menuPersonalization", comparison); return response;
     }
     private static JsonObject fixture(String status) {
         return JsonParser.parseString("{\"ranking\":\"MEAL_GUIDANCE_TYPES\",\"mealGuidance\":{\"status\":\"" + status + "\","

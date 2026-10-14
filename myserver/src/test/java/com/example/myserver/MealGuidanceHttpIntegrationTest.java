@@ -93,7 +93,7 @@ class MealGuidanceHttpIntegrationTest {
 
     @Test void omittedAndUnsupportedConsentRemainSuccessfulLegacyPopularityAndDoNotContactAi() throws Exception {
         Member owner = member();
-        for (String input : List.of(LEGACY_INPUT, INPUT.replace(":1}", ":0}"), INPUT.replace(":1}", ":2}")))
+        for (String input : List.of(LEGACY_INPUT, INPUT.replace(":1}", ":0}"), INPUT.replace(":1}", ":3}")))
             mvc.perform(post(path(owner)).with(asMember(owner.getId())).contentType(MediaType.APPLICATION_JSON).content(input))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.mealGuidance.status").value("NOT_CONSENTED"))
                     .andExpect(jsonPath("$.ranking").value("POPULARITY"))

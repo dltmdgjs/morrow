@@ -89,16 +89,20 @@ public final class PersonalDiningLayoutTest {
             onView(withText(BANNER)).check(matches(isDisplayed()));
             assertReadable(withText("내 기록 기준"));
             assertReadable(withText("오늘 식사 기록 없음"));
-            assertReadable(withText("메뉴별 영양 정보가 확인되지 않았어요."));
+            assertReadable(withText("주변 식당을 둘러보고 원하는 메뉴를 선택해 보세요."));
             onView(withText("Google Maps")).check(matches(isDisplayed()));
             assertNoShownMatch(withText(startsWith("오늘 기록한 식사 0")));
             assertNoShownMatch(withText(startsWith("기록일 평균 0")));
             assertNoShownMatch(withText("메뉴 출처 보기"));
             assertNoShownMatch(withText("확인된 메뉴 참고"));
+            assertNoShownMatch(withText("메뉴별 영양 정보가 확인되지 않았어요."));
+            assertNoShownMatch(withText("메뉴 비교"));
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState state = state(activity);
                 assertTrue(Double.isNaN(state.result.personalization.today.calories));
                 assertTrue(Double.isNaN(state.result.personalization.recent.averageCalories));
+                assertTrue(state.result.places.get(0).menus.isEmpty());
+                assertEquals("GENERAL_DISCOVERY", state.result.places.get(0).recommendationBasis);
             });
             onView(allOf(withText("추천 기준과 한계"), isClickable())).perform(scrollTo(), click());
             onView(withText(containsString("오늘 운동 기록 없음"))).inRoot(isDialog()).check(matches(isDisplayed()));
@@ -186,9 +190,9 @@ public final class PersonalDiningLayoutTest {
         data.getAsJsonArray("restaurants").add(restaurant);
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
             assertReadable(withText(UNKNOWN_MENU));
-            assertReadable(withText("영양 정보 미확인"));
-            assertReadable(withText("열량 미확인"));
-            assertReadable(withText("탄수화물 미확인 · 단백질 미확인 · 지방 미확인"));
+            assertReadable(withText("영양 정보 미공개 · 메뉴명 참고"));
+            assertNoShownMatch(withText("열량 미확인"));
+            assertNoShownMatch(withText("탄수화물 미확인 · 단백질 미확인 · 지방 미확인"));
             assertNoShownMatch(withText("열량 123 kcal"));
             assertNoShownMatch(withText("제외되어야 하는 안전하지 않은 메뉴"));
             assertNoShownMatch(withText("제외되어야 하는 만료된 메뉴"));

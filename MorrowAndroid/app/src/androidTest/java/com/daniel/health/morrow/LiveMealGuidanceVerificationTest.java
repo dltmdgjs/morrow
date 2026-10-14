@@ -31,6 +31,7 @@ import androidx.test.runner.lifecycle.Stage;
 import com.daniel.health.morrow.data.NearbyLocationConsent;
 import com.daniel.health.morrow.data.NearbySearchRadius;
 import com.daniel.health.morrow.remote.HealthGateway;
+import com.daniel.health.morrow.remote.ApiError;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
@@ -109,6 +110,8 @@ public final class LiveMealGuidanceVerificationTest {
         report.addProperty("healthRecordWritesIssuedByTest", 0);
         report.addProperty("loginLogoutRequestsIssuedByTest", 0);
         report.add("searches", searches);
+        report.addProperty("consentVersionBefore", before.mealGuidanceConsentVersion);
+        final String recordFingerprint = recordFingerprint();
         boolean passed = false;
         try {
             // Clear only navigation history, never application data. Closing this task must not
@@ -122,6 +125,7 @@ public final class LiveMealGuidanceVerificationTest {
                 assertTrue("The actual app UI must persist separate consent", api.hasMealGuidanceConsent());
             }
             report.addProperty("separateGuidanceConsentGranted", api.hasMealGuidanceConsent());
+            report.addProperty("consentVersionAfter", readOnlyIdentity().mealGuidanceConsentVersion);
             assertTrue("Manual menu-comparison permission must not be inherited or changed", manualConsent == api.hasMenuComparisonConsent());
             checkpoint = "FIRST_GUIDANCE";
             Snapshot first = awaitResult(0);
@@ -135,7 +139,7 @@ public final class LiveMealGuidanceVerificationTest {
                 int oldIndex = selectedIndex();
                 swipeOneCard(oldIndex + 1 < first.restaurantCount);
                 await(() -> selectedIndex() != oldIndex, 5_000, "Physical card swipe did not change the selected restaurant");
-                report.addProperty("physicalSwipeVerified", true);
+                report.addProperty("cardSwipeGestureVerified", true);
             } else report.addProperty("physicalSwipeNotApplicableSingleResult", true);
             checkpoint = "RADIUS_CHANGE";
             int revision = first.revision;
@@ -173,6 +177,8 @@ public final class LiveMealGuidanceVerificationTest {
             report.addProperty("locationConsentPreserved", true);
             report.addProperty("manualMenuComparisonConsentPreserved", manualConsent == api.hasMenuComparisonConsent());
             report.addProperty("unrelatedMainOrLiveOpened", false);
+            assertEquals("Existing food/exercise/weight records must not change", recordFingerprint, recordFingerprint());
+            report.addProperty("recentHealthRecordsUnchanged", true);
             passed = true;
         } finally {
             report.addProperty("passed", passed);
@@ -270,9 +276,18 @@ public final class LiveMealGuidanceVerificationTest {
         long down = SystemClock.uptimeMillis();
         for (int step = 0; step <= 12; step++) {
             int action = step == 0 ? MotionEvent.ACTION_DOWN : step == 12 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
-            MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, start + (end - start) * step / 12f, y, 0);
-            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-            try { InstrumentationRegistry.getInstrumentation().sendPointerSync(event); } finally { event.recycle(); }
+            final int current = step;
+            // Dispatch the touch gesture to the actual app deck. Global targeted injection can
+            // hit Google renderer/overlay windows on recent emulator builds with another UID.
+            // This tests the deck's real gesture handling, not a physical system-level swipe.
+            host.onActivity(activity -> {
+                View deck = find(activity.getWindow().getDecorView(), view -> "restaurant-swipe-deck".equals(view.getTag()));
+                int[] offset = new int[2]; deck.getLocationOnScreen(offset);
+                MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                        start + (end - start) * current / 12f - offset[0], y - offset[1], 0);
+                event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                try { deck.dispatchTouchEvent(event); } finally { event.recycle(); }
+            });
             SystemClock.sleep(30);
         }
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
@@ -316,6 +331,29 @@ public final class LiveMealGuidanceVerificationTest {
         finally { if (plaintext != null) Arrays.fill(plaintext, (byte) 0); }
     }
 
+    /** Read-only 7-day record comparison. No names, IDs, values or fingerprints are exported. */
+    private String recordFingerprint() throws Exception {
+        java.time.LocalDate end = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Seoul"));
+        java.time.LocalDate start = end.minusDays(6);
+        StringBuilder observed = new StringBuilder();
+        for (int kind = 0; kind < 3; kind++) {
+            AtomicReference<JsonArray> value = new AtomicReference<>();
+            AtomicBoolean failed = new AtomicBoolean();
+            HealthGateway.Callback<JsonArray> callback = new HealthGateway.Callback<JsonArray>() {
+                @Override public void onSuccess(JsonArray data) { value.set(data); }
+                @Override public void onError(ApiError error) { failed.set(true); }
+            };
+            if (kind == 0) api.foods(start,end,callback);
+            else if (kind == 1) api.exercises(start,end,callback);
+            else api.weights(start,end,callback);
+            await(() -> value.get() != null || failed.get(), 15_000, "Read-only record verification timed out");
+            assertFalse("Read-only record verification failed", failed.get());
+            observed.append(value.get().toString());
+        }
+        return java.util.Arrays.toString(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(observed.toString().getBytes(StandardCharsets.UTF_8)));
+    }
+
     private void writeReport() throws Exception {
         try (FileOutputStream output = new FileOutputStream(new File(context.getFilesDir(), REPORT))) {
             output.write(new GsonBuilder().setPrettyPrinting().create().toJson(report).getBytes(StandardCharsets.UTF_8));
@@ -342,7 +380,7 @@ public final class LiveMealGuidanceVerificationTest {
         boolean sameSession(Identity other) { return other != null && memberId == other.memberId && sessionKey.equals(other.sessionKey); }
     }
     private static final class Snapshot {
-        final String stage, guidanceStatus, ranking;
+        final String stage, guidanceStatus, ranking, menuStatus;
         final int revision, radiusMeters, restaurantCount, relatedCount, tipCount;
         final boolean relatedComplete;
         final List<String> directionIds = new ArrayList<>();
@@ -351,6 +389,7 @@ public final class LiveMealGuidanceVerificationTest {
             String status = value.result.mealGuidance.status;
             guidanceStatus = List.of("READY", "DISABLED", "NOT_CONSENTED", "INSUFFICIENT_RECORDS", "UNAVAILABLE").contains(status) ? status : "UNKNOWN";
             ranking = value.result.ranking.matches("[A-Z_]{1,48}") ? value.result.ranking : "UNKNOWN";
+            menuStatus = value.result.menuPersonalization.status.matches("[A-Z_]{1,48}") ? value.result.menuPersonalization.status : "UNKNOWN";
             restaurantCount = value.result.places.size();
             for (NearbyRestaurantsActivity.MealDirection direction : value.result.mealGuidance.directions) directionIds.add(direction.id);
             int related = 0, tips = 0; boolean complete = true;
@@ -362,6 +401,7 @@ public final class LiveMealGuidanceVerificationTest {
         JsonObject safeReport(String action) {
             JsonObject result = new JsonObject(); result.addProperty("action", action); result.addProperty("stage", stage);
             result.addProperty("guidanceStatus", guidanceStatus); result.addProperty("ranking", ranking);
+            result.addProperty("menuPersonalizationStatus", menuStatus);
             result.addProperty("radiusMeters", radiusMeters);
             result.addProperty("restaurantCount", restaurantCount); result.addProperty("relatedTypeCount", relatedCount); result.addProperty("orderingTipCount", tipCount);
             JsonArray ids = new JsonArray(); for (String id : directionIds) ids.add(id); result.add("directionIds", ids); return result;
