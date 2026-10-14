@@ -95,7 +95,18 @@ public record NearbyRecommendationsResponse(
             BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat,
             String nutritionStatus, String sourceUrl, LocalDate checkedAt, LocalDate expiresAt,
             List<String> reasons, String portionStatus, @JsonInclude(JsonInclude.Include.NON_NULL) String nutritionSourceUrl,
-            boolean developmentPreview, @JsonInclude(JsonInclude.Include.NON_NULL) String comparisonRef) {
+            boolean developmentPreview, @JsonInclude(JsonInclude.Include.NON_NULL) String comparisonRef,
+            String useBasis) {
+        public MenuRecommendation {
+            if (useBasis == null) useBasis = developmentPreview ? "DEVELOPMENT_PREVIEW" : "APPROVED_SOURCE";
+        }
+        public MenuRecommendation(String menuId, String name, String portion, BigDecimal calories,
+                BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat, String nutritionStatus,
+                String sourceUrl, LocalDate checkedAt, LocalDate expiresAt, List<String> reasons,
+                String portionStatus, String nutritionSourceUrl, boolean developmentPreview, String comparisonRef) {
+            this(menuId, name, portion, calories, carbohydrate, protein, fat, nutritionStatus, sourceUrl,
+                    checkedAt, expiresAt, reasons, portionStatus, nutritionSourceUrl, developmentPreview, comparisonRef, null);
+        }
         public MenuRecommendation(String menuId, String name, String portion, BigDecimal calories,
                 BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat, String nutritionStatus,
                 String sourceUrl, LocalDate checkedAt, LocalDate expiresAt, List<String> reasons,

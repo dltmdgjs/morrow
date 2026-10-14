@@ -47,7 +47,7 @@ public class OfficialMenuCatalog {
         Set<String> identities = new HashSet<>();
         for (Entry entry : properties.getEntries()) {
             // Legacy configuration has no approval ledger: it must never impersonate a reviewed preview projection.
-            if (entry != null && entry.developmentPreview()) invalid();
+            if (entry != null && (entry.developmentPreview() || !"APPROVED_SOURCE".equals(entry.useBasis()))) invalid();
             validate(entry, hosts);
             if (!identities.add(entry.placeId() + "/" + entry.menuId())) invalid();
             add(collected, entry);
@@ -88,7 +88,8 @@ public class OfficialMenuCatalog {
 
     /** Fingerprint of our own source facts, never of Google identity, coordinates or search metadata. */
     public static String comparisonRef(Entry entry) {
-        if (entry == null || entry.developmentPreview()) return null;
+        if (entry == null || entry.developmentPreview()
+                || !("APPROVED_SOURCE".equals(entry.useBasis()) || "PUBLIC_FACTS_ONLY".equals(entry.useBasis()))) return null;
         StringBuilder canonical = new StringBuilder("official-menu-comparison-v1");
         for (Object value : new Object[]{entry.menuId(), entry.name(), entry.portion(), entry.portionStatus(),
                 entry.sourceUrl(), entry.nutritionSourceUrl(), entry.checkedAt(), entry.expiresAt(),
@@ -97,6 +98,8 @@ public class OfficialMenuCatalog {
                     ? number.stripTrailingZeros().toPlainString() : value.toString();
             canonical.append('|').append(text.length()).append(':').append(text);
         }
+        // Preserve existing references; factual-use selections receive a distinct cache identity.
+        if ("PUBLIC_FACTS_ONLY".equals(entry.useBasis())) canonical.append("|PUBLIC_FACTS_ONLY");
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(canonical.toString().getBytes(StandardCharsets.UTF_8)));
@@ -111,13 +114,15 @@ public class OfficialMenuCatalog {
         for (List<Entry> menus : byPlace.values()) for (Entry menu : menus) {
             if (menu.developmentPreview() || today.isBefore(menu.checkedAt()) || today.isAfter(menu.expiresAt())) continue;
             String ref = comparisonRef(menu);
-            if (requested.contains(ref)) resolved.putIfAbsent(ref, menu);
+            if (ref != null && requested.contains(ref)) resolved.putIfAbsent(ref, menu);
         }
         return Map.copyOf(resolved);
     }
 
     private void validate(Entry entry, Set<String> hosts) {
         if (entry == null || !identifier(entry.placeId(), 200) || !identifier(entry.menuId(), 80)
+                || !Set.of("APPROVED_SOURCE", "PUBLIC_FACTS_ONLY", "DEVELOPMENT_PREVIEW").contains(entry.useBasis())
+                || entry.developmentPreview() != "DEVELOPMENT_PREVIEW".equals(entry.useBasis())
                 || !label(entry.name(), 150)
                 || !("KNOWN".equals(entry.portionStatus()) || "UNKNOWN".equals(entry.portionStatus()))
                 || "KNOWN".equals(entry.portionStatus()) && !label(entry.portion(), 120)

@@ -9,7 +9,15 @@ public record ReviewedMenuCatalogDocument(
         int schemaVersion, String catalogVersion, List<String> allowedSourceHosts,
         List<Source> sources, List<Brand> brands, List<Menu> menus, List<Branch> branches) {
     public record Source(String id, String url, String publisher, String publicationVersion, String publicAccessibility,
-                         String useApproval, LocalDate checkedAt, LocalDate expiresAt) {}
+                         String useApproval, LocalDate checkedAt, LocalDate expiresAt, FactsOnlyReview factsOnlyReview) {
+        public Source(String id, String url, String publisher, String publicationVersion, String publicAccessibility,
+                String useApproval, LocalDate checkedAt, LocalDate expiresAt) {
+            this(id, url, publisher, publicationVersion, publicAccessibility, useApproval, checkedAt, expiresAt, null);
+        }
+    }
+    /** Operator assessment of minimal public facts only; never a company licence or permission for original content. */
+    public record FactsOnlyReview(String basis, String reviewId, List<String> scopes, String rationale,
+                                  LocalDate checkedAt, LocalDate expiresAt) {}
     public record Brand(String id, String name) {}
     public record Menu(String id, String brandId, String name, String portion, String portionStatus,
                        String nutritionBasis, String calorieUnit, String macronutrientUnit,

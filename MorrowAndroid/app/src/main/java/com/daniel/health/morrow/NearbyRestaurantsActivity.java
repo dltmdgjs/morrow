@@ -981,6 +981,11 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         LinearLayout item = column(this); item.setPadding(dp(this, 12), dp(this, 12), dp(this, 12), dp(this, 12));
         item.setBackground(round(this, BG, 14, 0));
         item.addView(text(this, menu.name, 15, INK, true));
+        if (menu.publicFactsOnly()) {
+            TextView facts = text(this, "공개 메뉴 정보", 11, MUTED, false);
+            facts.setTag("menu-public-facts");
+            add(item, facts, 5);
+        }
         LinearLayout annotation = column(this);
         annotation.setTag("menu-comparison-annotations");
         item.addView(annotation);
@@ -1925,7 +1930,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     }
 
     static final class Menu {
-        final String menuId, name, portion, portionStatus, nutritionStatus, sourceUrl, nutritionSourceUrl, checkedAt, expiresAt, comparisonRef;
+        final String menuId, name, portion, portionStatus, nutritionStatus, sourceUrl, nutritionSourceUrl, checkedAt, expiresAt, comparisonRef, useBasis;
         final double calories, carbohydrate, protein, fat;
         final boolean developmentPreview;
         final List<String> reasons;
@@ -1934,10 +1939,16 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             // Older servers omit this additive field and must still provide a real portion.
             portionStatus = data.has("portionStatus") ? textual(data, "portionStatus") : "KNOWN";
             nutritionStatus = value(data, "nutritionStatus");
+            JsonElement suppliedUseBasis = data.get("useBasis");
+            useBasis = suppliedUseBasis != null && suppliedUseBasis.isJsonPrimitive() && suppliedUseBasis.getAsJsonPrimitive().isString()
+                    ? suppliedUseBasis.getAsString() : "";
             // Display the server marker in every build; hiding it in release would mislabel draft facts.
-            developmentPreview = Boolean.TRUE.equals(bool(data, "developmentPreview"));
+            developmentPreview = Boolean.TRUE.equals(bool(data, "developmentPreview")) || "DEVELOPMENT_PREVIEW".equals(useBasis);
             String suppliedRef = textual(data, "comparisonRef");
-            comparisonRef = !developmentPreview && suppliedRef.matches("[0-9a-f]{64}") ? suppliedRef : "";
+            // Missing fields retain legacy behavior. An explicit unsupported use scope never
+            // grants comparison eligibility, even if an otherwise valid reference is supplied.
+            boolean comparisonUseAllowed = !data.has("useBasis") || "APPROVED_SOURCE".equals(useBasis) || publicFactsOnly();
+            comparisonRef = !developmentPreview && comparisonUseAllowed && suppliedRef.matches("[0-9a-f]{64}") ? suppliedRef : "";
             String safe = MenuSourceLinks.safeUrl(value(data, "sourceUrl")); sourceUrl = safe == null ? "" : safe;
             // An explicit null is unpublished, not an invalid menu. Only absent fields use the legacy source.
             // Non-null supplied URLs still require validation; never hide an invalid destination.
@@ -1945,13 +1956,17 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             nutritionSourceUrl = !data.has("nutritionSourceUrl") ? sourceUrl
                     : nutritionSource == null || nutritionSource.isJsonNull() ? ""
                     : MenuSourceLinks.safeUrl(textual(data, "nutritionSourceUrl"));
-            checkedAt = value(data, "checkedAt"); expiresAt = value(data, "expiresAt"); reasons = strings(data, "reasons");
+            checkedAt = value(data, "checkedAt"); expiresAt = value(data, "expiresAt");
+            // Public facts do not authorize reproducing source prose. Generated comparison
+            // explanations remain separate in MenuComparisonRanking, never in official facts.
+            reasons = publicFactsOnly() ? Collections.emptyList() : strings(data, "reasons");
             boolean hasNutrition = "SOURCE_REPORTED".equals(nutritionStatus) || "PARTIAL".equals(nutritionStatus);
             calories = hasNutrition ? nonnegative(data, "calories") : Double.NaN;
             carbohydrate = hasNutrition ? nonnegative(data, "carbohydrate") : Double.NaN;
             protein = hasNutrition ? nonnegative(data, "protein") : Double.NaN;
             fat = hasNutrition ? nonnegative(data, "fat") : Double.NaN;
         }
+        boolean publicFactsOnly() { return "PUBLIC_FACTS_ONLY".equals(useBasis); }
         boolean completeNutrition() { return Double.isFinite(calories) && Double.isFinite(carbohydrate) && Double.isFinite(protein) && Double.isFinite(fat); }
         boolean hasPublishedNutrition() { return Double.isFinite(calories) || Double.isFinite(carbohydrate) || Double.isFinite(protein) || Double.isFinite(fat); }
         boolean eligibleComparisonRef() {
