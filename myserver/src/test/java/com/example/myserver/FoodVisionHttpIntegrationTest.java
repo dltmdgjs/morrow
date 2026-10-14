@@ -57,7 +57,7 @@ class FoodVisionHttpIntegrationTest {
         List<FoodMaster> saved = new ArrayList<>();
         saved.add(masters.save(master(100, "김밥", "김밥")));
         for (int index = 1; index <= 6; index++) {
-            saved.add(masters.save(master(100 + index, "김밥종류" + index, "김밥종류" + index)));
+            saved.add(masters.save(master(100 + index, "김밥", "김밥")));
         }
         when(analyzer.analyze(any())).thenReturn(new FoodVisionAnalysis(List.of(
                 new FoodVisionDetection(" 김 밥 ", FoodVisionConfidence.HIGH),
