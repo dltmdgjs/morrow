@@ -735,4 +735,3 @@ public final class PhotoMealFragment extends Fragment {
         }
     }
 }
-
