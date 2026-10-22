@@ -50,6 +50,9 @@ import static com.daniel.health.morrow.LiveBoundMenuPersonalizationVerificationT
  * identity or actual on-site menu availability is inferred or claimed.
  * Optional comma-separated newlyAddedBrandIds require at least one actual personalized card
  * from that subset, and inspect every returned card in that subset, including discovery cards.
+ * Explicit requireNewBrandPersonalizedCard=false instead requires a factual new-brand menu
+ * card plus a personalized card from any reviewed brand. Actual new-brand selections remain
+ * separately reported and are never forced to satisfy a test.
  * Launches only Nearby, lets its normal GPS acquisition run, then changes the real radius bar to
  * 3 km once. Optional additionalRadiusMeters=100/300/500 checks a smaller real UI radius.
  * temporaryGpsScenario=true labels an externally human-approved temporary emulator fix; this
@@ -87,10 +90,11 @@ public final class LiveCurrentMenuCoverageVerificationTest {
     private int nutritionSelectionsObserved, menuNameSelectionsObserved;
     private int nutritionSelectionUiChecks, menuNameSelectionUiChecks;
     private int publishedNutritionMenuUiChecks, unpublishedNutritionMenuUiChecks;
-    private boolean requireRecordedFoodAndExercise, screenshotsApproved;
+    private boolean requireRecordedFoodAndExercise, screenshotsApproved, requireNewBrandPersonalizedCard = true;
     private boolean goalSelectedByMenu, goalSelectedByMeal, foodSelectedByMenu, foodSelectedByMeal,
             exerciseSelectedByMenu, exerciseSelectedByMeal;
     private boolean overviewScreenshotCaptured, cardScreenshotCaptured, menuScreenshotCaptured;
+    private boolean newBrandCardScreenshotIsPersonalized;
     private int screenshotCount;
     private String checkpoint = "PRECONDITIONS";
 
@@ -218,6 +222,7 @@ public final class LiveCurrentMenuCoverageVerificationTest {
         boolean verifyEvidence = "true".equalsIgnoreCase(arguments.getString("verifyPersonalizationEvidence", "false"));
         requireRecordedFoodAndExercise = "true".equalsIgnoreCase(arguments.getString("requireRecordedFoodAndExercise", "false"));
         screenshotsApproved = "true".equalsIgnoreCase(arguments.getString("screenshotsApproved", "false"));
+        requireNewBrandPersonalizedCard = !"false".equalsIgnoreCase(arguments.getString("requireNewBrandPersonalizedCard", "true"));
         assertTrue("Recorded-evidence verification requires the explicit read-only evidence opt-in",
                 !requireRecordedFoodAndExercise || verifyEvidence);
         assertTrue("Approved new-brand screenshots require an explicit newly added brand allowlist",
@@ -266,7 +271,9 @@ public final class LiveCurrentMenuCoverageVerificationTest {
         report.addProperty("consentOrPermissionChangesIssuedByTest", 0);
         report.addProperty("expectedReviewedBrandCount", reviewedBrands.size());
         report.addProperty("requestedNewBrandCount", newlyAddedBrands.size());
-        report.addProperty("newBrandPersonalizationRequired", !newlyAddedBrands.isEmpty());
+        report.addProperty("requireNewBrandPersonalizedCard", requireNewBrandPersonalizedCard);
+        report.addProperty("newBrandPersonalizationRequired", !newlyAddedBrands.isEmpty() && requireNewBrandPersonalizedCard);
+        report.addProperty("newBrandMenuPresentationRequired", !newlyAddedBrands.isEmpty());
         report.addProperty("searchActionsIssuedByTest", 0);
         report.add("searches", searches);
         boolean passed = false;
@@ -317,8 +324,13 @@ public final class LiveCurrentMenuCoverageVerificationTest {
             checkpoint = "ACTUAL_CURRENT_REGION_MENU_PERSONALIZATION";
             assertTrue("No reviewed connected-menu card produced an actual personalized selection in the current region", anyPersonalizedCardVerified);
             assertTrue("No brand-standard menu produced an actual personalized card in the current region", anyBrandStandardPersonalizedCardVerified);
-            if (!newlyAddedBrands.isEmpty()) assertTrue("No newly added brand produced an actual personalized card in the current region",
-                    anyNewBrandPersonalizedCardVerified);
+            if (!newlyAddedBrands.isEmpty()) {
+                assertTrue("A newly added brand must have a verified actual factual-menu card in the current region",
+                        newBrandMenuCardChecks.values().stream().anyMatch(count -> count > 0));
+                if (requireNewBrandPersonalizedCard)
+                    assertTrue("No newly added brand produced an actual personalized card in the current region",
+                            anyNewBrandPersonalizedCardVerified);
+            }
             if (requireRecordedFoodAndExercise) {
                 assertTrue("Actual food evidence must be selected by meal guidance or menu comparison",
                         foodSelectedByMenu || foodSelectedByMeal);
@@ -433,7 +445,8 @@ public final class LiveCurrentMenuCoverageVerificationTest {
         report.addProperty("actualScreenScreenshotCount", screenshotCount);
         report.addProperty("overviewScreenshotCaptured", overviewScreenshotCaptured);
         report.addProperty("newBrandCardScreenshotCaptured", cardScreenshotCaptured);
-        report.addProperty("newBrandMenuScreenshotCaptured", menuScreenshotCaptured);
+        report.addProperty("newBrandCardScreenshotIsPersonalized", newBrandCardScreenshotIsPersonalized);
+        report.addProperty("selectedPersonalizedMenuScreenshotCaptured", menuScreenshotCaptured);
         report.addProperty("screenshotCaptureStatus", !screenshotsApproved ? "NOT_REQUESTED"
                 : overviewScreenshotCaptured && cardScreenshotCaptured && menuScreenshotCaptured && screenshotCount == 3
                 ? "COMPLETE" : "INCOMPLETE");
@@ -571,11 +584,17 @@ public final class LiveCurrentMenuCoverageVerificationTest {
                 }
                 cardReport.addProperty("presentationVerified", true);
                 if (personalized) anyNewBrandPersonalizedCardVerified = true;
-                if (personalized && screenshotsApproved && !cardScreenshotCaptured) captureNewBrandScreens();
+                if (screenshotsApproved && !cardScreenshotCaptured) {
+                    scrollSectionToTop("restaurant-swipe-card");
+                    captureActualScreen("live-candidate-fix-card.png");
+                    cardScreenshotCaptured = true;
+                    newBrandCardScreenshotIsPersonalized = personalized;
+                }
             }
             if (personalized) {
                 anyPersonalizedCardVerified = true;
                 anyBrandStandardPersonalizedCardVerified |= card.brandStandardMenuPresent;
+                if (screenshotsApproved && !menuScreenshotCaptured) capturePersonalizedMenuScreenshot();
             }
         }
         searches.add(value.safeReportWithAction(action));
@@ -673,10 +692,7 @@ public final class LiveCurrentMenuCoverageVerificationTest {
         settleScreenForCapture();
     }
 
-    private void captureNewBrandScreens() throws Exception {
-        scrollSectionToTop("restaurant-swipe-card");
-        captureActualScreen("live-candidate-fix-card.png");
-        cardScreenshotCaptured = true;
+    private void capturePersonalizedMenuScreenshot() throws Exception {
         host.onActivity(activity -> {
             View root = activity.getWindow().getDecorView();
             View card = find(root, view -> "restaurant-swipe-card".equals(view.getTag()));
