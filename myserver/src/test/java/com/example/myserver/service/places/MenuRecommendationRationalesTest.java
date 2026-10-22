@@ -20,8 +20,12 @@ class MenuRecommendationRationalesTest {
         var changed = input(true, "55", 1100L, false, true, "30", "500");
         var a = render(first, "PROTEIN_PLAN_PROGRESS", "PROTEIN");
         var b = render(changed, "PROTEIN_PLAN_PROGRESS", "PROTEIN");
-        assertThat(a.summary()).contains("20 g", "30 g", "50 g", "100 g", "단백질을 보탤 수 있는");
-        assertThat(b.summary()).contains("55 g", "85 g").isNotEqualTo(a.summary());
+        assertThat(a.summary()).isEqualTo("오늘 식사에 단백질을 보태면서 하루 목표를 맞추기 좋은 메뉴예요.")
+                .doesNotContain(" g", "20", "30", "100");
+        assertThat(a.details()).singleElement().asString().contains("20 g", "30 g", "50 g", "100 g");
+        assertThat(b.details()).singleElement().asString().contains("55 g", "85 g");
+        assertThat(b.summary()).isEqualTo(a.summary());
+        assertThat(b.details()).isNotEqualTo(a.details());
         assertThat(a.summary()).doesNotContain("부족증", "필수", "회복", "허용");
         assertThat(a.tradeoffs()).anyMatch(value -> value.contains("섭취 가능량") && value.contains("뜻하지는 않아요"));
     }
@@ -32,7 +36,8 @@ class MenuRecommendationRationalesTest {
                 original.menus(), original.evidence(), original.recordContext(), original.weightGoalDirection()));
         assertThat(original.rationaleChoices()).anyMatch(value -> value.type().equals("CALORIE_PLAN_FIT"));
         assertThat(lower.rationaleChoices()).noneMatch(value -> value.type().equals("CALORIE_PLAN_FIT"));
-        assertThat(render(original, "CALORIE_PLAN_FIT", "CALORIES").summary()).contains("1200 kcal", "2000 kcal", "하루 목표를 넘지 않는");
+        assertThat(render(original, "CALORIE_PLAN_FIT", "CALORIES").summary()).contains("하루 목표 안에서").doesNotContain("kcal");
+        assertThat(render(original, "CALORIE_PLAN_FIT", "CALORIES").details()).singleElement().asString().contains("1200 kcal", "2000 kcal");
         assertThat(render(original, "CALORIE_PLAN_FIT", "CALORIES").summary()).doesNotContain("1/3", "감량 성공", "건강 점수");
     }
 
@@ -41,7 +46,7 @@ class MenuRecommendationRationalesTest {
         assertThat(none.rationaleChoices()).isEmpty();
         var limited = MenuRecommendationRationales.validateAndRender(none, "M0", "INFORMATION", null, Set.of("C_GOAL", "M0_PORTION"));
         assertThat(limited.type()).isEqualTo("INFORMATION_LIMITED");
-        assertThat(limited.summary()).contains("근거는 부족").doesNotContain("0 kcal", "0 g");
+        assertThat(limited.summary()).contains("근거는 아직 충분하지").doesNotContain("0 kcal", "0 g");
         var incomplete = input(true, null, 700L, false, true, "30", "500");
         assertThat(incomplete.rationaleChoices()).noneMatch(value -> value.type().contains("PROTEIN"));
     }
@@ -64,8 +69,10 @@ class MenuRecommendationRationalesTest {
     @Test void exerciseIsContextForIndependentRelationAndNeverAnExtraCalorieAllowance() {
         var active = input(true, "20", 700L, true, true, "30", "500");
         var result = render(active, "ACTIVITY_PROTEIN_PLAN", "PROTEIN");
-        assertThat(result.summary()).contains("‘합성 운동’ 30분", "예상 소모량은 약 150 kcal", "섭취 목표를 늘리기보다는",
-                "합성 메뉴’ 메뉴를", "20 g에서 50 g", "하루 목표 100 g");
+        assertThat(result.summary()).isEqualTo("운동한 오늘, 하루 목표 안에서 단백질을 보탤 수 있는 메뉴를 골랐어요.")
+                .doesNotContain("분", "kcal", " g", "기록한", "않았");
+        assertThat(String.join(" ", result.details())).contains("‘합성 운동’ 30분", "예상 소모량은 약 150 kcal",
+                "합성 메뉴’ 메뉴의", "20 g에서 50 g", "하루 목표 100 g");
         assertThat(result.tradeoffs()).anyMatch(value -> value.contains("소모량은 섭취 목표에 더하지 않았"));
         assertThat(result.summary()).doesNotContain("5000", "회복", "근육", "운동 후 꼭", "계획 목표", "공개 단백질");
         assertThat(active.rationaleChoices()).filteredOn(value -> value.type().equals("ACTIVITY_PROTEIN_PLAN"))
@@ -78,7 +85,8 @@ class MenuRecommendationRationalesTest {
     @Test void exerciseCalorieRelationUsesRecordedBurnWithoutIncreasingTheSavedGoal() {
         var active = input(true, "20", 700L, true, true, "30", "500");
         var result = render(active, "ACTIVITY_CALORIE_PLAN", "CALORIES");
-        assertThat(result.summary()).contains("‘합성 운동’ 30분", "약 150 kcal", "운동 소모량을 섭취 목표에 더하지 않고",
+        assertThat(result.summary()).isEqualTo("오늘 운동과 식사 기록을 함께 살펴보고, 하루 섭취 목표에 맞춰 골랐어요.");
+        assertThat(String.join(" ", result.details())).contains("‘합성 운동’ 30분", "약 150 kcal",
                 "열량 500 kcal", "700 kcal에서 1200 kcal", "목표는 2000 kcal");
         assertThat(result.summary()).doesNotContain("2150", "1350", "추가로 먹어도", "운동 후 꼭", "공개 열량");
         assertThat(active.rationaleChoices()).filteredOn(value -> value.type().equals("ACTIVITY_CALORIE_PLAN"))
@@ -86,7 +94,7 @@ class MenuRecommendationRationalesTest {
                         .containsExactly("C_TODAY", "C_GOAL", "M0_CALORIES", "C_EXERCISES"));
         var calorieOnly = input(true, null, 700L, true, true, null, "500");
         assertThat(calorieOnly.rationaleChoices()).anyMatch(value -> value.type().equals("ACTIVITY_CALORIE_PLAN"));
-        assertThat(render(calorieOnly, "ACTIVITY_CALORIE_PLAN", "CALORIES").summary()).contains("1200 kcal");
+        assertThat(String.join(" ", render(calorieOnly, "ACTIVITY_CALORIE_PLAN", "CALORIES").details())).contains("1200 kcal");
     }
 
     @Test void differentExerciseNameDurationAndRecordedBurnChangeTheConcreteExplanation() {
@@ -94,8 +102,10 @@ class MenuRecommendationRationalesTest {
         var changed = withExercises(original, List.of(new ExerciseObservation(0, "스트레칭", 12, 32, "FLEXIBILITY")), true);
         var first = render(original, "ACTIVITY_PROTEIN_PLAN", "PROTEIN");
         var next = render(changed, "ACTIVITY_PROTEIN_PLAN", "PROTEIN");
-        assertThat(next.summary()).contains("‘스트레칭’ 12분", "약 32 kcal", "20 g에서 50 g")
-                .doesNotContain("합성 운동", "150 kcal").isNotEqualTo(first.summary());
+        assertThat(String.join(" ", next.details())).contains("‘스트레칭’ 12분", "약 32 kcal", "20 g에서 50 g")
+                .doesNotContain("합성 운동", "150 kcal");
+        assertThat(next.details()).isNotEqualTo(first.details());
+        assertThat(next.summary()).isEqualTo(first.summary());
         assertThat(next.summary()).doesNotContain("근력", "유산소", "회복", "필요량", "근육");
     }
 
@@ -105,11 +115,11 @@ class MenuRecommendationRationalesTest {
         var negative = withExercises(original, List.of(new ExerciseObservation(0, "걷기", 10, -5, null)), true);
         var zero = withExercises(original, List.of(new ExerciseObservation(0, "걷기", 10, 0, null)), true);
         for (var input : List.of(missing, negative)) {
-            var summary = render(input, "ACTIVITY_CALORIE_PLAN", "CALORIES").summary();
-            assertThat(summary).contains("‘걷기’ 10분", "소모 칼로리는 기록되지 않았어요", "1200 kcal")
+            var detail = String.join(" ", render(input, "ACTIVITY_CALORIE_PLAN", "CALORIES").details());
+            assertThat(detail).contains("‘걷기’ 10분", "소모 칼로리는 기록되지 않았어요", "1200 kcal")
                     .doesNotContain("약 0", "0 kcal로", "-5 kcal");
         }
-        assertThat(render(zero, "ACTIVITY_PROTEIN_PLAN", "PROTEIN").summary())
+        assertThat(String.join(" ", render(zero, "ACTIVITY_PROTEIN_PLAN", "PROTEIN").details()))
                 .contains("소모량은 0 kcal로 기록돼 있어요").doesNotContain("약 0", "기록되지 않았");
     }
 
@@ -125,7 +135,7 @@ class MenuRecommendationRationalesTest {
         for (int i = 2; i <= 5; i++) records.add(new ExerciseObservation(0, "다른 운동 " + i, 30 * i, 100 * i, null));
         var input = withExercises(original, records, true);
         var explanation = render(input, "ACTIVITY_PROTEIN_PLAN", "PROTEIN");
-        assertThat(explanation.summary()).contains("‘첫 운동’ 15분", "약 70 kcal")
+        assertThat(String.join(" ", explanation.details())).contains("‘첫 운동’ 15분", "약 70 kcal")
                 .doesNotContain("어제 운동", "다른 운동", "150분", "670 kcal");
         assertThat(explanation.tradeoffs()).anyMatch(value -> value.contains("중 한 건"));
         var oldOnly = withExercises(original, List.of(new ExerciseObservation(1, "이전 운동", 30, 150, null)), true);
@@ -154,15 +164,19 @@ class MenuRecommendationRationalesTest {
                 menu.fat(), menu.comparisonMode(), menu.menuScope());
         var bounded = MenuRecommendationRationales.enrich(new MenuComparisonInput(active.savedDailyCalorieGoal(), active.today(), active.recent(),
                 List.of(longMenu), active.evidence(), active.recordContext(), active.weightGoalDirection()));
-        var summary = render(bounded, "ACTIVITY_PROTEIN_PLAN", "PROTEIN").summary();
-        assertThat(summary).contains("…’ 메뉴를", "2147483647분", "약 2147483647 kcal").hasSizeLessThanOrEqualTo(500);
-        assertThat(render(original, "ACTIVITY_PROTEIN_PLAN", "PROTEIN").summary()).contains("‘합성 메뉴’ 메뉴를").doesNotContain("‘합성 메뉴’를");
+        var explanation = render(bounded, "ACTIVITY_PROTEIN_PLAN", "PROTEIN");
+        assertThat(explanation.summary()).hasSizeLessThanOrEqualTo(120).doesNotContain("닭", "운동운동", "2147483647");
+        assertThat(String.join(" ", explanation.details())).contains("…’ 메뉴의", "2147483647분", "약 2147483647 kcal");
+        assertThat(explanation.details()).allMatch(value -> value.codePointCount(0, value.length()) <= 500);
+        assertThat(String.join(" ", render(original, "ACTIVITY_PROTEIN_PLAN", "PROTEIN").details()))
+                .contains("‘합성 메뉴’ 메뉴의").doesNotContain("‘합성 메뉴’를");
     }
 
     @Test void nameOnlyAlternativeMakesNoIngredientNutritionOrWholeHistoryClaim() {
         var nameOnly = input(true, "20", 700L, false, false, null, null);
         var relation = render(nameOnly, "NAME_VARIETY", "MENU_VARIETY");
-        assertThat(relation.summary()).contains("기록에 있는 ‘합성 기록 음식’", "이름이 다른 ‘합성 메뉴’", "대안");
+        assertThat(relation.summary()).isEqualTo("최근 식사 기록을 참고해, 다른 메뉴도 골라봤어요.");
+        assertThat(relation.details()).singleElement().asString().contains("기록에는 ‘합성 기록 음식’", "‘합성 메뉴’ 메뉴", "이름이 달라요");
         assertThat(relation.summary()).doesNotContain("단백질", "재료", "최근 먹지", "균형 잡힌", "채소");
         assertThat(relation.tradeoffs()).anyMatch(value -> value.contains("재료나 영양 구성이 다른지는 확인되지 않았어요"));
         var original = nameOnly.recordContext();
@@ -212,7 +226,8 @@ class MenuRecommendationRationalesTest {
         var absent = input(false, null, null, false, true, "30", "500");
         var limited = MenuComparisonService.validate(output, absent, List.of(ref), Map.of(ref, entry), json).get(0);
         assertThat(limited.explanation().type()).isEqualTo("INFORMATION_LIMITED");
-        assertThat(limited.explanation().summary()).contains("구체적인 근거는 부족");
+        assertThat(limited.explanation().summary()).contains("근거는 아직 충분하지");
+        assertThat(limited.explanation().details()).singleElement().asString().contains("구체적인 근거가 부족");
         var available = input(true, "20", 700L, false, true, "30", "500");
         assertThatThrownBy(() -> MenuComparisonService.validate(output, available, List.of(ref), Map.of(ref, entry), json))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -229,6 +244,96 @@ class MenuRecommendationRationalesTest {
                 .doesNotContain("rationaleChoices");
     }
 
+    @Test void previousDayProteinUsesBothDaysWithoutCarryingYesterdaysIntakeIntoToday() {
+        var original = input(true, "20", 700L, true, true, "30", "500");
+        var prior = previous(true, "35", List.of(new FoodObservation(1, "DINNER", "어제 비빔밥")),
+                List.of(new ExerciseObservation(1, "어제 수영", 25, 170, "CARDIO")));
+        var both = withPrevious(original, prior, true);
+        var result = render(both, "PREVIOUS_DAY_PROTEIN_PLAN", "PROTEIN");
+        assertThat(result.summary()).isEqualTo("어제와 오늘 식사 기록을 살펴보고, 단백질을 보탤 수 있는 메뉴를 골랐어요.")
+                .doesNotContain("35", "20", "30", "부족", "보충", "kcal", " g");
+        assertThat(result.details()).hasSize(3);
+        assertThat(result.details().get(0)).contains("어제", "35 g", "목표 100 g");
+        assertThat(result.details().get(1)).contains("오늘 기록은 20 g에서 50 g").doesNotContain("85 g", "35 g");
+        assertThat(result.details().get(2)).contains("어제 기록한 ‘어제 수영’ 25분", "약 170 kcal").doesNotContain("합성 운동");
+        assertThat(result.tradeoffs()).anyMatch(value -> value.contains("더하거나 보충해야 할 양으로 계산하지"));
+        assertThat(both.rationaleChoices()).filteredOn(value -> value.type().equals("PREVIOUS_DAY_PROTEIN_PLAN"))
+                .singleElement().satisfies(value -> assertThat(value.requiredEvidenceIds())
+                        .containsExactly("C_COMPOSITION", "C_PREVIOUS_DAY", "C_PROTEIN_PLAN", "M0_PROTEIN"));
+        assertThat(both.rationaleChoices()).hasSize(2);
+        assertThatThrownBy(() -> MenuRecommendationRationales.validateAndRender(both, "M0", "PROTEIN",
+                "M0_R_PREVIOUS_DAY_PROTEIN_PLAN", Set.of("C_PREVIOUS_DAY", "C_PROTEIN_PLAN", "M0_PROTEIN")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void missingOrUnknownPriorProteinCannotCreateATwoDayProteinClaim() {
+        var original = input(true, "20", 700L, false, true, "30", "500");
+        for (var prior : List.of(previous(false, null, List.of(), List.of()), previous(true, null, List.of(), List.of()),
+                previous(true, "100", List.of(), List.of()), previous(true, "110", List.of(), List.of()))) {
+            assertThat(withPrevious(original, prior, true).rationaleChoices())
+                    .noneMatch(value -> value.type().equals("PREVIOUS_DAY_PROTEIN_PLAN"));
+        }
+        var validPrior = previous(true, "35", List.of(new FoodObservation(1, "LUNCH", "어제 메뉴")), List.of());
+        assertThat(withPrevious(input(false, null, null, false, true, "30", "500"), validPrior, true).rationaleChoices())
+                .noneMatch(value -> value.type().contains("PROTEIN") || value.type().contains("CALORIE"));
+        assertThat(withPrevious(original, validPrior, false).rationaleChoices())
+                .noneMatch(value -> value.type().startsWith("PREVIOUS_DAY"));
+        assertThat(withPrevious(input(true, "85", 700L, false, true, "30", "500"), validPrior, true).rationaleChoices())
+                .noneMatch(value -> value.type().contains("PROTEIN"));
+    }
+
+    @Test void yesterdayExerciseCanContextualizeTodayFoodButNeverAddAnAllowance() {
+        var original = input(true, "20", 700L, false, true, "30", "500");
+        var prior = previous(false, null, List.of(), List.of(new ExerciseObservation(1, "자전거", 45, 280, "CARDIO")));
+        var previousActive = withPrevious(original, prior, true);
+        for (String type : List.of("ACTIVITY_PROTEIN_PLAN", "ACTIVITY_CALORIE_PLAN")) {
+            var result = render(previousActive, type, type.contains("PROTEIN") ? "PROTEIN" : "CALORIES");
+            assertThat(result.summary()).contains("어제 운동").doesNotContain("회복", "보충", "추가 섭취", "280");
+            assertThat(String.join(" ", result.details())).contains("어제 기록한 ‘자전거’ 45분", "약 280 kcal")
+                    .doesNotContain("2280 kcal", "1480 kcal", "980 kcal");
+            assertThat(result.tradeoffs().get(0)).contains("어제 운동", "소모량은 섭취 목표에 더하지");
+            assertThat(previousActive.rationaleChoices()).filteredOn(value -> value.type().equals(type)).singleElement()
+                    .satisfies(value -> assertThat(value.requiredEvidenceIds()).hasSize(4).contains("C_PREVIOUS_DAY").doesNotContain("C_EXERCISES"));
+        }
+        var todayActive = withExercises(previousActive, List.of(new ExerciseObservation(0, "오늘 걷기", 10, 40, null)), true);
+        var today = render(todayActive, "ACTIVITY_CALORIE_PLAN", "CALORIES");
+        assertThat(today.summary()).startsWith("오늘 운동");
+        assertThat(String.join(" ", today.details())).contains("오늘 기록한 ‘오늘 걷기’ 10분", "약 40 kcal").doesNotContain("자전거", "280 kcal");
+        assertThat(withPrevious(input(false, null, null, false, true, "30", "500"), prior, true).rationaleChoices()).isEmpty();
+    }
+
+    @Test void yesterdayNameAlternativeWorksWithoutTodayFoodAndUsesOnlyExplicitBoundedPreviousRows() {
+        var original = input(false, null, null, false, false, null, null);
+        var prior = previous(true, null, List.of(new FoodObservation(1, "DINNER", "어제 김밥")),
+                List.of(new ExerciseObservation(1, "어제 스트레칭", 8, null, null)));
+        var result = render(withPrevious(original, prior, true), "PREVIOUS_DAY_VARIETY", "MENU_NAME");
+        assertThat(result.summary()).isEqualTo("어제 식사 기록을 참고해, 다른 메뉴도 골라봤어요.");
+        assertThat(result.details().get(0)).contains("어제 식사 기록", "어제 김밥", "합성 메뉴", "이름이 달라요");
+        assertThat(result.details().get(1)).contains("어제 스트레칭", "8분", "소모 칼로리는 기록되지");
+        assertThat(result.tradeoffs()).anyMatch(value -> value.contains("재료나 영양 구성이 다른지는 확인되지"));
+        assertThat(result.summary()).doesNotContain("안 먹", "균형", "건강", "다양한 영양");
+        var exact = previous(true, null, List.of(new FoodObservation(1, "DINNER", "합성  메뉴")), List.of());
+        assertThat(withPrevious(original, exact, true).rationaleChoices()).isEmpty();
+        var wrongDay = previous(true, null, List.of(new FoodObservation(0, "LUNCH", "다른 날 메뉴")), List.of());
+        assertThat(withPrevious(original, wrongDay, true).rationaleChoices()).isEmpty();
+    }
+
+    @Test void allPublishedSummariesAreCompactAndArithmeticAndCautionsStayInDetails() {
+        var numeric = input(true, "20", 700L, true, true, "30", "500");
+        var prior = withPrevious(numeric, previous(true, "35", List.of(new FoodObservation(1, "DINNER", "어제 메뉴")), List.of()), true);
+        var nameOnly = withPrevious(input(false, null, null, false, false, null, null),
+                previous(true, null, List.of(new FoodObservation(1, "DINNER", "어제 메뉴")), List.of()), true);
+        for (var value : List.of(numeric, prior, nameOnly)) for (var choice : value.rationaleChoices()) {
+            String focus = choice.type().contains("PROTEIN") ? "PROTEIN" : choice.type().contains("CALORIE") ? "CALORIES" : "MENU_NAME";
+            var result = render(value, choice.type(), focus);
+            assertThat(result.summary()).doesNotContain("kcal", " g", "계산", "않았", "미공개", "지점", "분량");
+            assertThat(result.summary().codePointCount(0, result.summary().length())).isLessThanOrEqualTo(120);
+            assertThat(result.details()).isNotEmpty().hasSizeLessThanOrEqualTo(4);
+            assertThat(result.details()).allMatch(text -> text.codePointCount(0, text.length()) <= 500);
+            assertThat(result.tradeoffs()).isNotEmpty();
+        }
+    }
+
     private static com.example.myserver.dto.places.MenuComparisonResponse.Explanation render(MenuComparisonInput input, String type, String focus) {
         var choice = input.rationaleChoices().stream().filter(value -> value.type().equals(type)).findFirst().orElseThrow();
         return MenuRecommendationRationales.validateAndRender(input, "M0", focus, choice.rationaleId(), Set.copyOf(choice.requiredEvidenceIds()));
@@ -237,10 +342,29 @@ class MenuRecommendationRationalesTest {
     private static MenuComparisonInput withExercises(MenuComparisonInput source, List<ExerciseObservation> exercises, boolean includeEvidence) {
         var original = source.recordContext();
         var context = new DiningRecordContext(original.targets(), original.foodRecords(), original.foodRecordCount(), original.foodDetailsTruncated(),
-                exercises, exercises.size(), true, original.todayMealTotals());
+                exercises, exercises.size(), true, original.todayMealTotals(), original.previousDay());
         var evidence = new ArrayList<>(source.evidence());
         evidence.removeIf(value -> value.id().equals("C_EXERCISES"));
         if (includeEvidence) evidence.add(new Evidence("C_EXERCISES", "", "검증용 운동 관찰 자료"));
+        return MenuRecommendationRationales.enrich(new MenuComparisonInput(source.savedDailyCalorieGoal(), source.today(), source.recent(),
+                source.menus(), List.copyOf(evidence), context, source.weightGoalDirection()));
+    }
+
+    private static PreviousDayContext previous(boolean recorded, String protein, List<FoodObservation> foods,
+            List<ExerciseObservation> exercises) {
+        return new PreviousDayContext(recorded, recorded ? 1 : 0, recorded ? 650L : null,
+                recorded ? new BigDecimal("75") : null, protein == null ? null : new BigDecimal(protein),
+                recorded ? new BigDecimal("23") : null, !exercises.isEmpty(), exercises.size(), exercises.isEmpty() ? null : 45L,
+                exercises.isEmpty() ? null : 280L, foods, true, exercises, false);
+    }
+
+    private static MenuComparisonInput withPrevious(MenuComparisonInput source, PreviousDayContext previous, boolean includeEvidence) {
+        var original = source.recordContext();
+        var context = new DiningRecordContext(original.targets(), original.foodRecords(), original.foodRecordCount(), original.foodDetailsTruncated(),
+                original.exerciseRecords(), original.exerciseRecordCount(), original.exerciseDetailsTruncated(), original.todayMealTotals(), previous);
+        var evidence = new ArrayList<>(source.evidence());
+        evidence.removeIf(value -> value.id().equals("C_PREVIOUS_DAY"));
+        if (includeEvidence) evidence.add(new Evidence("C_PREVIOUS_DAY", "", "검증용 어제 식사·운동 관찰 자료"));
         return MenuRecommendationRationales.enrich(new MenuComparisonInput(source.savedDailyCalorieGoal(), source.today(), source.recent(),
                 source.menus(), List.copyOf(evidence), context, source.weightGoalDirection()));
     }

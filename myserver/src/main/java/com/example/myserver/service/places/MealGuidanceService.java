@@ -158,6 +158,8 @@ public class MealGuidanceService {
                         : "GAIN".equals(weightDirection) ? "현재 기록보다 높은 목표 체중을 저장했어요." : "현재 기록과 같은 목표 체중을 저장했어요."));
         var details = detailedConsent ? context.diningRecordContext() : null;
         if (details != null) {
+            String previousDay = PreviousDayDiningEvidence.describe(details.previousDay());
+            if (previousDay != null) evidence.add(new MealGuidanceInput.Evidence("PREVIOUS_DAY", previousDay));
             if (!details.foodRecords().isEmpty()) evidence.add(new MealGuidanceInput.Evidence("RECENT_FOOD",
                     "최근 기록한 음식: " + details.foodRecords().stream().limit(6)
                             .map(food -> food.foodName()).distinct().collect(java.util.stream.Collectors.joining(" · "))

@@ -85,8 +85,10 @@ class SpringAiMenuComparisonGeneratorTest {
         assertThat(schema.at("/properties/selections/items/properties").size()).isEqualTo(4);
         assertThat(SpringAiMenuComparisonGenerator.SYSTEM).contains("WHY this option", "ALL its requiredEvidenceIds",
                 "not a medical deficiency", "not permission to eat or skip", "No useful grounded relationship means return empty");
-        assertThat(SpringAiMenuComparisonGenerator.SYSTEM).contains("ACTIVITY_CALORIE_PLAN", "require C_EXERCISES",
+        assertThat(SpringAiMenuComparisonGenerator.SYSTEM).contains("ACTIVITY_CALORIE_PLAN", "C_EXERCISES for today's activity or C_PREVIOUS_DAY for yesterday's activity",
                 "Never subtract", "add it to the saved goal", "recorded burn estimate (which may be unknown)");
+        assertThat(SpringAiMenuComparisonGenerator.SYSTEM).contains("recordContext.previousDay", "never combine day totals",
+                "PREVIOUS_DAY_PROTEIN_PLAN", "PREVIOUS_DAY_VARIETY", "moves arithmetic/caveats into details");
     }
 
     @Test void malformedOrUnownedRelationshipChoicesFailBeforeSendingAnyProviderRequest() {

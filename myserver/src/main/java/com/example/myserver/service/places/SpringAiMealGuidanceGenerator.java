@@ -18,7 +18,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 /** A single cancellable, private, structured selection; never sends Google/place/location data. */
 @Component
 public class SpringAiMealGuidanceGenerator implements MealGuidanceGenerator {
-    // The separately consented v2 allowlist contains at most 20 foods and 12 exercises.
+    // v2: 20 recent foods/12 exercises plus independently bounded 4+4 prior-day details.
     // Its valid UTF-8 representation can exceed v1's 16 KiB, especially for Korean names.
     static final int MAX_INPUT_BYTES = 32768;
     static final String SCHEMA = """
@@ -42,6 +42,11 @@ public class SpringAiMealGuidanceGenerator implements MealGuidanceGenerator {
         recorded exercise presence/minutes and the supplied weight goal direction to choose useful trade-offs.
         If recordContext is present (separate v2 consent), also consider recorded food names and meal types,
         per-meal observed totals, exercise names/categories/durations and recorded burn estimates.
+        The explicit recordContext.previousDay contains yesterday's separate record totals and a capped
+        sample of food/exercise names. Consider those together with today's progress, especially when
+        the recent detail list is filled by today. PREVIOUS_DAY evidence supports meal exploration,
+        not today's EXERCISE_RECOVERY. Never add yesterday's intake/burn to today, carry over a deficit,
+        claim recovery needs, compensate for yesterday's choices, or treat a missing prior day as zero.
         Distinguish an active day from a rest day and repetitive recorded choices from varied choices.
         Planning targets are the app's saved-goal allocation, not medically established needs or health scores.
         DaysAgo is a relative observation window. Truncated details are a sample, never a complete history.

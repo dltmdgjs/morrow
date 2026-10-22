@@ -168,6 +168,8 @@ public class AutomaticMenuPersonalizationService {
                                     ? " (기록된 예상 소모량 " + exercise.caloriesBurned() + " kcal)"
                                     : " (소모 칼로리 미기록)"))
                         .collect(java.util.stream.Collectors.joining(" · ")) + ". 소모량은 추정치이며 추가 섭취 허용량이 아니에요."));
+        String previousDay = PreviousDayDiningEvidence.describe(details.previousDay());
+        if (previousDay != null) evidence.add(new MenuComparisonInput.Evidence("C_PREVIOUS_DAY", "", previousDay));
         String direction = MealGuidanceService.input(context).weightGoalDirection();
         if (!"UNKNOWN".equals(direction)) evidence.add(new MenuComparisonInput.Evidence("C_WEIGHT_GOAL", "",
                 "체중 목표 방향: " + switch (direction) { case "LOSE" -> "감량"; case "GAIN" -> "증량"; default -> "유지"; }

@@ -52,8 +52,14 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
         reward lowest calories. Consider meaningful alternatives, repetition and the recorded activity.
         Planning nutrient targets are a product allocation, not medical needs. Burn is an estimate, never
         extra food allowance. Details may be truncated; missing records are not missing meals.
+        recordContext.previousDay is a separately bounded snapshot of YESTERDAY, even when today's
+        detail list is full. Consider yesterday's recorded food choices and activity alongside today's
+        progress and saved goal. Compare each day separately: never combine day totals, carry over
+        a nutrient/calorie deficit, compensate for yesterday's activity, or assume an unrecorded meal was skipped.
+        Missing prior-day records/values are unknown. A capped name list is a sample, never a whole day.
         Only when recordContext exists, NAME_ONLY or numeric options may additionally use MENU_VARIETY
-        (requires Mx_NAME and C_FOODS) or EXERCISE_MEAL (requires Mx_NAME and C_EXERCISES).
+        (requires Mx_NAME and C_FOODS, or C_PREVIOUS_DAY for a supplied previous-day relationship)
+        or EXERCISE_MEAL (requires Mx_NAME and C_EXERCISES).
         These are qualitative name-level choices, not claims about actual ingredients or nutrient amounts.
         Do not select several identical menu names to fill the count. Prefer genuinely distinct alternatives.
         INFORMATION requires Mx_PORTION; CALORIES requires Mx_CALORIES; PROTEIN requires Mx_PROTEIN;
@@ -67,12 +73,22 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
         PROTEIN_PLAN_PROGRESS and ACTIVITY_PROTEIN_PLAN use PROTEIN focus: they link publicly known protein
         to the app planning-target gap, not a medical deficiency, recovery claim or exercise food allowance.
         CALORIE_PLAN_FIT and ACTIVITY_CALORIE_PLAN use CALORIES focus: they compare against the unchanged
-        saved plan, not permission to eat or skip. Activity relationships require C_EXERCISES, referring to
-        a supplied today's named activity, duration and recorded burn estimate (which may be unknown).
+        saved plan, not permission to eat or skip. Activity relationships require ALL supplied IDs:
+        C_EXERCISES for today's activity or C_PREVIOUS_DAY for yesterday's activity, referring to the
+        supplied named activity, duration and recorded burn estimate (which may be unknown).
         Prefer a relevant activity relationship when today's activity affects the explanation. Never subtract
         burn from intake, add it to the saved goal, infer recovery needs or turn exercise into food allowance.
         NAME_VARIETY uses MENU_NAME or MENU_VARIETY: it is only a different recorded name, not different
         ingredients, balanced nutrition or evidence that the person has never eaten the dish.
+        PREVIOUS_DAY_PROTEIN_PLAN uses PROTEIN focus and its four supplied facts: it compares separate
+        yesterday/today protein entries with the saved planning goal and today's same-menu contribution,
+        never adding yesterday's amount to today or diagnosing actual deficiency.
+        PREVIOUS_DAY_VARIETY uses MENU_NAME or MENU_VARIETY and C_PREVIOUS_DAY: it means a different
+        literal name from the sampled yesterday names, not different ingredients or a complete-history claim.
+        Activity relationships may use yesterday's explicitly supplied activity when today's activity is absent;
+        include their supplied C_PREVIOUS_DAY instead of inventing TODAY exercise evidence.
+        The server renders a brief decision summary and moves arithmetic/caveats into details. Do not
+        generate your own summary, detailed prose, numbers, or any additional JSON field.
         Never use another option's rationaleId, invent a relationship, or omit its required facts.
         If an option has no supplied rationaleChoice, rationaleId may be null ONLY for an explicitly
         information-limited alternative. Do not present it as personally healthier or more suitable.
@@ -183,7 +199,7 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
         if (evidenceIds.stream().anyMatch(id -> id.endsWith("_CALORIES"))) focuses.add("CALORIES");
         if (evidenceIds.stream().anyMatch(id -> id.endsWith("_PROTEIN"))) focuses.add("PROTEIN");
         if (evidenceIds.stream().anyMatch(id -> id.endsWith("_MACROS"))) focuses.add("COMPOSITION");
-        if (input.recordContext() != null && evidenceIds.contains("C_FOODS")) focuses.add("MENU_VARIETY");
+        if (input.recordContext() != null && (evidenceIds.contains("C_FOODS") || evidenceIds.contains("C_PREVIOUS_DAY"))) focuses.add("MENU_VARIETY");
         if (input.recordContext() != null && evidenceIds.contains("C_EXERCISES")) focuses.add("EXERCISE_MEAL");
         return json.writeValueAsString(schema);
     }

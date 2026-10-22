@@ -73,8 +73,7 @@ class DiningMenuPersonalizationRankerTest {
                 original.comparisonBasis(), explanation);
         var result = ranker.rankWithPersonalization(places(place("near", "restaurant", 10), place("far", "restaurant", 900)),
                 context(1800), unavailable(), compared(selected));
-        assertThat(result.restaurants().get(0).recommendationReasons()).containsExactly(explanation.summary(),
-                "일부 기록만 포함했어요.", "지점 별로 메뉴가 상이할 수 있습니다.");
+        assertThat(result.restaurants().get(0).recommendationReasons()).containsExactly(explanation.summary());
         assertThat(result.menuPersonalization().rankings().get(0).reasons()).containsExactlyElementsOf(original.reasons());
         assertThat(result.menuPersonalization().rankings().get(0).explanation()).isEqualTo(explanation);
     }

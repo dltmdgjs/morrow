@@ -119,6 +119,48 @@ class PersonalDiningRecordContextIntegrationTest {
         assertThat(masters.findById(master.getId()).orElseThrow().getMet()).isEqualByComparingTo("9");
     }
 
+    @Test void previousDayGetsCompleteOwnTotalsAndSeparateBoundedDetailsEvenWhenTodayFillsRecentCaps() {
+        Member owner = member(2000), other = member(1800);
+        for (int index = 0; index < 25; index++) food(owner, TODAY, MealType.LUNCH, "오늘 음식 " + index, 100);
+        for (int index = 0; index < 15; index++) exercises.save(new ExerciseRecord(owner, TODAY, "오늘 운동 " + index, 10, 50));
+        for (int index = 0; index < 6; index++) {
+            food(owner, TODAY.minusDays(1), MealType.DINNER, "어제 음식 " + index, 120);
+            exercises.save(new ExerciseRecord(owner, TODAY.minusDays(1), "어제 운동 " + index, 12, 40));
+        }
+        food(owner, TODAY.minusDays(2), MealType.LUNCH, "그저께 음식", 900);
+        food(other, TODAY.minusDays(1), MealType.LUNCH, "다른 회원 음식", 900);
+        exercises.save(new ExerciseRecord(owner, TODAY.minusDays(2), "그저께 운동", 99, 999));
+        exercises.save(new ExerciseRecord(other, TODAY.minusDays(1), "다른 회원 운동", 99, 999));
+        entities.flush(); entities.clear();
+
+        var snapshot = contexts.createForMenuDiscovery(owner.getId());
+        var context = snapshot.diningRecordContext();
+        var previous = context.previousDay();
+        assertThat(context.foodRecords()).hasSize(20).allMatch(value -> value.daysAgo() == 0);
+        assertThat(context.exerciseRecords()).hasSize(12).allMatch(value -> value.daysAgo() == 0);
+        assertThat(previous.foodRecorded()).isTrue();
+        assertThat(previous.foodRecordCount()).isEqualTo(6);
+        assertThat(previous.calories()).isEqualTo(720);
+        assertThat(previous.carbohydrate()).isEqualByComparingTo("120");
+        assertThat(previous.protein()).isEqualByComparingTo("60");
+        assertThat(previous.fat()).isEqualByComparingTo("30");
+        assertThat(previous.foodRecords()).hasSize(4).allMatch(value -> value.daysAgo() == 1);
+        assertThat(previous.foodRecords()).extracting(value -> value.foodName())
+                .containsExactly("어제 음식 5", "어제 음식 4", "어제 음식 3", "어제 음식 2");
+        assertThat(previous.foodDetailsTruncated()).isTrue();
+        assertThat(previous.exerciseRecorded()).isTrue();
+        assertThat(previous.exerciseRecordCount()).isEqualTo(6);
+        assertThat(previous.exerciseMinutes()).isEqualTo(72);
+        assertThat(previous.caloriesBurned()).isEqualTo(240);
+        assertThat(previous.exerciseRecords()).hasSize(4).allMatch(value -> value.daysAgo() == 1);
+        assertThat(previous.exerciseRecords()).extracting(value -> value.exerciseName())
+                .containsExactly("어제 운동 5", "어제 운동 4", "어제 운동 3", "어제 운동 2");
+        assertThat(previous.exerciseRecords()).allMatch(value -> value.category() == null);
+        assertThat(previous.exerciseDetailsTruncated()).isTrue();
+        assertThat(snapshot.today().calories()).isEqualTo(2500);
+        assertThat(snapshot.today().exerciseMinutes()).isEqualTo(150);
+    }
+
     @Test void savedCaloriePlanTargetsAreNotRecomputedFromProfileAndUnknownRecordsStayUnknown() {
         Member owner = member(2000);
         var snapshot = contexts.createForMenuDiscovery(owner.getId());

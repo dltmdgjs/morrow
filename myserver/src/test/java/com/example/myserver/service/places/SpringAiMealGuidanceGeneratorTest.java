@@ -44,6 +44,8 @@ class SpringAiMealGuidanceGeneratorTest {
         assertThat(sent.responseFormat().getJsonSchema().getStrict()).isTrue();
         assertThat(sent.messages()).hasSize(2);
         assertThat(sent.messages().get(0).content()).contains("No tools", "NOT zero intake", "Never use fixed", "vegetable/fiber", "No restaurant/menu facts");
+        assertThat(sent.messages().get(0).content()).contains("recordContext.previousDay", "Never add yesterday's intake/burn to today",
+                "not today's EXERCISE_RECOVERY");
         var schema = json.readTree(SpringAiMealGuidanceGenerator.SCHEMA);
         assertThat(schema.path("additionalProperties").asBoolean()).isFalse();
         assertThat(schema.at("/properties/directions/maxItems").asInt()).isEqualTo(2);
@@ -120,6 +122,24 @@ class SpringAiMealGuidanceGeneratorTest {
         assertThatThrownBy(() -> generator.generate(oversized)).hasMessage("Meal guidance unavailable").hasNoCause()
                 .satisfies(failure -> assertThat(DiningAiDiagnostics.reason(failure)).isEqualTo(DiningAiDiagnostics.Reason.INPUT_LIMIT));
         verifyNoInteractions(existing, builder, bounded);
+    }
+    @Test void maximumRecentPlusIndependentlyBoundedPreviousDayStillFitsTheExistingPrivateInputCap() throws Exception {
+        var base = detailedInput("🧠".repeat(78), "🧠".repeat(78));
+        var old = base.recordContext();
+        var previous = new PreviousDayContext(true,30,900L,new BigDecimal("80"),new BigDecimal("25"),new BigDecimal("20"),
+                true,20,90L,500L,IntStream.range(0,4).mapToObj(i -> new FoodObservation(1,"DINNER","🧠".repeat(80))).toList(),true,
+                IntStream.range(0,4).mapToObj(i -> new ExerciseObservation(1,"🧠".repeat(80),30,150,null)).toList(),true);
+        var details = new DiningRecordContext(old.targets(),old.foodRecords(),old.foodRecordCount(),old.foodDetailsTruncated(),
+                old.exerciseRecords(),old.exerciseRecordCount(),old.exerciseDetailsTruncated(),old.todayMealTotals(),previous);
+        var evidence = new java.util.ArrayList<>(base.evidence());
+        evidence.add(new MealGuidanceInput.Evidence("PREVIOUS_DAY",PreviousDayDiningEvidence.describe(previous)));
+        var input = new MealGuidanceInput(base.savedDailyCalorieGoal(),base.today(),base.recent(),base.weightGoalDirection(),List.copyOf(evidence),details);
+        // Match the generator's actual message string encoded as UTF-8, not Jackson's escaped byte writer.
+        assertThat(json.writeValueAsString(input).getBytes(StandardCharsets.UTF_8))
+                .hasSizeLessThanOrEqualTo(SpringAiMealGuidanceGenerator.MAX_INPUT_BYTES);
+        when(bounded.chatCompletionStream(any())).thenReturn(Flux.just(chunk("{\"directions\":[]}",null,"stop")));
+        assertThat(generator.generate(input)).isEqualTo("{\"directions\":[]}");
+        verify(bounded,times(1)).chatCompletionStream(any());
     }
 
     @Test void providerErrorsRefusalIncompleteOutputAndOversizeExposeNoBodyOrCause() throws Exception {

@@ -209,6 +209,83 @@ class RecordMenuPersonalizationHttpIntegrationTest {
         assertThat(snapshot()).isEqualTo(before);
     }
 
+    @Test void previousDayOwnedRecordsReachBothPromptsAndChangeValidatedMenuChoiceWithoutChangingTodaysGoalOrRecords() throws Exception {
+        Member saladYesterday = fixtureAccount(2000, "계란", false);
+        Member bowlYesterday = fixtureAccount(2000, "계란", false);
+        foods.save(new FoodRecord(saladYesterday, TODAY.minusDays(1), MealType.DINNER, SALAD_NAME,
+                new BigDecimal("150"), 500, new BigDecimal("60"), new BigDecimal("25"), new BigDecimal("15")));
+        foods.save(new FoodRecord(bowlYesterday, TODAY.minusDays(1), MealType.DINNER, BOWL_NAME,
+                new BigDecimal("150"), 500, new BigDecimal("60"), new BigDecimal("25"), new BigDecimal("15")));
+        for (Member owner : List.of(saladYesterday, bowlYesterday))
+            exercises.save(new ExerciseRecord(owner, TODAY.minusDays(1), "어제 실내 자전거", 25, 180));
+        doAnswer(call -> {
+            MenuComparisonInput input = call.getArgument(0);
+            // This mocked selector tests the real validation/ranking contract, not external AI quality.
+            var choices = input.rationaleChoices().stream()
+                    .filter(choice -> "PREVIOUS_DAY_VARIETY".equals(choice.type())).toList();
+            assertThat(choices).hasSize(1);
+            var choice = choices.get(0);
+            var selection = json.createObjectNode().put("optionId", choice.optionId())
+                    .put("rationaleId", choice.rationaleId()).put("focus", "MENU_NAME");
+            selection.set("evidenceIds", json.valueToTree(choice.requiredEvidenceIds()));
+            return json.createObjectNode().set("selections", json.createArrayNode().add(selection)).toString();
+        }).when(menuGenerator).generate(any());
+        var before = snapshot();
+
+        JsonNode afterSalad = search(saladYesterday, 2);
+        JsonNode afterBowl = search(bowlYesterday, 2);
+        for (JsonNode result : List.of(afterSalad, afterBowl)) {
+            assertThat(result.path("ranking").asText()).isEqualTo("PERSONALIZED_MENU_CHOICES");
+            assertThat(result.path("menuPersonalization").path("status").asText()).isEqualTo("COMPARED");
+            var ranking = result.path("menuPersonalization").path("rankings").get(0);
+            assertThat(ranking.path("explanation").path("type").asText()).isEqualTo("PREVIOUS_DAY_VARIETY");
+            assertThat(ranking.path("explanation").path("summary").asText()).contains("어제");
+            assertThat(result.path("restaurants").get(0).path("recommendationReasons").get(0).asText())
+                    .isEqualTo(ranking.path("explanation").path("summary").asText());
+        }
+        assertThat(afterSalad.path("restaurants").get(0).path("placeId").asText()).isEqualTo(BOWL_PLACE);
+        assertThat(afterBowl.path("restaurants").get(0).path("placeId").asText()).isEqualTo(SALAD_PLACE);
+        assertThat(afterSalad.path("restaurants").get(0).path("recommendedMenus").get(0).path("name").asText()).isEqualTo(BOWL_NAME);
+        assertThat(afterBowl.path("restaurants").get(0).path("recommendedMenus").get(0).path("name").asText()).isEqualTo(SALAD_NAME);
+
+        var menuInputs = ArgumentCaptor.forClass(MenuComparisonInput.class);
+        var guidanceInputs = ArgumentCaptor.forClass(MealGuidanceInput.class);
+        verify(menuGenerator, times(2)).generate(menuInputs.capture());
+        verify(guidanceGenerator, times(2)).generate(guidanceInputs.capture());
+        assertThat(menuInputs.getAllValues().get(0).today()).isEqualTo(menuInputs.getAllValues().get(1).today());
+        assertThat(menuInputs.getAllValues().get(0).recent()).isEqualTo(menuInputs.getAllValues().get(1).recent());
+        assertThat(menuInputs.getAllValues()).allSatisfy(input -> {
+            assertThat(input.savedDailyCalorieGoal()).isEqualTo(2000);
+            assertThat(input.today().calories()).isEqualTo(600); // Yesterday's 500 kcal is not added to today.
+            assertThat(input.recordContext().previousDay().calories()).isEqualTo(500);
+            assertThat(input.evidence()).anyMatch(evidence -> "C_PREVIOUS_DAY".equals(evidence.id())
+                    && evidence.text().contains("어제 실내 자전거") && evidence.text().contains("25") && evidence.text().contains("180"));
+            assertPrivateOwnedPayload(json.valueToTree(input), saladYesterday, bowlYesterday);
+        });
+        assertThat(guidanceInputs.getAllValues()).allSatisfy(input -> {
+            assertThat(input.savedDailyCalorieGoal()).isEqualTo(2000);
+            var previous = input.recordContext().previousDay();
+            assertThat(previous.foodRecorded()).isTrue();
+            assertThat(previous.foodRecords()).singleElement().satisfies(food -> assertThat(food.daysAgo()).isEqualTo(1));
+            assertThat(previous.exerciseMinutes()).isEqualTo(25);
+            assertThat(previous.caloriesBurned()).isEqualTo(180);
+            assertThat(previous.exerciseRecords()).singleElement().satisfies(exercise -> {
+                assertThat(exercise.daysAgo()).isEqualTo(1);
+                assertThat(exercise.exerciseName()).isEqualTo("어제 실내 자전거");
+                assertThat(exercise.durationMinutes()).isEqualTo(25);
+                assertThat(exercise.caloriesBurned()).isEqualTo(180);
+            });
+            assertThat(input.evidence()).anyMatch(evidence -> "PREVIOUS_DAY".equals(evidence.id())
+                    && evidence.description().contains("어제 실내 자전거"));
+            assertPrivateOwnedPayload(json.valueToTree(input), saladYesterday, bowlYesterday);
+        });
+        assertThat(menuInputs.getAllValues().get(0).recordContext().previousDay().foodRecords().get(0).foodName()).isEqualTo(SALAD_NAME);
+        assertThat(menuInputs.getAllValues().get(1).recordContext().previousDay().foodRecords().get(0).foodName()).isEqualTo(BOWL_NAME);
+        assertThat(guidanceInputs.getAllValues().get(0).recordContext().previousDay().foodRecords().get(0).foodName()).isEqualTo(SALAD_NAME);
+        assertThat(guidanceInputs.getAllValues().get(1).recordContext().previousDay().foodRecords().get(0).foodName()).isEqualTo(BOWL_NAME);
+        assertThat(snapshot()).isEqualTo(before);
+    }
+
     @Test void oneExistingMenuScopeReusesSecondSearchForCulinaryCoverageThenSelectsWithActualOwnedRecords() throws Exception {
         when(google.searchRecommendationCandidates(any())).thenReturn(new NearbyRestaurantsResponse(
                 "GOOGLE_PLACES", "Google Maps", "POPULARITY", List.of(
