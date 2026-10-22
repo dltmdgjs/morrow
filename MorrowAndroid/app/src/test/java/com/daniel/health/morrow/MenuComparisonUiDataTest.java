@@ -139,6 +139,108 @@ public final class MenuComparisonUiDataTest {
         assertEquals("UNAVAILABLE", NearbyRestaurantsActivity.MenuComparisonResult.parse(response, Collections.singletonList(ref(1))).status);
     }
 
+    @Test public void relationalExplanationIsAdditiveImmutableAndKeepsExactFactEvidence() {
+        JsonObject response = comparison(ref(1));
+        JsonObject selection = response.getAsJsonArray("rankings").get(0).getAsJsonObject();
+        List<String> originalFacts = NearbyRestaurantsActivity.MenuComparisonResult.parse(response,
+                Collections.singletonList(ref(1))).rankings.get(0).reasons;
+        selection.add("explanation", explanation());
+        NearbyRestaurantsActivity.MenuComparisonRanking value = NearbyRestaurantsActivity.MenuComparisonResult
+                .parse(response, Collections.singletonList(ref(1))).rankings.get(0);
+        assertNotNull(value.explanation);
+        assertEquals("PROTEIN_PLAN_PROGRESS", value.explanation.type);
+        assertEquals("입력한 목표와 식사 기록에 비해 단백질을 더할 선택지여서 이 메뉴를 골랐어요.", value.explanation.summary);
+        assertEquals(originalFacts, value.reasons);
+        assertEquals(Collections.singletonList("기록하지 않은 식사까지 반영한 결과는 아니에요."), value.explanation.tradeoffs);
+        try { value.explanation.tradeoffs.clear(); fail("Explanation must be detached and immutable"); }
+        catch (UnsupportedOperationException expected) { }
+        selection.getAsJsonObject("explanation").addProperty("summary", "나중에 바뀐 원본");
+        assertFalse(value.explanation.summary.contains("나중에"));
+    }
+
+    @Test public void allSupportedExplanationTypesUsePlainTextWithoutChangingMissingNutrition() {
+        for (String type : Arrays.asList("PROTEIN_PLAN_PROGRESS", "ACTIVITY_PROTEIN_PLAN", "CALORIE_PLAN_FIT",
+                "NAME_VARIETY", "PROTEIN_ENERGY_TRADEOFF", "INFORMATION_LIMITED")) {
+            JsonObject detail = explanation(); detail.addProperty("type", type);
+            detail.addProperty("summary", "<b>서버 설명은 문자 그대로</b>");
+            JsonObject response = comparison(ref(1)); response.getAsJsonArray("rankings").get(0).getAsJsonObject().add("explanation", detail);
+            NearbyRestaurantsActivity.MenuComparisonRanking value = NearbyRestaurantsActivity.MenuComparisonResult
+                    .parse(response, Collections.singletonList(ref(1))).rankings.get(0);
+            assertEquals(type, value.explanation.type);
+            assertEquals("<b>서버 설명은 문자 그대로</b>", value.explanation.summary);
+        }
+        JsonObject onlyName = nameOnlyMenu(1, false), response = restaurants(onlyName);
+        JsonObject comparison = comparison(ref(1));
+        JsonObject selection = comparison.getAsJsonArray("rankings").get(0).getAsJsonObject();
+        selection.addProperty("comparisonBasis", "MENU_NAME");
+        JsonObject detail = explanation(); detail.addProperty("type", "NAME_VARIETY"); selection.add("explanation", detail);
+        response.add("menuPersonalization", comparison);
+        NearbyRestaurantsActivity.PlacesResult value = NearbyRestaurantsActivity.PlacesResult.parse(response);
+        assertEquals("COMPARED", value.menuPersonalization.status);
+        assertNotNull(value.menuPersonalization.rankings.get(0).explanation);
+        assertEquals("", value.places.get(0).menus.get(0).portion);
+        assertTrue(Double.isNaN(value.places.get(0).menus.get(0).calories));
+        assertTrue(Double.isNaN(value.places.get(0).menus.get(0).protein));
+    }
+
+    @Test public void explanationSummaryTakesPrecedenceOverRawFactsInTheMealSummary() {
+        JsonObject response = restaurants(menu(1, false));
+        JsonObject automatic = comparison(ref(1));
+        JsonObject selection = automatic.getAsJsonArray("rankings").get(0).getAsJsonObject();
+        selection.addProperty("comparisonBasis", "NUTRITION"); selection.add("explanation", explanation());
+        response.add("menuPersonalization", automatic);
+        NearbyRestaurantsActivity.PlacesResult value = NearbyRestaurantsActivity.PlacesResult.parse(response);
+        assertEquals(value.menuPersonalization.rankings.get(0).explanation.summary, value.mealSummary());
+        selection.remove("explanation");
+        NearbyRestaurantsActivity.PlacesResult legacy = NearbyRestaurantsActivity.PlacesResult.parse(response);
+        assertNull(legacy.menuPersonalization.rankings.get(0).explanation);
+        assertEquals(legacy.menuPersonalization.rankings.get(0).reasons.get(0), legacy.mealSummary());
+    }
+
+    @Test public void malformedOrFutureExplanationFallsBackToLegacyFactsWithoutHidingAValidSelection() {
+        List<com.google.gson.JsonElement> malformed = new java.util.ArrayList<>(Arrays.asList(
+                com.google.gson.JsonNull.INSTANCE, new JsonArray(), new com.google.gson.JsonPrimitive(true),
+                new com.google.gson.JsonPrimitive(1), new com.google.gson.JsonPrimitive("not-an-object"), new JsonObject()));
+        for (String key : Arrays.asList("type", "summary", "tradeoffs")) {
+            JsonObject missing = explanation(); missing.remove(key); malformed.add(missing);
+            for (com.google.gson.JsonElement invalid : Arrays.asList(com.google.gson.JsonNull.INSTANCE,
+                    new com.google.gson.JsonPrimitive(false), new com.google.gson.JsonPrimitive(10), new JsonObject())) {
+                JsonObject wrongType = explanation(); wrongType.add(key, invalid); malformed.add(wrongType);
+            }
+        }
+        JsonObject future = explanation(); future.addProperty("type", "UNREVIEWED_GENERATED_TEXT"); malformed.add(future);
+        for (String summary : Arrays.asList("", "  ", "x".repeat(501), "unsafe\u0000line")) {
+            JsonObject invalid = explanation(); invalid.addProperty("summary", summary); malformed.add(invalid);
+        }
+        for (com.google.gson.JsonElement tradeoff : Arrays.asList(new com.google.gson.JsonPrimitive(""),
+                new com.google.gson.JsonPrimitive("x".repeat(301)), new com.google.gson.JsonPrimitive("unsafe\u0000line"),
+                new com.google.gson.JsonPrimitive(false), new JsonObject(), com.google.gson.JsonNull.INSTANCE)) {
+            JsonObject invalid = explanation(); JsonArray values = new JsonArray(); values.add(tradeoff);
+            invalid.add("tradeoffs", values); malformed.add(invalid);
+        }
+        JsonObject oversized = explanation(); JsonArray values = new JsonArray();
+        for (int index = 0; index < 4; index++) values.add("검증용 한계");
+        oversized.add("tradeoffs", values); malformed.add(oversized);
+        for (com.google.gson.JsonElement supplied : malformed) {
+            JsonObject response = comparison(ref(1)); response.getAsJsonArray("rankings").get(0).getAsJsonObject().add("explanation", supplied);
+            NearbyRestaurantsActivity.MenuComparisonResult value = NearbyRestaurantsActivity.MenuComparisonResult.parse(response, Collections.singletonList(ref(1)));
+            assertEquals("COMPARED", value.status);
+            assertNull(value.rankings.get(0).explanation);
+            assertEquals(Collections.singletonList("검증된 공식 정보와 기록을 참고한 이유"), value.rankings.get(0).reasons);
+        }
+    }
+
+    @Test public void explanationAllowsBoundedEmptyTradeoffsAndFutureMetadataWithoutCoercion() {
+        JsonObject supplied = explanation(); supplied.addProperty("summary", "x".repeat(500));
+        JsonArray limits = new JsonArray(); for (int index = 0; index < 3; index++) limits.add("y".repeat(300));
+        supplied.add("tradeoffs", limits); supplied.addProperty("futureDisplayMetadata", "ignored");
+        assertNotNull(NearbyRestaurantsActivity.MenuRecommendationExplanation.parse(supplied));
+        supplied.add("tradeoffs", new JsonArray());
+        assertTrue(NearbyRestaurantsActivity.MenuRecommendationExplanation.parse(supplied).tradeoffs.isEmpty());
+        assertNull(new NearbyRestaurantsActivity.MenuComparisonRanking(ref(1), 1,
+                Collections.singletonList("구버전 근거"), Collections.emptyList()).explanation);
+    }
+
     @Test public void unknownProvidersCountsAndOversizedOrMissingReasonsFailClosedWithoutHidingSearchResults() {
         for (String field : Arrays.asList("provider", "comparedMenuCount", "inputMenuCount")) {
             JsonObject bad = comparison(ref(1));
@@ -256,6 +358,12 @@ public final class MenuComparisonUiDataTest {
         for (String ref : refs) { JsonObject choice = new JsonObject(); choice.addProperty("comparisonRef", ref); JsonArray reasons = new JsonArray();
             reasons.add("검증된 공식 정보와 기록을 참고한 이유"); choice.add("reasons", reasons); choice.add("limitations", new JsonArray()); selections.add(choice); }
         data.add("rankings", selections); return data;
+    }
+    private static JsonObject explanation() {
+        JsonObject data = new JsonObject(); data.addProperty("type", "PROTEIN_PLAN_PROGRESS");
+        data.addProperty("summary", "입력한 목표와 식사 기록에 비해 단백질을 더할 선택지여서 이 메뉴를 골랐어요.");
+        JsonArray tradeoffs = new JsonArray(); tradeoffs.add("기록하지 않은 식사까지 반영한 결과는 아니에요.");
+        data.add("tradeoffs", tradeoffs); return data;
     }
     private static final class FixtureCall implements Call<JsonObject> {
         private final AtomicBoolean cancelled = new AtomicBoolean();
