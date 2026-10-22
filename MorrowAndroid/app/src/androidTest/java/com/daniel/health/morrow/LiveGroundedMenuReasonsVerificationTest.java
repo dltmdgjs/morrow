@@ -63,6 +63,7 @@ public final class LiveGroundedMenuReasonsVerificationTest {
         Assume.assumeTrue("Separate explicit approval is required for real providers and existing own records",
                 "true".equalsIgnoreCase(args.getString("verifyLiveGroundedReasons", "false")));
         screenshotsApproved = "true".equalsIgnoreCase(args.getString("screenshotsApproved", "false"));
+        boolean requireExerciseAwareReasons = "true".equalsIgnoreCase(args.getString("requireExerciseAwareReasons", "false"));
         final double expectedLatitude, expectedLongitude;
         try {
             expectedLatitude = Double.parseDouble(args.getString("expectedPublicLatitude", "NaN"));
@@ -100,6 +101,7 @@ public final class LiveGroundedMenuReasonsVerificationTest {
         report.addProperty("loginLogoutOrConsentChangesIssuedByTest", 0);
         report.addProperty("searchActionsIssuedByTest", 0);
         report.addProperty("screenshotsApproved", screenshotsApproved);
+        report.addProperty("exerciseAwareReasonsRequired", requireExerciseAwareReasons);
         boolean technicalPassed = false;
         boolean preserved = false;
         try {
@@ -139,8 +141,16 @@ public final class LiveGroundedMenuReasonsVerificationTest {
             int selected = proof.get().get("selectedMenuCount").getAsInt();
             if (selected > 0) assertTrue("Every selected explanation must match the actual record/menu relationship, not placeholders",
                     proof.get().get("allSelectedExplanationsMatchOwnRecords").getAsBoolean());
+            if (requireExerciseAwareReasons) assertTrue(
+                    "Actual own exercise name, duration, recorded estimated burn and menu contribution must all be verified",
+                    proof.get().get("todayExerciseAvailable").getAsBoolean()
+                            && proof.get().get("verifiedExerciseMenuRelationshipCount").getAsInt() > 0
+                            && report.has("selectedExerciseAwareExplanationActuallyDisplayed")
+                            && report.get("selectedExerciseAwareExplanationActuallyDisplayed").getAsBoolean());
             String status = report.get("menuPersonalizationStatus").getAsString();
-            report.addProperty("qualityOutcome", proof.get().get("verifiedGoalFoodRelationshipCount").getAsInt() > 0
+            report.addProperty("qualityOutcome", proof.get().get("verifiedExerciseMenuRelationshipCount").getAsInt() > 0
+                    ? "EXERCISE_NAME_DURATION_BURN_AND_OFFICIAL_MENU_RELATIONSHIP"
+                    : proof.get().get("verifiedGoalFoodRelationshipCount").getAsInt() > 0
                     ? "GOAL_AND_FOOD_TO_OFFICIAL_NUTRIENT_RELATIONSHIP"
                     : proof.get().get("verifiedMenuNameAlternativeCount").getAsInt() > 0 ? "ACTUAL_FOOD_NAME_ALTERNATIVE_ONLY"
                     : proof.get().get("honestInformationLimitedCount").getAsInt() > 0 ? "INSUFFICIENT_COMPARISON_INFORMATION"
@@ -212,7 +222,10 @@ public final class LiveGroundedMenuReasonsVerificationTest {
                 for (NearbyRestaurantsActivity.Menu menu : place.menus) {
                     NearbyRestaurantsActivity.MenuComparisonRanking ranking = state.result.menuPersonalization.forRef(menu.comparisonRef);
                     if (ranking != null && ranking.explanation != null && "RECORD_MENU_GUIDANCE".equals(place.recommendationBasis)) {
-                        desired[0] = index; menuRef[0] = menu.comparisonRef; return;
+                        if (menuRef[0] == null || exerciseAware(ranking.explanation.type)) {
+                            desired[0] = index; menuRef[0] = menu.comparisonRef;
+                        }
+                        if (exerciseAware(ranking.explanation.type)) return;
                     }
                 }
             }
@@ -237,6 +250,7 @@ public final class LiveGroundedMenuReasonsVerificationTest {
         capture("grounded-reason-card.png");
         final AtomicBoolean menuVisible = new AtomicBoolean();
         final AtomicBoolean explanationVisible = new AtomicBoolean();
+        final AtomicBoolean exerciseExplanationVisible = new AtomicBoolean();
         host.onActivity(activity -> {
             NearbyRestaurantsActivity.NearbyState state = state(activity);
             if (state.selected == null || state.selected.menus.isEmpty()) return;
@@ -260,15 +274,18 @@ public final class LiveGroundedMenuReasonsVerificationTest {
                 if (!ranking.explanation.tradeoffs.isEmpty()) assertNotNull("The first actual comparison caveat must be displayed",
                         find(why, view -> view instanceof TextView && ranking.explanation.tradeoffs.get(0).contentEquals(((TextView) view).getText())));
                 explanationVisible.set(true);
+                exerciseExplanationVisible.set(exerciseAware(ranking.explanation.type));
             }
             menuVisible.set(true); scrollViewToTop(root, item);
         });
         report.addProperty("selectedMenuActuallyDisplayed", menuVisible.get());
         report.addProperty("selectedGroundedExplanationActuallyDisplayed", explanationVisible.get());
+        report.addProperty("selectedExerciseAwareExplanationActuallyDisplayed", exerciseExplanationVisible.get());
         if (menuVisible.get()) capture("grounded-reason-menu.png");
     }
 
     private int selectedIndex() { final int[] index = {-1}; host.onActivity(activity -> index[0] = state(activity).selectedIndex()); return index[0]; }
+    private static boolean exerciseAware(String type) { return "ACTIVITY_PROTEIN_PLAN".equals(type) || "ACTIVITY_CALORIE_PLAN".equals(type); }
     private boolean hasLocationPermission() {
         return context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
                 || context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;

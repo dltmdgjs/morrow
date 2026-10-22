@@ -210,6 +210,40 @@ public final class MenuComparisonLayoutTest {
         }
     }
 
+    @Test public void exerciseAwareReasonsShowTheWholeActivityAndMenuConnectionWithoutChangingTheCard() {
+        String summary = "오늘 기록한 ‘화면 검증용 걷기’ 30분의 예상 소모량은 약 150 kcal예요. "
+                + "운동 소모량을 섭취 목표에 더하지 않고, 하루 섭취 목표 안에서 고를 수 있는 메뉴를 골랐어요. "
+                + "이 메뉴의 열량 450.5 kcal를 더하면 오늘 섭취 기록은 400 kcal에서 850.5 kcal가 돼요. "
+                + "하루 섭취 목표는 2000 kcal예요. 합성 자료이며 실제 추천이 아닙니다.";
+        for (String type : new String[]{"ACTIVITY_PROTEIN_PLAN", "ACTIVITY_CALORIE_PLAN"}) {
+            JsonObject data = fixture(false, true), automatic = comparison();
+            for (com.google.gson.JsonElement item : automatic.getAsJsonArray("rankings")) {
+                JsonObject selection = item.getAsJsonObject(); selection.addProperty("comparisonBasis", "NUTRITION");
+                selection.add("explanation", explanation(type, summary));
+            }
+            data.add("menuPersonalization", automatic);
+            try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+                host.onActivity(activity -> {
+                    assertEquals(type, state(activity).result.menuPersonalization.rankings.get(0).explanation.type);
+                    View root = activity.getWindow().getDecorView();
+                    assertNotNull(findText(root, summary));
+                    assertNotNull(findText(root, "탄수화물 미확인 · 단백질 25.5 g · 지방 미확인"));
+                    assertNotNull(findTag(root, "menu-personalization-details"));
+                    SurfaceSnapshot before = new SurfaceSnapshot(activity);
+                    state(activity).emitAi(); before.assertUnchanged(activity);
+                });
+                onView(allOf(withTagValue(is((Object) "menu-personalization-reason")), withText(summary)))
+                        .perform(scrollTo()).check(matches(isDisplayed())).check((view, missing) -> {
+                            if (missing != null) throw missing;
+                            TextView text = (TextView) view;
+                            for (int line = 0; line < text.getLayout().getLineCount(); line++)
+                                assertEquals("Exercise details and menu conclusion must not be cut off", 0, text.getLayout().getEllipsisCount(line));
+                        });
+                assertNoLocationOrProviderRequest(host);
+            }
+        }
+    }
+
     @Test public void manualNameOnlyWhyStaysPlainAndDoesNotTurnUnknownValuesIntoZero() {
         String summary = "<b>확인된 메뉴명을 최근 기록과 대조한 화면 설명</b> · 실제 추천 아님";
         JsonObject data = fixture(false, true);

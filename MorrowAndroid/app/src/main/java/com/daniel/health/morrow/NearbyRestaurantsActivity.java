@@ -1996,7 +1996,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     /** Optional server-owned relationship explanation; invalid additions retain legacy facts. */
     static final class MenuRecommendationExplanation {
         private static final Set<String> TYPES = new LinkedHashSet<>(java.util.Arrays.asList(
-                "PROTEIN_PLAN_PROGRESS", "ACTIVITY_PROTEIN_PLAN", "CALORIE_PLAN_FIT", "NAME_VARIETY",
+                "PROTEIN_PLAN_PROGRESS", "ACTIVITY_PROTEIN_PLAN", "CALORIE_PLAN_FIT", "ACTIVITY_CALORIE_PLAN", "NAME_VARIETY",
                 "PROTEIN_ENERGY_TRADEOFF", "INFORMATION_LIMITED"));
         final String type, summary;
         final List<String> tradeoffs;
