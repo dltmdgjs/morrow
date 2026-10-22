@@ -326,7 +326,7 @@ class FactsOnlyMenuCatalogTest {
             });
             String payload = json.writeValueAsString(input);
             assertThat(payload).doesNotContain(REVIEW_REASON, "SECRET_SOURCE_PUBLISHER", "SECRET_SOURCE_VERSION", "sourceUrl", "nutritionSourceUrl",
-                    "factsOnlyReview", "reviewId", "rationale", "photoUrl", "photos", "description", "introduction", "originalTable", "originalPdf",
+                    "factsOnlyReview", "reviewId", "\"rationale\"", "photoUrl", "photos", "description", "introduction", "originalTable", "originalPdf",
                     PLACE, "SECRET_GOOGLE_NAME", "SECRET_GOOGLE_ADDRESS", "latitude", "longitude", "memberId", ref, "menus.example.com");
         }
         assertThat(captured.getAllValues().get(0).recordContext()).isNull();

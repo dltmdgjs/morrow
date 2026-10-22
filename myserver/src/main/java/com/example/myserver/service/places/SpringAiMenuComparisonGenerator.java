@@ -20,8 +20,9 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
     static final String SCHEMA = """
         {"type":"object","properties":{"selections":{"type":"array","maxItems":3,"items":{"type":"object",
         "properties":{"optionId":{"type":"string"},"evidenceIds":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"string"}},
-        "focus":{"type":"string","enum":["MENU_NAME","INFORMATION","CALORIES","PROTEIN","COMPOSITION","MENU_VARIETY","EXERCISE_MEAL"]}},
-        "required":["optionId","evidenceIds","focus"],"additionalProperties":false}}},
+        "focus":{"type":"string","enum":["MENU_NAME","INFORMATION","CALORIES","PROTEIN","COMPOSITION","MENU_VARIETY","EXERCISE_MEAL"]},
+        "rationaleId":{"type":["string","null"]}},
+        "required":["optionId","evidenceIds","focus","rationaleId"],"additionalProperties":false}}},
         "required":["selections"],"additionalProperties":false}
         """;
     static final String SYSTEM = """
@@ -39,7 +40,7 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
         Consider literal cues in the supplied menu name alongside the record context, but do not assert
         actual ingredients, preparation, serving size, nutrient sufficiency or health effects from the name.
         Names that do not support a meaningful comparison can be omitted; do not fill gaps with guessed dishes.
-        Return JSON only, selections with optionId, evidenceIds and focus. No free prose, health score or URLs.
+        Return JSON only, selections with optionId, evidenceIds, focus and rationaleId. No free prose, health score or URLs.
         Select evidenceIds EXACTLY from supplied evidence. Each selection needs one context evidence (C_...)
         and evidence for that SAME option. Use 2-4 unique evidenceIds, at most 3 selections.
         MENU_NAME requires Mx_NAME and context evidence only; never add nutrient or portion evidence to it.
@@ -58,6 +59,20 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
         INFORMATION requires Mx_PORTION; CALORIES requires Mx_CALORIES; PROTEIN requires Mx_PROTEIN;
         COMPOSITION requires Mx_MACROS. Never use evidence about a different selected or unselected option.
         Select focus and evidence that explain the trade-off of your choice; report uncertainty through facts.
+        rationaleChoices are server-verified menu-to-record relationships, NOT a ranking or obligation to select.
+        Prefer a defensible relationship explaining WHY this option fits the person's recorded situation,
+        rather than merely repeating the saved goal or record totals. Judge the whole supplied record context
+        and trade-offs when choosing and ordering options; a numeric fit alone is not proof of best suitability.
+        For each selected option choose its own supplied rationaleId and include ALL its requiredEvidenceIds.
+        PROTEIN_PLAN_PROGRESS and ACTIVITY_PROTEIN_PLAN use PROTEIN focus: they link publicly known protein
+        to the app planning-target gap, not a medical deficiency, recovery claim or exercise food allowance.
+        CALORIE_PLAN_FIT uses CALORIES focus: it is a comparison to a saved plan, not permission to eat or skip.
+        NAME_VARIETY uses MENU_NAME or MENU_VARIETY: it is only a different recorded name, not different
+        ingredients, balanced nutrition or evidence that the person has never eaten the dish.
+        Never use another option's rationaleId, invent a relationship, or omit its required facts.
+        If an option has no supplied rationaleChoice, rationaleId may be null ONLY for an explicitly
+        information-limited alternative. Do not present it as personally healthier or more suitable.
+        Omit weak choices instead of filling three slots. No useful grounded relationship means return empty.
         If no defensible choice can be made, return an empty selections array (the app keeps ordinary browsing).
         """;
     private final ObjectProvider<OpenAiApi> apis;
@@ -142,6 +157,22 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
         input.evidence().forEach(evidence -> evidenceIds.add(evidence.id()));
         var evidence = ((com.fasterxml.jackson.databind.node.ObjectNode) properties.at("/evidenceIds/items")).putArray("enum");
         evidenceIds.forEach(evidence::add);
+        var rationales = ((com.fasterxml.jackson.databind.node.ObjectNode) properties.get("rationaleId")).putArray("enum");
+        if (input.rationaleChoices() != null) {
+            if (input.rationaleChoices().size() > 120) throw failure(DiningAiDiagnostics.Reason.INVALID_INPUT);
+            var optionIds = input.menus().stream().map(MenuComparisonInput.Menu::optionId).collect(java.util.stream.Collectors.toSet());
+            Set<String> rationaleIds = new LinkedHashSet<>();
+            for (var choice : input.rationaleChoices()) {
+                if (choice == null || choice.rationaleId() == null || choice.rationaleId().length() > 100
+                        || !choice.rationaleId().matches("M[0-9]{1,2}_R_[A-Z_]+")
+                        || !optionIds.contains(choice.optionId()) || !rationaleIds.add(choice.rationaleId())
+                        || choice.requiredEvidenceIds() == null || choice.requiredEvidenceIds().size() < 2
+                        || choice.requiredEvidenceIds().size() > 4 || !evidenceIds.containsAll(choice.requiredEvidenceIds()))
+                    throw failure(DiningAiDiagnostics.Reason.INVALID_INPUT);
+                rationales.add(choice.rationaleId());
+            }
+        }
+        rationales.addNull();
         var focuses = ((com.fasterxml.jackson.databind.node.ObjectNode) properties.get("focus")).putArray("enum");
         focuses.add("MENU_NAME");
         if (evidenceIds.stream().anyMatch(id -> id.endsWith("_PORTION"))) focuses.add("INFORMATION");

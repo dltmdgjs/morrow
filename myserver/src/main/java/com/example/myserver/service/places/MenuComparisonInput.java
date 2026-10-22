@@ -10,10 +10,15 @@ import com.example.myserver.dto.places.NearbyRecommendationsResponse.DiningRecor
 public record MenuComparisonInput(Integer savedDailyCalorieGoal, RecordSummary today, RecentSummary recent,
         List<Menu> menus, List<Evidence> evidence,
         @JsonInclude(JsonInclude.Include.NON_NULL) DiningRecordContext recordContext,
-        @JsonInclude(JsonInclude.Include.NON_NULL) String weightGoalDirection) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) String weightGoalDirection,
+        @JsonInclude(JsonInclude.Include.NON_NULL) List<RationaleChoice> rationaleChoices) {
     public MenuComparisonInput(Integer savedDailyCalorieGoal, RecordSummary today, RecentSummary recent,
             List<Menu> menus, List<Evidence> evidence) {
-        this(savedDailyCalorieGoal, today, recent, menus, evidence, null, null);
+        this(savedDailyCalorieGoal, today, recent, menus, evidence, null, null, null);
+    }
+    public MenuComparisonInput(Integer savedDailyCalorieGoal, RecordSummary today, RecentSummary recent,
+            List<Menu> menus, List<Evidence> evidence, DiningRecordContext recordContext, String weightGoalDirection) {
+        this(savedDailyCalorieGoal, today, recent, menus, evidence, recordContext, weightGoalDirection, null);
     }
     public record RecordSummary(boolean foodRecorded, int recordCount, Long calories,
             BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat) {}
@@ -27,4 +32,7 @@ public record MenuComparisonInput(Integer savedDailyCalorieGoal, RecordSummary t
         }
     }
     public record Evidence(String id, String optionId, String text) {}
+    /** Closed server-owned relationships, not permission for model-authored prose or values. */
+    public record RationaleChoice(String rationaleId, String optionId, String type,
+            List<String> requiredEvidenceIds, @JsonInclude(JsonInclude.Include.NON_NULL) String peerOptionId) {}
 }

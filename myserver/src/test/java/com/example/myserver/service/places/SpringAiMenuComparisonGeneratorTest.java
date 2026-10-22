@@ -68,6 +68,39 @@ class SpringAiMenuComparisonGeneratorTest {
         assertThat(focusEnum(capture.getAllValues().get(4))).doesNotContain("MENU_VARIETY", "EXERCISE_MEAL");
     }
 
+    @Test void relationshipSchemaAllowsOnlySuppliedCodesAndActualJsonNullWithoutFreeProse() throws Exception {
+        var base = input();
+        var choice = new MenuComparisonInput.RationaleChoice("M1_R_CALORIE_PLAN_FIT", "M1", "CALORIE_PLAN_FIT",
+                List.of("C_GOAL", "M1_CALORIES"), null);
+        var enriched = new MenuComparisonInput(base.savedDailyCalorieGoal(), base.today(), base.recent(), base.menus(),
+                base.evidence(), null, null, List.of(choice));
+        JsonNode schema = json.readTree(generator.selectionSchema(enriched));
+        var property = schema.at("/properties/selections/items/properties/rationaleId");
+        assertThat(property.path("type")).extracting(JsonNode::asText).containsExactly("string", "null");
+        assertThat(property.path("enum")).hasSize(2);
+        assertThat(property.path("enum").get(0).asText()).isEqualTo(choice.rationaleId());
+        assertThat(property.path("enum").get(1).isNull()).isTrue();
+        assertThat(schema.at("/properties/selections/items/required")).extracting(JsonNode::asText)
+                .containsExactlyInAnyOrder("optionId", "evidenceIds", "focus", "rationaleId");
+        assertThat(schema.at("/properties/selections/items/properties").size()).isEqualTo(4);
+        assertThat(SpringAiMenuComparisonGenerator.SYSTEM).contains("WHY this option", "ALL its requiredEvidenceIds",
+                "not a medical deficiency", "not permission to eat or skip", "No useful grounded relationship means return empty");
+    }
+
+    @Test void malformedOrUnownedRelationshipChoicesFailBeforeSendingAnyProviderRequest() {
+        var base = input();
+        for (var choice : List.of(
+                new MenuComparisonInput.RationaleChoice("M99_R_CALORIE_PLAN_FIT", "M99", "CALORIE_PLAN_FIT", List.of("C_GOAL", "M1_CALORIES"), null),
+                new MenuComparisonInput.RationaleChoice("unbounded free prose", "M1", "CALORIE_PLAN_FIT", List.of("C_GOAL", "M1_CALORIES"), null),
+                new MenuComparisonInput.RationaleChoice("M1_R_CALORIE_PLAN_FIT", "M1", "CALORIE_PLAN_FIT", List.of("C_GOAL", "M1_FAKE"), null))) {
+            var malformed = new MenuComparisonInput(base.savedDailyCalorieGoal(), base.today(), base.recent(), base.menus(),
+                    base.evidence(), null, null, List.of(choice));
+            assertThatThrownBy(() -> generator.generate(malformed)).hasMessage("Menu comparison unavailable").hasNoCause()
+                    .satisfies(failure -> assertThat(DiningAiDiagnostics.reason(failure)).isEqualTo(DiningAiDiagnostics.Reason.INVALID_INPUT));
+        }
+        verifyNoInteractions(bounded);
+    }
+
     @Test void emptyMenuOrEvidenceInputsAreRejectedBeforeProviderWithoutLeakingData() {
         var base = input();
         for (var invalid : List.of(
@@ -156,6 +189,10 @@ class SpringAiMenuComparisonGeneratorTest {
         assertThat(evidenceEnum.toString()).doesNotContain("M0_CALORIES", "M0_PORTION", "M0_PROTEIN", "M0_MACROS", "M99", "FAKE");
         assertThat(schema.at("/properties/selections/items/properties/evidenceIds/minItems").asInt()).isEqualTo(2);
         assertThat(schema.at("/properties/selections/items/properties/evidenceIds/maxItems").asInt()).isEqualTo(4);
+        assertThat(schema.at("/properties/selections/items/required")).extracting(JsonNode::asText).contains("rationaleId");
+        var rationaleEnum = schema.at("/properties/selections/items/properties/rationaleId/enum");
+        assertThat(rationaleEnum).hasSize(1);
+        assertThat(rationaleEnum.get(0).isNull()).isTrue();
         assertThat(schema.toString()).doesNotContain("PRIVATE", "Confirmed", "sourceUrl", "latitude", "longitude", "memberId");
     }
     private String focusEnum(OpenAiApi.ChatCompletionRequest request) {

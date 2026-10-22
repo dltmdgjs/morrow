@@ -166,8 +166,8 @@ public class AutomaticMenuPersonalizationService {
         if (!"UNKNOWN".equals(direction)) evidence.add(new MenuComparisonInput.Evidence("C_WEIGHT_GOAL", "",
                 "체중 목표 방향: " + switch (direction) { case "LOSE" -> "감량"; case "GAIN" -> "증량"; default -> "유지"; }
                         + ". 특정 식당의 건강 적합성을 뜻하지 않아요."));
-        return new MenuComparisonInput(base.savedDailyCalorieGoal(), base.today(), base.recent(), base.menus(),
-                List.copyOf(evidence), details, direction);
+        return MenuRecommendationRationales.enrich(new MenuComparisonInput(base.savedDailyCalorieGoal(), base.today(), base.recent(), base.menus(),
+                List.copyOf(evidence), details, direction));
     }
     private static String value(java.math.BigDecimal value) { return value == null ? "미확인" : value.stripTrailingZeros().toPlainString() + "g"; }
     @PreDestroy public void close() { workers.shutdownNow(); }

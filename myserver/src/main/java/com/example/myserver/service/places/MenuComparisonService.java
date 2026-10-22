@@ -116,7 +116,8 @@ public class MenuComparisonService {
                 evidence.add(new MenuComparisonInput.Evidence(id + "_WITH_TODAY", id, "오늘 입력한 기록에 이 메뉴의 공식 열량을 더하면 "
                         + label(BigDecimal.valueOf(today.calories()).add(menu.calories())) + " kcal예요. 실제 하루 전체 섭취량이나 남은 식사 허용량은 아니에요."));
         }
-        return new MenuComparisonInput(context.dailyCalorieGoal(), observed, history, List.copyOf(menus), List.copyOf(evidence));
+        return MenuRecommendationRationales.enrich(new MenuComparisonInput(context.dailyCalorieGoal(), observed, history,
+                List.copyOf(menus), List.copyOf(evidence)));
     }
 
     List<MenuComparisonResponse.Ranking> validate(String output, MenuComparisonInput input, List<String> refs,
@@ -143,7 +144,9 @@ public class MenuComparisonService {
         for (var fact : input.evidence()) facts.put(fact.id(), fact);
         Set<String> selected = new HashSet<>(); List<MenuComparisonResponse.Ranking> rankings = new ArrayList<>();
         for (JsonNode selection : selections) {
-            exactFields(selection, Set.of("optionId", "evidenceIds", "focus"));
+            boolean relationshipContract = selection != null && selection.isObject() && selection.has("rationaleId");
+            exactFields(selection, relationshipContract ? Set.of("optionId", "evidenceIds", "focus", "rationaleId")
+                    : Set.of("optionId", "evidenceIds", "focus"));
             String id = string(selection.get("optionId")), focus = string(selection.get("focus"));
             if (!id.matches("M[0-9]{1,2}") || !selected.add(id)) invalid(DiningAiDiagnostics.Reason.OPTION_REFERENCE);
             int index = Integer.parseInt(id.substring(1));
@@ -181,6 +184,13 @@ public class MenuComparisonService {
             if (!own || !personal || !used.contains(required)) invalid(DiningAiDiagnostics.Reason.FOCUS_REQUIREMENT);
             if ("MENU_VARIETY".equals(focus) && !used.contains("C_FOODS")
                     || "EXERCISE_MEAL".equals(focus) && !used.contains("C_EXERCISES")) invalid(DiningAiDiagnostics.Reason.FOCUS_REQUIREMENT);
+            MenuComparisonResponse.Explanation explanation = null;
+            if (relationshipContract) {
+                JsonNode rationale = selection.get("rationaleId");
+                if (!rationale.isNull() && !rationale.isTextual()) invalid();
+                explanation = MenuRecommendationRationales.validateAndRender(input, id, focus,
+                        rationale.isNull() ? null : rationale.asText(), used);
+            }
             List<String> limitations = new ArrayList<>(List.of("입력한 기록과 공개 메뉴 정보를 비교한 선택지이며 식사 처방은 아니에요."));
             if ("BRAND_STANDARD".equals(menu.menuScope()))
                 limitations.add("브랜드 공식 표준 메뉴를 참고했으며 이 지점의 판매 여부를 확인한 결과는 아닙니다. 지점 별로 메뉴가 상이할 수 있습니다.");
@@ -189,7 +199,7 @@ public class MenuComparisonService {
             else if (menu.calories() == null || menu.carbohydrate() == null || menu.protein() == null || menu.fat() == null)
                 limitations.add("일부 영양정보는 공개되지 않았어요. 미공개 값은 추정하지 않았어요.");
             rankings.add(new MenuComparisonResponse.Ranking(refs.get(index), List.copyOf(reasons), List.copyOf(limitations),
-                    qualitative ? "MENU_NAME" : "NUTRITION"));
+                    qualitative ? "MENU_NAME" : "NUTRITION", explanation));
         }
         return List.copyOf(rankings);
     }

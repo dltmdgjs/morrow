@@ -63,6 +63,22 @@ class DiningMenuPersonalizationRankerTest {
         assertThat(active.restaurants().get(0).recommendedMenus().get(0).calories()).isNull();
     }
 
+    @Test void renderedRelationshipIsPreferredOnCardWhileOriginalFactsRemainOnComparison() {
+        Entry option = menu("far", "chicken", "치킨 플레이트 샐러드");
+        when(catalog.find("far")).thenReturn(List.of(option));
+        var original = selection(option, "기존 원본 목표 근거", "기존 원본 메뉴 근거");
+        var explanation = new MenuComparisonResponse.Explanation("PROTEIN_PLAN_PROGRESS", "계획 목표와의 간격을 줄이는 메뉴예요.",
+                List.of("일부 기록만 포함했어요.", "지점 별로 메뉴가 상이할 수 있습니다."));
+        var selected = new MenuComparisonResponse.Ranking(original.comparisonRef(), original.reasons(), original.limitations(),
+                original.comparisonBasis(), explanation);
+        var result = ranker.rankWithPersonalization(places(place("near", "restaurant", 10), place("far", "restaurant", 900)),
+                context(1800), unavailable(), compared(selected));
+        assertThat(result.restaurants().get(0).recommendationReasons()).containsExactly(explanation.summary(),
+                "일부 기록만 포함했어요.", "지점 별로 메뉴가 상이할 수 있습니다.");
+        assertThat(result.menuPersonalization().rankings().get(0).reasons()).containsExactlyElementsOf(original.reasons());
+        assertThat(result.menuPersonalization().rankings().get(0).explanation()).isEqualTo(explanation);
+    }
+
     @Test void selectedSupplementalBranchAndMenuBeyondFirstThreeAreKeptBeforeFinalTwentyLimit() {
         var candidates = IntStream.range(0, 40).mapToObj(index -> place("place" + index, "restaurant", index * 25)).toList();
         Entry chosen = menu("place25", "z-selected", "확인 메뉴");
