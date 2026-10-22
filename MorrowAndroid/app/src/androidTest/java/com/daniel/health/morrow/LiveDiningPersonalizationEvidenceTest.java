@@ -220,13 +220,17 @@ public final class LiveDiningPersonalizationEvidenceTest {
     }
 
     @Test public void priorDayProteinIsCheckedSeparatelyAndNeverAddedToTodaysIntake() {
-        String prior = "어제 식사 기록 1건: 열량 600 kcal · 탄수화물 60 g · 단백질 30 g · 지방 20 g. "
+        String prior = "어제 식사 기록 1건: 열량 600 kcal · 단백질 30 g. "
                 + "살펴본 어제 음식: synthetic-one. 일부 기록일 수 있으며 오늘 기록과 합산하거나 부족분을 이월하지 않아요.";
         String details = "어제 식사 기록의 단백질은 30 g으로, 하루 목표 100 g보다 적었어요.\n" + proteinSuffix();
         JsonObject report = completeCapture().observeGroundedReasons(groundedResult("PREVIOUS_DAY_PROTEIN_PLAN", details, prior));
         assertTrue("Yesterday and today are independently bound to their actual source rows",
                 report.get("verifiedGoalFoodRelationshipCount").getAsInt() == 1
-                        && report.get("allSelectedExplanationsMatchOwnRecords").getAsBoolean());
+                        && report.get("allSelectedExplanationsMatchOwnRecords").getAsBoolean()
+                        && report.get("verifiedPreviousDayRelationshipCount").getAsInt() == 1
+                        && report.get("verifiedPreviousDayNutrientRelationshipCount").getAsInt() == 1
+                        && report.get("previousDayFoodAvailable").getAsBoolean()
+                        && !report.get("previousDayExerciseAvailable").getAsBoolean());
         JsonObject carriedOver = completeCapture().observeGroundedReasons(groundedResult("PREVIOUS_DAY_PROTEIN_PLAN",
                 details.replace("20 g에서 45.5 g", "50 g에서 75.5 g"), prior));
         assertTrue("Yesterday's protein must not be added to today's operands",
@@ -234,7 +238,83 @@ public final class LiveDiningPersonalizationEvidenceTest {
         JsonObject wrongYesterday = completeCapture().observeGroundedReasons(groundedResult("PREVIOUS_DAY_PROTEIN_PLAN",
                 details.replace("30 g으로", "31 g으로"), prior));
         assertTrue("A fabricated previous-day value must be rejected", wrongYesterday.get("verifiedExplanationCount").getAsInt() == 0);
+        JsonObject obsoleteEvidence = completeCapture().observeGroundedReasons(groundedResult("PREVIOUS_DAY_PROTEIN_PLAN", details,
+                prior.replace(" · 단백질 30 g.", " · 탄수화물 60 g · 단백질 30 g · 지방 20 g.")));
+        assertTrue("An obsolete evidence format must not accidentally count as a selected current source",
+                obsoleteEvidence.get("previousDayEvidenceSelectedCount").getAsInt() == 0
+                        && obsoleteEvidence.get("verifiedPreviousDayNutrientRelationshipCount").getAsInt() == 0);
         assertNoRawValues(report);
+    }
+
+    @Test public void fourRecordCaptureProvesYesterdayContextWithoutClaimingExerciseCausedTheChoice() {
+        JsonArray foods = new JsonArray();
+        foods.add(food(1, DAY.minusDays(1), "synthetic-one", 600, 60, 30, 20));
+        foods.add(food(2, DAY, "synthetic-two", 400, 40, 20, 10));
+        JsonArray exercises = new JsonArray();
+        exercises.add(exercise(1, DAY.minusDays(1), "synthetic-previous", 25, 180));
+        exercises.add(exercise(2, DAY, "synthetic-run", 30, 150));
+        LiveDiningPersonalizationEvidence evidence = LiveDiningPersonalizationEvidence.from(DAY,
+                profile(2000, 70, 65, true), foods, exercises);
+        JsonObject context = basePersonalization("READY", 2000, 70, 65);
+        context.add("today", today(true, 1, 400, 40, 20, 10, true, 30));
+        context.add("recent", recent(2, 500, 50, 25, 15, 2, 55));
+        String prior = "어제 식사 기록 1건: 열량 600 kcal · 단백질 30 g. "
+                + "살펴본 어제 음식: synthetic-one. 어제 운동 기록 1건: 시간 25분 · 기록된 예상 소모량 180 kcal. "
+                + "살펴본 어제 운동: synthetic-previous 25분 (기록된 예상 소모량 180 kcal). 일부 기록일 수 있으며 오늘 기록과 합산하거나 부족분을 이월하지 않아요.";
+        String details = "어제 식사 기록의 단백질은 30 g으로, 하루 목표 100 g보다 적었어요.\n" + proteinSuffix()
+                + "\n어제 기록한 ‘synthetic-previous’ 25분의 예상 소모량은 약 180 kcal예요.";
+        JsonObject report = evidence.observeGroundedReasons(groundedResult(context, "PREVIOUS_DAY_PROTEIN_PLAN", details, prior));
+        assertTrue("Both days are available but the previous-day menu relation is independently grounded",
+                report.get("todayFoodAvailable").getAsBoolean() && report.get("todayExerciseAvailable").getAsBoolean()
+                        && report.get("previousDayFoodAvailable").getAsBoolean() && report.get("previousDayExerciseAvailable").getAsBoolean()
+                        && report.get("previousDayEvidenceSelectedCount").getAsInt() == 1
+                        && report.get("verifiedPreviousDayNutrientRelationshipCount").getAsInt() == 1
+                        && report.get("previousDayExerciseDetailCount").getAsInt() == 1
+                        && report.get("verifiedExerciseMenuRelationshipCount").getAsInt() == 0);
+        JsonObject row = report.getAsJsonArray("selections").get(0).getAsJsonObject();
+        assertTrue("A previous-day summary must stay brief and actually refer to yesterday",
+                row.get("shortSummaryMentionsPreviousDay").getAsBoolean()
+                        && row.get("previousDayEvidenceActuallySelected").getAsBoolean()
+                        && row.get("previousDayRelationshipVerified").getAsBoolean()
+                        && row.get("previousDayExerciseDetailsMatchOwnRecords").getAsBoolean()
+                        && !row.get("exerciseToMenuRelationshipVerified").getAsBoolean());
+        JsonObject wrongExercise = evidence.observeGroundedReasons(groundedResult(context, "PREVIOUS_DAY_PROTEIN_PLAN",
+                details.replace("약 180 kcal", "약 181 kcal"), prior));
+        assertTrue("The prior exercise detail must match its own record, not today's exercise or an invented value",
+                wrongExercise.get("verifiedPreviousDayNutrientRelationshipCount").getAsInt() == 0
+                        && wrongExercise.get("previousDayExerciseDetailCount").getAsInt() == 0);
+        JsonObject wrongEvidence = evidence.observeGroundedReasons(groundedResult(context, "PREVIOUS_DAY_PROTEIN_PLAN", details,
+                prior.replace("시간 25분", "시간 26분")));
+        assertTrue("Mentioning yesterday is insufficient when its selected source evidence does not match",
+                wrongEvidence.get("previousDayEvidenceSelectedCount").getAsInt() == 0
+                        && wrongEvidence.get("verifiedPreviousDayRelationshipCount").getAsInt() == 0);
+        assertNoRawValues(report);
+    }
+
+    @Test public void previousDayReportFieldsRemainClosedBooleansAndBoundedCounts() {
+        String prior = "어제 식사 기록 1건: 열량 600 kcal · 단백질 30 g. "
+                + "살펴본 어제 음식: synthetic-one. 일부 기록일 수 있으며 오늘 기록과 합산하거나 부족분을 이월하지 않아요.";
+        JsonObject clean = completeCapture().observeGroundedReasons(groundedResult("PREVIOUS_DAY_PROTEIN_PLAN",
+                "어제 식사 기록의 단백질은 30 g으로, 하루 목표 100 g보다 적었어요.\n" + proteinSuffix(), prior));
+        for (String key : List.of("previousDayFoodAvailable", "previousDayExerciseAvailable", "verifiedPreviousDayRelationshipCount",
+                "verifiedPreviousDayNutrientRelationshipCount", "previousDayExerciseDetailCount", "previousDayEvidenceSelectedCount")) {
+            JsonObject wrong = clean.deepCopy(); wrong.addProperty(key, "synthetic-private"); boolean rejected = false;
+            try { LiveDiningPersonalizationEvidence.assertGroundedSafe(wrong); } catch (AssertionError expected) { rejected = true; }
+            assertTrue("Every new top-level report field must reject private text", rejected);
+        }
+        for (String key : List.of("previousDayEvidenceActuallySelected", "shortSummaryMentionsPreviousDay",
+                "previousDayRelationshipVerified", "previousDayExerciseDetailsMatchOwnRecords")) {
+            JsonObject wrong = clean.deepCopy(); wrong.getAsJsonArray("selections").get(0).getAsJsonObject().addProperty(key, "synthetic-private");
+            boolean rejected = false;
+            try { LiveDiningPersonalizationEvidence.assertGroundedSafe(wrong); } catch (AssertionError expected) { rejected = true; }
+            assertTrue("Every new row report field must reject private text", rejected);
+        }
+        for (int count : new int[]{-1, 8}) {
+            JsonObject wrong = clean.deepCopy(); wrong.addProperty("verifiedPreviousDayRelationshipCount", count); boolean rejected = false;
+            try { LiveDiningPersonalizationEvidence.assertGroundedSafe(wrong); } catch (AssertionError expected) { rejected = true; }
+            assertTrue("Report counts must remain inside their closed bounded domain", rejected);
+        }
+        assertNoRawValues(clean);
     }
 
     @Test public void yesterdayExerciseCanSupportTheChoiceWhenTodayHasNoExercise() {

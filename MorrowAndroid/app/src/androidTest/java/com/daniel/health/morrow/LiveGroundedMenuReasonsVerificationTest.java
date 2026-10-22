@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.View;
@@ -34,6 +35,11 @@ import java.util.function.BooleanSupplier;
 import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import static androidx.test.espresso.Espresso.onView;
+import static androidx.test.espresso.action.ViewActions.click;
+import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.matcher.RootMatchers.isDialog;
+import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static com.daniel.health.morrow.LiveBoundMenuPersonalizationVerificationTest.*;
 import static org.junit.Assert.*;
 
@@ -44,18 +50,20 @@ import static org.junit.Assert.*;
  * Does not open Main/Live, create missions/plans, sign in/out, or write health records.
  * Own records are read only into memory. The JSON report contains closed statuses/counts/booleans,
  * never Google names/IDs/coordinates, menu text, own record values, credentials or provider bodies.
- * Explicit screenshotsApproved=true allows at most three actual-screen PNGs in app-private files.
+ * Explicit screenshotsApproved=true allows at most five actual-screen PNGs in app-private files,
+ * including the selected menu's genuine calculation and caution sheet when explicitly requested.
  */
 @RunWith(AndroidJUnit4.class)
 public final class LiveGroundedMenuReasonsVerificationTest {
     public static final String REPORT = "live-grounded-menu-reasons-verification.json";
     private static final Set<String> SCREENSHOTS = Set.of("grounded-reason-overview.png",
-            "grounded-reason-card.png", "grounded-reason-menu.png");
+            "grounded-reason-card.png", "grounded-reason-menu.png", "grounded-reason-details.png", "grounded-reason-cautions.png");
     private final JsonObject report = new JsonObject();
     private final Set<String> captured = new LinkedHashSet<>();
     private ActivityScenario<NearbyRestaurantsActivity> host;
     private Context context;
     private boolean screenshotsApproved;
+    private boolean requirePreviousDayReasons;
     private String checkpoint = "PRECONDITIONS";
 
     @Test public void existingAccountSearchesOnceAndShowsGroundedReasonsWithoutChangingRecords() throws Exception {
@@ -64,6 +72,7 @@ public final class LiveGroundedMenuReasonsVerificationTest {
                 "true".equalsIgnoreCase(args.getString("verifyLiveGroundedReasons", "false")));
         screenshotsApproved = "true".equalsIgnoreCase(args.getString("screenshotsApproved", "false"));
         boolean requireExerciseAwareReasons = "true".equalsIgnoreCase(args.getString("requireExerciseAwareReasons", "false"));
+        requirePreviousDayReasons = "true".equalsIgnoreCase(args.getString("requirePreviousDayReasons", "false"));
         final double expectedLatitude, expectedLongitude;
         try {
             expectedLatitude = Double.parseDouble(args.getString("expectedPublicLatitude", "NaN"));
@@ -102,6 +111,7 @@ public final class LiveGroundedMenuReasonsVerificationTest {
         report.addProperty("searchActionsIssuedByTest", 0);
         report.addProperty("screenshotsApproved", screenshotsApproved);
         report.addProperty("exerciseAwareReasonsRequired", requireExerciseAwareReasons);
+        report.addProperty("previousDayReasonsRequired", requirePreviousDayReasons);
         boolean technicalPassed = false;
         boolean preserved = false;
         try {
@@ -147,8 +157,24 @@ public final class LiveGroundedMenuReasonsVerificationTest {
                             && proof.get().get("verifiedExerciseMenuRelationshipCount").getAsInt() > 0
                             && report.has("selectedExerciseAwareExplanationActuallyDisplayed")
                             && report.get("selectedExerciseAwareExplanationActuallyDisplayed").getAsBoolean());
+            if (requirePreviousDayReasons) assertTrue(
+                    "A compact prior-day nutrient reason and its actual calculation/cautions must all be independently verified",
+                    proof.get().get("previousDayFoodAvailable").getAsBoolean()
+                            && proof.get().get("previousDayExerciseAvailable").getAsBoolean()
+                            && proof.get().get("verifiedPreviousDayNutrientRelationshipCount").getAsInt() > 0
+                            && proof.get().get("previousDayExerciseDetailCount").getAsInt() > 0
+                            && flag("selectedPreviousDayExplanationActuallyDisplayed")
+                            && flag("selectedShortSummaryActuallyDisplayed")
+                            && flag("selectedSummaryIsNotRepeated")
+                            && flag("selectedMenuDetailsOpened") && flag("selectedDetailsTextMatchesSelection")
+                            && flag("selectedDetailsCalculationsPresent") && flag("selectedDetailsCautionsPresent")
+                            && flag("selectedCalculationActuallyVisible") && flag("selectedCautionActuallyVisible")
+                            && flag("selectedPreviousDayExerciseContextPresentInDetails"));
             String status = report.get("menuPersonalizationStatus").getAsString();
-            report.addProperty("qualityOutcome", proof.get().get("verifiedExerciseMenuRelationshipCount").getAsInt() > 0
+            report.addProperty("qualityOutcome", requirePreviousDayReasons && flag("selectedPreviousDayExplanationActuallyDisplayed")
+                    && proof.get().get("verifiedPreviousDayNutrientRelationshipCount").getAsInt() > 0
+                    ? "PREVIOUS_DAY_NUTRIENT_REASON_WITH_VERIFIED_CALCULATION_AND_CAUTIONS"
+                    : proof.get().get("verifiedExerciseMenuRelationshipCount").getAsInt() > 0
                     ? "EXERCISE_NAME_DURATION_BURN_AND_OFFICIAL_MENU_RELATIONSHIP"
                     : proof.get().get("verifiedGoalFoodRelationshipCount").getAsInt() > 0
                     ? "GOAL_AND_FOOD_TO_OFFICIAL_NUTRIENT_RELATIONSHIP"
@@ -183,6 +209,8 @@ public final class LiveGroundedMenuReasonsVerificationTest {
             report.addProperty("overviewScreenshotCaptured", captured.contains("grounded-reason-overview.png"));
             report.addProperty("cardScreenshotCaptured", captured.contains("grounded-reason-card.png"));
             report.addProperty("menuScreenshotCaptured", captured.contains("grounded-reason-menu.png"));
+            report.addProperty("detailsScreenshotCaptured", captured.contains("grounded-reason-details.png"));
+            report.addProperty("cautionsScreenshotCaptured", captured.contains("grounded-reason-cautions.png"));
             report.addProperty("technicalJourneyPassed", technicalPassed);
             report.addProperty("passed", technicalPassed && preserved);
             report.addProperty("lastCheckpoint", checkpoint);
@@ -214,6 +242,7 @@ public final class LiveGroundedMenuReasonsVerificationTest {
     private void captureSelectedCardAndMenu() throws Exception {
         final int[] desired = {-1};
         final String[] menuRef = {null};
+        final int[] chosenScore = {-1};
         host.onActivity(activity -> {
             NearbyRestaurantsActivity.NearbyState state = state(activity);
             for (int index = 0; index < state.result.places.size(); index++) {
@@ -222,10 +251,14 @@ public final class LiveGroundedMenuReasonsVerificationTest {
                 for (NearbyRestaurantsActivity.Menu menu : place.menus) {
                     NearbyRestaurantsActivity.MenuComparisonRanking ranking = state.result.menuPersonalization.forRef(menu.comparisonRef);
                     if (ranking != null && ranking.explanation != null && "RECORD_MENU_GUIDANCE".equals(place.recommendationBasis)) {
-                        if (menuRef[0] == null || exerciseAware(ranking.explanation.type)) {
+                        int score = requirePreviousDayReasons
+                                ? "PREVIOUS_DAY_PROTEIN_PLAN".equals(ranking.explanation.type) ? 3
+                                : previousDayAware(ranking.explanation.type) ? 2 : exerciseAware(ranking.explanation.type) ? 1 : 0
+                                : exerciseAware(ranking.explanation.type) ? 1 : 0;
+                        if (menuRef[0] == null || score > chosenScore[0]) {
                             desired[0] = index; menuRef[0] = menu.comparisonRef;
+                            chosenScore[0] = score;
                         }
-                        if (exerciseAware(ranking.explanation.type)) return;
                     }
                 }
             }
@@ -251,6 +284,10 @@ public final class LiveGroundedMenuReasonsVerificationTest {
         final AtomicBoolean menuVisible = new AtomicBoolean();
         final AtomicBoolean explanationVisible = new AtomicBoolean();
         final AtomicBoolean exerciseExplanationVisible = new AtomicBoolean();
+        final AtomicBoolean previousExplanationVisible = new AtomicBoolean();
+        final AtomicBoolean shortExplanationVisible = new AtomicBoolean();
+        final AtomicReference<NearbyRestaurantsActivity.MenuComparisonRanking> selectedRanking = new AtomicReference<>();
+        final AtomicReference<View> selectedDetails = new AtomicReference<>();
         host.onActivity(activity -> {
             NearbyRestaurantsActivity.NearbyState state = state(activity);
             if (state.selected == null || state.selected.menus.isEmpty()) return;
@@ -272,25 +309,116 @@ public final class LiveGroundedMenuReasonsVerificationTest {
                 assertNotNull("The new relationship explanation must be displayed before raw facts", why);
                 View summary = find(why, view -> view instanceof TextView && ranking.explanation.summary.contentEquals(((TextView) view).getText()));
                 assertNotNull("The exact actual validated explanation must be rendered", summary);
-                assertNotNull("Original facts must remain accessible through details", find(item,
-                        view -> "menu-personalization-details".equals(view.getTag())));
+                View details = find(item, view -> "menu-personalization-details".equals(view.getTag()));
+                assertNotNull("Original facts must remain accessible through details", details);
                 for (String caution : ranking.explanation.tradeoffs) assertNull("Comparison caveats belong only in details",
-                        find(why, view -> view instanceof TextView && caution.contentEquals(((TextView) view).getText())));
+                        find(item, view -> view instanceof TextView && caution.contentEquals(((TextView) view).getText())));
                 for (String detail : ranking.explanation.details) assertNull("Calculations belong only in details",
-                        find(why, view -> view instanceof TextView && detail.contentEquals(((TextView) view).getText())));
+                        find(item, view -> view instanceof TextView && detail.contentEquals(((TextView) view).getText())));
                 explanationVisible.set(true);
                 exerciseExplanationVisible.set(exerciseAware(ranking.explanation.type));
+                previousExplanationVisible.set(previousDayAware(ranking.explanation.type) && ranking.explanation.summary.contains("어제"));
+                shortExplanationVisible.set(ranking.explanation.summary.codePointCount(0, ranking.explanation.summary.length()) <= 120
+                        && !ranking.explanation.summary.contains("\n"));
+                selectedRanking.set(ranking); selectedDetails.set(details);
+                report.addProperty("selectedMenuExplanationType", safeStatus(ranking.explanation.type));
+                report.addProperty("selectedSummaryIsNotRepeated", countText(root, ranking.explanation.summary) == 1);
             }
             menuVisible.set(true); scrollViewToTop(root, item);
         });
         report.addProperty("selectedMenuActuallyDisplayed", menuVisible.get());
         report.addProperty("selectedGroundedExplanationActuallyDisplayed", explanationVisible.get());
         report.addProperty("selectedExerciseAwareExplanationActuallyDisplayed", exerciseExplanationVisible.get());
+        report.addProperty("selectedPreviousDayExplanationActuallyDisplayed", previousExplanationVisible.get());
+        report.addProperty("selectedShortSummaryActuallyDisplayed", shortExplanationVisible.get());
         if (menuVisible.get()) capture("grounded-reason-menu.png");
+        if (requirePreviousDayReasons && selectedRanking.get() != null && selectedDetails.get() != null)
+            verifySelectedDetailsSheet(selectedRanking.get(), selectedDetails.get());
+    }
+
+    private void verifySelectedDetailsSheet(NearbyRestaurantsActivity.MenuComparisonRanking ranking, View detailsButton) throws Exception {
+        checkpoint = "ACTUAL_SELECTED_MENU_DETAILS";
+        AtomicReference<View> dialogRoot = new AtomicReference<>();
+        AtomicReference<TextView> message = new AtomicReference<>();
+        AtomicBoolean opened = new AtomicBoolean();
+        host.onActivity(activity -> opened.set(detailsButton.performClick()));
+        report.addProperty("selectedMenuDetailsOpened", opened.get());
+        assertTrue("The existing selected menu details action must open normally", opened.get());
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        try {
+            // Match only a public fixed button ID. No raw health/menu text appears in matcher descriptions.
+            onView(withId(android.R.id.button1)).inRoot(isDialog()).check((button, missing) -> {
+                assertTrue("The actual app-owned detail sheet must contain its close action", missing == null && button != null);
+                View root = button.getRootView();
+                View actual = find(root, view -> view instanceof TextView && ranking.detailText().contentEquals(((TextView) view).getText()));
+                assertTrue("The actual sheet must show the selected menu's full text without substitution", actual instanceof TextView);
+                dialogRoot.set(root); message.set((TextView) actual);
+            });
+            String actualText = message.get().getText().toString();
+            boolean calculations = !ranking.explanation.details.isEmpty()
+                    && ranking.explanation.details.stream().allMatch(actualText::contains);
+            boolean cautions = !ranking.explanation.tradeoffs.isEmpty()
+                    && ranking.explanation.tradeoffs.stream().allMatch(actualText::contains)
+                    && ranking.limitations.stream().allMatch(actualText::contains);
+            String calculation = ranking.explanation.details.stream().filter(line -> line.contains("더하면 오늘")
+                    && (line.contains("단백질") || line.contains("열량"))).findFirst().orElse(null);
+            boolean previousExercise = previousDayAware(ranking.explanation.type) && ranking.explanation.details.stream()
+                    .anyMatch(line -> line.startsWith("어제") && line.contains("분") && line.contains("소모"));
+            report.addProperty("selectedDetailsTextMatchesSelection", ranking.detailText().equals(actualText));
+            report.addProperty("selectedDetailsCalculationsPresent", calculations && calculation != null);
+            report.addProperty("selectedDetailsCautionsPresent", cautions);
+            report.addProperty("selectedPreviousDayExerciseContextPresentInDetails", previousExercise);
+            assertTrue("The selected actual sheet must retain its validated arithmetic and every caveat", calculations && calculation != null && cautions);
+            scrollSheetTextIntoView(message.get(), calculation);
+            report.addProperty("selectedCalculationActuallyVisible", true);
+            capture("grounded-reason-details.png", dialogRoot.get());
+            checkpoint = "ACTUAL_SELECTED_MENU_CAUTIONS";
+            scrollSheetTextIntoView(message.get(), ranking.explanation.tradeoffs.get(0));
+            report.addProperty("selectedCautionActuallyVisible", true);
+            capture("grounded-reason-cautions.png", dialogRoot.get());
+        } finally {
+            if (dialogRoot.get() != null) {
+                onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            }
+        }
+    }
+
+    private void scrollSheetTextIntoView(TextView message, String text) {
+        AtomicBoolean visible = new AtomicBoolean();
+        host.onActivity(activity -> {
+            assertTrue("The requested detail must exist in the actual selected sheet", text != null && message.getLayout() != null);
+            int offset = message.getText().toString().indexOf(text);
+            assertTrue("The requested detail must remain unchanged", offset >= 0);
+            int first = message.getLayout().getLineForOffset(offset);
+            int last = message.getLayout().getLineForOffset(offset + text.length() - 1);
+            Rect local = new Rect(0, message.getLayout().getLineTop(first), message.getWidth(), message.getLayout().getLineBottom(last));
+            message.requestRectangleOnScreen(local, true);
+        });
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        host.onActivity(activity -> {
+            int offset = message.getText().toString().indexOf(text);
+            int first = message.getLayout().getLineForOffset(offset);
+            int[] position = new int[2]; message.getLocationOnScreen(position);
+            Rect actual = new Rect(position[0], position[1] + message.getLayout().getLineTop(first),
+                    position[0] + message.getWidth(), position[1] + message.getLayout().getLineBottom(first));
+            Rect viewport = new Rect(); visible.set(message.getGlobalVisibleRect(viewport) && Rect.intersects(viewport, actual));
+        });
+        assertTrue("The requested actual detail must be visible before taking its screenshot", visible.get());
     }
 
     private int selectedIndex() { final int[] index = {-1}; host.onActivity(activity -> index[0] = state(activity).selectedIndex()); return index[0]; }
     private static boolean exerciseAware(String type) { return "ACTIVITY_PROTEIN_PLAN".equals(type) || "ACTIVITY_CALORIE_PLAN".equals(type); }
+    private static boolean previousDayAware(String type) { return "PREVIOUS_DAY_PROTEIN_PLAN".equals(type) || "PREVIOUS_DAY_VARIETY".equals(type); }
+    private boolean flag(String key) { return report.has(key) && report.get(key).isJsonPrimitive() && report.get(key).getAsBoolean(); }
+    private static int countText(View root, String text) {
+        int count = root instanceof TextView && text.contentEquals(((TextView) root).getText()) ? 1 : 0;
+        if (root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) root;
+            for (int index = 0; index < group.getChildCount(); index++) count += countText(group.getChildAt(index), text);
+        }
+        return count;
+    }
     private boolean hasLocationPermission() {
         return context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
                 || context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
@@ -312,12 +440,17 @@ public final class LiveGroundedMenuReasonsVerificationTest {
         catch (Exception | AssertionError unavailable) { report.addProperty("failureScreenshotUnavailable", true); }
     }
     private void capture(String filename) throws Exception {
+        capture(filename, null);
+    }
+    private void capture(String filename, View dialogRoot) throws Exception {
         if (!screenshotsApproved || captured.contains(filename)) return;
-        assertTrue("Only the three explicitly approved filenames are allowed", SCREENSHOTS.contains(filename) && captured.size() < 3);
+        assertTrue("Only the five explicitly approved filenames are allowed", SCREENSHOTS.contains(filename) && captured.size() < 5);
         InstrumentationRegistry.getInstrumentation().waitForIdleSync(); SystemClock.sleep(450);
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
-        host.onActivity(activity -> assertTrue("Only the focused actual Nearby screen may be captured",
-                activity.hasWindowFocus() && !activity.isFinishing() && !activity.isDestroyed()));
+        host.onActivity(activity -> assertTrue("Only the focused actual Nearby screen or its selected detail sheet may be captured",
+                !activity.isFinishing() && !activity.isDestroyed() && (dialogRoot == null ? activity.hasWindowFocus()
+                        : dialogRoot != activity.getWindow().getDecorView() && dialogRoot.isAttachedToWindow()
+                        && dialogRoot.getWindowToken() != null && dialogRoot.hasWindowFocus())));
         Bitmap image = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
         assertNotNull("The actual approved screenshot must be available", image);
         try {
