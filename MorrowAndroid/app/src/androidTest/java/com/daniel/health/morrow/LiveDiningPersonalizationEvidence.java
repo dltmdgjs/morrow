@@ -35,7 +35,7 @@ final class LiveDiningPersonalizationEvidence {
     private static final Set<String> EVIDENCE_IDS = Set.of("SAVED_GOAL", "WEIGHT_LOSS_GOAL",
             "WEIGHT_GAIN_GOAL", "WEIGHT_MAINTAIN_GOAL", "TODAY_FOOD", "RECENT_FOOD",
             "TODAY_EXERCISE", "RECENT_EXERCISE", "C_GOAL", "C_TODAY", "C_RECENT",
-            "C_COMPOSITION", "C_FOODS", "C_EXERCISES", "C_WEIGHT_GOAL", "C_PROTEIN_PLAN");
+            "C_COMPOSITION", "C_FOODS", "C_EXERCISES", "C_WEIGHT_GOAL", "C_PROTEIN_PLAN", "C_PREVIOUS_DAY", "PREVIOUS_DAY");
     private static final Set<String> GOAL_IDS = Set.of("SAVED_GOAL", "WEIGHT_LOSS_GOAL",
             "WEIGHT_GAIN_GOAL", "WEIGHT_MAINTAIN_GOAL", "C_GOAL", "C_WEIGHT_GOAL", "C_PROTEIN_PLAN");
     private static final Set<String> FOOD_IDS = Set.of("TODAY_FOOD", "RECENT_FOOD", "C_TODAY",
@@ -103,6 +103,8 @@ final class LiveDiningPersonalizationEvidence {
             ExerciseSummary exercise = ExerciseSummary.of(exerciseRows, day);
             Map<String, String> meal = mealEvidence(goal, latest, target, food, exercise, foodRows, exerciseRows);
             Map<String, String> menu = menuEvidence(goal, latest, target, food, foodRows, exerciseRows);
+            String previousDay = previousDayEvidence(day, foodRows, exerciseRows);
+            if (previousDay != null) { meal.put("PREVIOUS_DAY", previousDay); menu.put("C_PREVIOUS_DAY", previousDay); }
             if ("READY".equals(status)) {
                 BigDecimal proteinPlan = BigDecimal.valueOf(goal).multiply(new BigDecimal("0.20"))
                         .divide(new BigDecimal("4"), 1, RoundingMode.HALF_UP);
@@ -197,29 +199,50 @@ final class LiveDiningPersonalizationEvidence {
             boolean condition = false, exact = false, exerciseSelected = false, exerciseMentioned = false;
             boolean exerciseBurnMatches = false, exerciseRelationship = false;
             ExerciseRow todayActivity = todayMenuExercises(exerciseRows).stream().findFirst().orElse(null);
+            ExerciseRow previousActivity = previousMenuExercises(exerciseRows, day).stream().findFirst().orElse(null);
+            ExerciseRow activity = todayActivity == null ? previousActivity : todayActivity;
+            boolean previousExercise = activity != null && activity.date.equals(day.minusDays(1));
+            FoodSummary previousFood = FoodSummary.of(foodRows, day.minusDays(1));
             String expected = null;
+            List<String> expectedDetails = new ArrayList<>();
             if (explanation == null) legacy++;
             else if (resolved) {
                 BigDecimal target = goal != null && "READY".equals(expectedStatus)
                         ? BigDecimal.valueOf(goal).multiply(new BigDecimal("0.20")).divide(new BigDecimal("4"), 1, RoundingMode.HALF_UP) : null;
                 BigDecimal menuProtein = Double.isFinite(menu.protein) ? BigDecimal.valueOf(menu.protein) : null;
                 BigDecimal menuCalories = Double.isFinite(menu.calories) ? BigDecimal.valueOf(menu.calories) : null;
-                if ("PROTEIN_PLAN_PROGRESS".equals(type) || "ACTIVITY_PROTEIN_PLAN".equals(type)) {
+                if ("PROTEIN_PLAN_PROGRESS".equals(type) || "ACTIVITY_PROTEIN_PLAN".equals(type)
+                        || "PREVIOUS_DAY_PROTEIN_PLAN".equals(type)) {
                     boolean active = "ACTIVITY_PROTEIN_PLAN".equals(type);
+                    boolean prior = "PREVIOUS_DAY_PROTEIN_PLAN".equals(type);
                     condition = numeric && food.todayRecorded && food.todayCount > 0 && food.todayProtein != null
                             && food.todayProtein.signum() >= 0 && target != null && target.signum() > 0
                             && menuProtein != null && menuProtein.signum() > 0
                             && food.todayProtein.compareTo(target) < 0
                             && food.todayProtein.add(menuProtein).compareTo(target) <= 0
-                            && (!active || todayActivity != null);
-                    if (condition) expected = (active ? activityPrefix(todayActivity)
-                            + "운동량만큼 섭취 목표를 늘리기보다는, 아직 목표에 못 미친 단백질을 보탤 수 있는 ‘"
-                            : "오늘 기록한 단백질이 하루 목표보다 적어, 단백질을 보탤 수 있는 ‘")
-                            + explanationText(menu.name) + "’ 메뉴를 골랐어요. 이 메뉴의 단백질 "
-                            + plain(menuProtein) + " g을 더하면 오늘 기록은 " + plain(food.todayProtein)
-                            + " g에서 " + plain(food.todayProtein.add(menuProtein)) + " g이 돼요(하루 목표 "
-                            + plain(target) + " g).";
-                    exerciseSelected = active && menuProtein != null && ranking.reasons.contains(menuEvidence.get("C_EXERCISES"))
+                            && (!active || activity != null)
+                            && (!prior || previousFood.todayRecorded && previousFood.todayCount > 0
+                                && previousFood.todayProtein != null && previousFood.todayProtein.signum() >= 0
+                                && previousFood.todayProtein.compareTo(target) < 0
+                                && ranking.reasons.contains(menuEvidence.get("C_PREVIOUS_DAY")));
+                    if (condition) {
+                        expected = prior ? "어제와 오늘 식사 기록을 살펴보고, 단백질을 보탤 수 있는 메뉴를 골랐어요."
+                                : active ? previousExercise ? "어제 운동 기록도 살펴보고, 오늘은 단백질을 보탤 수 있는 메뉴를 골랐어요."
+                                : "운동한 오늘, 하루 목표 안에서 단백질을 보탤 수 있는 메뉴를 골랐어요."
+                                : "오늘 식사에 단백질을 보태면서 하루 목표를 맞추기 좋은 메뉴예요.";
+                        if (prior) expectedDetails.add("어제 식사 기록의 단백질은 " + plain(previousFood.todayProtein)
+                                + " g으로, 하루 목표 " + plain(target) + " g보다 적었어요.");
+                        if (active) expectedDetails.add(activityDetail(activity));
+                        expectedDetails.add("‘" + explanationText(menu.name) + "’ 메뉴의 단백질 "
+                                + plain(menuProtein) + " g을 더하면 오늘 기록은 " + plain(food.todayProtein)
+                                + " g에서 " + plain(food.todayProtein.add(menuProtein)) + " g이 돼요(하루 목표 "
+                                + plain(target) + " g).");
+                        if (prior && previousActivity != null) expectedDetails.add(activityDetail(previousActivity));
+                    }
+                    // A previous-day protein relationship is based on two meal records. An activity
+                    // appended in its details is not, on its own, proof that exercise drove selection.
+                    exerciseSelected = active && menuProtein != null
+                            && ranking.reasons.contains(menuEvidence.get(prior || previousExercise ? "C_PREVIOUS_DAY" : "C_EXERCISES"))
                             && ranking.reasons.contains(menuEvidence.get("C_COMPOSITION"))
                             && ranking.reasons.contains(menuEvidence.get("C_PROTEIN_PLAN"))
                             && ranking.reasons.contains("이 메뉴의 공개 단백질은 " + plain(menuProtein) + " g이에요.");
@@ -230,38 +253,52 @@ final class LiveDiningPersonalizationEvidence {
                             && menuCalories != null && menuCalories.signum() > 0
                             && food.todayCalories.compareTo(BigDecimal.valueOf(goal)) < 0
                             && food.todayCalories.add(menuCalories).compareTo(BigDecimal.valueOf(goal)) <= 0
-                            && (!active || todayActivity != null);
-                    if (condition) expected = (active ? activityPrefix(todayActivity)
-                            + "운동 소모량을 섭취 목표에 더하지 않고, 하루 섭취 목표 안에서 고를 수 있는 ‘"
-                            : "오늘 섭취 기록에 더해도 하루 목표를 넘지 않는 ‘")
-                            + explanationText(menu.name) + "’ 메뉴를 골랐어요. 이 메뉴의 열량 " + plain(menuCalories)
-                            + " kcal를 더하면 오늘 섭취 기록은 " + plain(food.todayCalories) + " kcal에서 "
-                            + plain(food.todayCalories.add(menuCalories)) + " kcal가 돼요. 하루 섭취 목표는 " + goal + " kcal예요.";
-                    exerciseSelected = active && menuCalories != null && ranking.reasons.contains(menuEvidence.get("C_EXERCISES"))
+                            && (!active || activity != null);
+                    if (condition) {
+                        expected = active ? previousExercise
+                                ? "어제 운동과 오늘 식사 기록을 살펴보고, 하루 섭취 목표에 맞춰 골랐어요."
+                                : "오늘 운동과 식사 기록을 함께 살펴보고, 하루 섭취 목표에 맞춰 골랐어요."
+                                : "오늘 섭취 기록과 비교해, 하루 목표 안에서 고를 수 있는 메뉴예요.";
+                        if (active) expectedDetails.add(activityDetail(activity));
+                        expectedDetails.add("‘" + explanationText(menu.name) + "’ 메뉴의 열량 " + plain(menuCalories)
+                                + " kcal를 더하면 오늘 섭취 기록은 " + plain(food.todayCalories) + " kcal에서 "
+                                + plain(food.todayCalories.add(menuCalories)) + " kcal가 돼요. 하루 섭취 목표는 " + goal + " kcal예요.");
+                    }
+                    exerciseSelected = active && menuCalories != null && ranking.reasons.contains(menuEvidence.get(previousExercise ? "C_PREVIOUS_DAY" : "C_EXERCISES"))
                             && ranking.reasons.contains(menuEvidence.get("C_TODAY"))
                             && ranking.reasons.contains(menuEvidence.get("C_GOAL"))
                             && ranking.reasons.contains("이 메뉴의 공개 열량은 " + plain(menuCalories) + " kcal예요.");
-                } else if ("NAME_VARIETY".equals(type)) {
+                } else if ("NAME_VARIETY".equals(type) || "PREVIOUS_DAY_VARIETY".equals(type)) {
+                    boolean prior = "PREVIOUS_DAY_VARIETY".equals(type);
                     final String menuName = menu.name;
-                    List<FoodRow> examined = foodRows.stream().sorted(FoodRow.ORDER).limit(20).collect(Collectors.toList());
+                    List<FoodRow> examined = prior ? previousMenuFoods(foodRows, day)
+                            : foodRows.stream().sorted(FoodRow.ORDER).limit(20).collect(Collectors.toList());
                     String previous = examined.stream().map(row -> row.name).filter(name -> !normalizedName(name).isEmpty()).findFirst().orElse(null);
-                    condition = previous != null && examined.stream().noneMatch(row -> normalizedName(row.name).equals(normalizedName(menuName)));
-                    if (condition) expected = "살펴본 기록에 있는 ‘" + explanationText(previous) + "’ 메뉴 대신, 이름이 다른 ‘"
-                            + explanationText(menu.name) + "’ 메뉴도 살펴보세요. 같은 이름의 메뉴를 피하고 싶을 때 고를 수 있는 대안이에요.";
+                    condition = previous != null && examined.stream().noneMatch(row -> normalizedName(row.name).equals(normalizedName(menuName)))
+                            && (!prior || ranking.reasons.contains(menuEvidence.get("C_PREVIOUS_DAY")));
+                    if (condition) {
+                        expected = prior ? "어제 식사 기록을 참고해, 다른 메뉴도 골라봤어요." : "최근 식사 기록을 참고해, 다른 메뉴도 골라봤어요.";
+                        expectedDetails.add("살펴본 " + (prior ? "어제 " : "") + "식사 기록에는 ‘" + explanationText(previous)
+                                + "’ 메뉴가 있어요. ‘" + explanationText(menu.name) + "’ 메뉴는 살펴본 목록의 메뉴와 이름이 달라요.");
+                        if (prior && previousActivity != null) expectedDetails.add(activityDetail(previousActivity));
+                    }
                 } else if ("INFORMATION_LIMITED".equals(type)) {
                     condition = true;
-                    expected = "‘" + explanationText(menu.name)
-                            + "’ 메뉴의 확인된 정보는 볼 수 있지만, 지금 기록만으로 이 메뉴를 더 추천할 구체적인 근거는 부족해요.";
+                    expected = "확인된 메뉴 정보는 있지만, 개인화 추천 근거는 아직 충분하지 않아요.";
+                    expectedDetails.add("현재 기록과 확인된 메뉴 정보만으로는 이 메뉴를 더 추천할 구체적인 근거가 부족해요.");
                 }
-                exact = context && condition && expected != null && expected.equals(explanation.summary);
-                if (("ACTIVITY_PROTEIN_PLAN".equals(type) || "ACTIVITY_CALORIE_PLAN".equals(type)) && todayActivity != null) {
-                    exerciseMentioned = explanation.summary.contains("‘" + explanationText(todayActivity.name) + "’ " + todayActivity.duration + "분");
-                    exerciseBurnMatches = explanation.summary.startsWith(activityPrefix(todayActivity));
+                exact = context && condition && expected != null && expected.equals(explanation.summary)
+                        && expectedDetails.equals(explanation.details);
+                ExerciseRow describedActivity = "PREVIOUS_DAY_PROTEIN_PLAN".equals(type) ? previousActivity : activity;
+                if (("ACTIVITY_PROTEIN_PLAN".equals(type) || "ACTIVITY_CALORIE_PLAN".equals(type)
+                        || "PREVIOUS_DAY_PROTEIN_PLAN".equals(type)) && describedActivity != null) {
+                    exerciseMentioned = explanation.details.stream().anyMatch(line -> line.contains("‘" + explanationText(describedActivity.name) + "’ " + describedActivity.duration + "분"));
+                    exerciseBurnMatches = explanation.details.contains(activityDetail(describedActivity));
                     exerciseRelationship = exact && exerciseSelected && exerciseMentioned && exerciseBurnMatches;
                 }
                 if (exact) {
                     verified++;
-                    if ("NAME_VARIETY".equals(type)) nameOnly++;
+                    if ("NAME_VARIETY".equals(type) || "PREVIOUS_DAY_VARIETY".equals(type)) nameOnly++;
                     else if ("INFORMATION_LIMITED".equals(type)) limited++;
                     else goalFood++;
                 }
@@ -275,7 +312,7 @@ final class LiveDiningPersonalizationEvidence {
             item.addProperty("officialMenuResolved", resolved); item.addProperty("recordAndMenuConditionsMatch", context && condition);
             item.addProperty("exactOwnRecordExplanationMatches", exact);
             item.addProperty("exerciseContextActuallySelected", context && exerciseSelected);
-            item.addProperty("exerciseNameAndDurationInVisibleSummary", context && exerciseMentioned);
+            item.addProperty("exerciseNameAndDurationInDetails", context && exerciseMentioned);
             item.addProperty("recordedExerciseBurnValueOrUnknownMatches", context && exerciseBurnMatches);
             item.addProperty("exerciseToMenuRelationshipVerified", exerciseRelationship);
             selections.add(item);
@@ -291,8 +328,8 @@ final class LiveDiningPersonalizationEvidence {
         out.addProperty("honestInformationLimitedCount", limited);
         out.addProperty("legacyFactsOnlyCount", legacy);
         out.addProperty("exerciseContextSelectedCount", activityContext);
-        out.addProperty("concreteExerciseSummaryCount", activityConcrete);
-        out.addProperty("recordedExerciseBurnSummaryCount", activityBurn);
+        out.addProperty("concreteExerciseDetailCount", activityConcrete);
+        out.addProperty("recordedExerciseBurnDetailCount", activityBurn);
         out.addProperty("verifiedExerciseMenuRelationshipCount", activityRelationship);
         out.addProperty("allSelectedExplanationsMatchOwnRecords", context && !rankings.isEmpty() && legacy == 0 && verified == rankings.size());
         out.add("selections", selections);
@@ -307,8 +344,8 @@ final class LiveDiningPersonalizationEvidence {
                     "allSelectedExplanationsMatchOwnRecords");
             Set<String> countKeys = Set.of("recentFoodRecordedDays", "selectedMenuCount", "verifiedExplanationCount",
                     "verifiedGoalFoodRelationshipCount", "verifiedMenuNameAlternativeCount", "honestInformationLimitedCount",
-                    "legacyFactsOnlyCount", "exerciseContextSelectedCount", "concreteExerciseSummaryCount",
-                    "recordedExerciseBurnSummaryCount", "verifiedExerciseMenuRelationshipCount");
+                    "legacyFactsOnlyCount", "exerciseContextSelectedCount", "concreteExerciseDetailCount",
+                    "recordedExerciseBurnDetailCount", "verifiedExerciseMenuRelationshipCount");
             Set<String> expected = new HashSet<>(booleanKeys); expected.addAll(countKeys); expected.add("selections");
             if (report == null || !report.keySet().equals(expected)) unsafe();
             for (String key : booleanKeys) if (!isBoolean(report.get(key))) unsafe();
@@ -319,10 +356,11 @@ final class LiveDiningPersonalizationEvidence {
             JsonArray rows = report.getAsJsonArray("selections");
             if (rows == null || rows.size() > 3 || rows.size() != report.get("selectedMenuCount").getAsInt()) unsafe();
             Set<String> rowKeys = Set.of("selectionIndex", "type", "officialMenuResolved", "recordAndMenuConditionsMatch",
-                    "exactOwnRecordExplanationMatches", "exerciseContextActuallySelected", "exerciseNameAndDurationInVisibleSummary",
+                    "exactOwnRecordExplanationMatches", "exerciseContextActuallySelected", "exerciseNameAndDurationInDetails",
                     "recordedExerciseBurnValueOrUnknownMatches", "exerciseToMenuRelationshipVerified");
             Set<String> types = Set.of("LEGACY_FACTS_ONLY", "PROTEIN_PLAN_PROGRESS", "ACTIVITY_PROTEIN_PLAN",
-                    "CALORIE_PLAN_FIT", "ACTIVITY_CALORIE_PLAN", "NAME_VARIETY", "INFORMATION_LIMITED", "PROTEIN_ENERGY_TRADEOFF");
+                    "CALORIE_PLAN_FIT", "ACTIVITY_CALORIE_PLAN", "NAME_VARIETY", "INFORMATION_LIMITED", "PROTEIN_ENERGY_TRADEOFF",
+                    "PREVIOUS_DAY_PROTEIN_PLAN", "PREVIOUS_DAY_VARIETY");
             for (int index = 0; index < rows.size(); index++) {
                 JsonObject row = rows.get(index).getAsJsonObject();
                 if (!row.keySet().equals(rowKeys) || !types.contains(text(row, "type"))
@@ -338,14 +376,15 @@ final class LiveDiningPersonalizationEvidence {
         return cleaned.codePointCount(0, cleaned.length()) <= 80 ? cleaned
                 : cleaned.substring(0, cleaned.offsetByCodePoints(0, 79)) + "…";
     }
-    private static String activityPrefix(ExerciseRow row) {
+    private static String activityDetail(ExerciseRow row) {
+        String day = row.date.equals(row.end.minusDays(1)) ? "어제" : "오늘";
         if (row.caloriesBurned != null && row.caloriesBurned == 0)
-            return "오늘 기록한 ‘" + explanationText(row.name) + "’ " + row.duration + "분의 소모량은 0 kcal로 기록돼 있어요. ";
+            return day + " 기록한 ‘" + explanationText(row.name) + "’ " + row.duration + "분의 소모량은 0 kcal로 기록돼 있어요.";
         if (row.caloriesBurned != null && row.caloriesBurned > 0)
-            return "오늘 기록한 ‘" + explanationText(row.name) + "’ " + row.duration
-                    + "분의 예상 소모량은 약 " + row.caloriesBurned + " kcal예요. ";
-        return "오늘 ‘" + explanationText(row.name) + "’ " + row.duration
-                + "분을 기록했어요. 소모 칼로리는 기록되지 않았어요. ";
+            return day + " 기록한 ‘" + explanationText(row.name) + "’ " + row.duration
+                    + "분의 예상 소모량은 약 " + row.caloriesBurned + " kcal예요.";
+        return day + " ‘" + explanationText(row.name) + "’ " + row.duration
+                + "분을 기록했어요. 소모 칼로리는 기록되지 않았어요.";
     }
     private static String normalizedName(String value) {
         return value == null ? "" : Normalizer.normalize(value, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
@@ -524,6 +563,52 @@ final class LiveDiningPersonalizationEvidence {
         return rows.stream().sorted(ExerciseRow.ORDER).limit(12)
                 .filter(row -> row.date.equals(row.end) && !explanationText(row.name).isBlank() && row.duration > 0)
                 .limit(4).collect(Collectors.toList());
+    }
+
+    private static List<FoodRow> previousMenuFoods(List<FoodRow> rows, LocalDate day) {
+        return rows.stream().filter(row -> row.date.equals(day.minusDays(1))).sorted(FoodRow.ORDER).limit(4).collect(Collectors.toList());
+    }
+
+    private static List<ExerciseRow> previousMenuExercises(List<ExerciseRow> rows, LocalDate day) {
+        return rows.stream().filter(row -> row.date.equals(day.minusDays(1))).sorted(ExerciseRow.ORDER).limit(4)
+                .filter(row -> !explanationText(row.name).isBlank() && row.duration > 0).collect(Collectors.toList());
+    }
+
+    /** Independent reconstruction of yesterday's bounded evidence; no raw values leave RAM. */
+    private static String previousDayEvidence(LocalDate day, List<FoodRow> foods, List<ExerciseRow> exercises) {
+        LocalDate yesterday = day.minusDays(1);
+        List<FoodRow> dayFoods = foods.stream().filter(row -> row.date.equals(yesterday)).collect(Collectors.toList());
+        List<ExerciseRow> dayExercises = exercises.stream().filter(row -> row.date.equals(yesterday)).collect(Collectors.toList());
+        if (dayFoods.isEmpty() && dayExercises.isEmpty()) return null;
+        FoodSummary food = FoodSummary.of(dayFoods, yesterday);
+        StringBuilder text = new StringBuilder();
+        if (!dayFoods.isEmpty()) {
+            text.append("어제 식사 기록 ").append(dayFoods.size()).append("건: 열량 ")
+                    .append(amount(food.todayCalories, " kcal")).append(" · 탄수화물 ").append(amount(food.todayCarb, " g"))
+                    .append(" · 단백질 ").append(amount(food.todayProtein, " g")).append(" · 지방 ").append(amount(food.todayFat, " g")).append(". ");
+            previousMenuFoods(foods, day).stream().map(row -> priorName(row.name)).filter(name -> !name.isBlank()).findFirst()
+                    .ifPresent(name -> text.append("살펴본 어제 음식: ").append(name).append(". "));
+        }
+        if (!dayExercises.isEmpty()) {
+            BigDecimal minutes = BigDecimal.ZERO, burn = BigDecimal.ZERO;
+            for (ExerciseRow row : dayExercises) {
+                minutes = minutes == null || row.duration < 0 ? null : minutes.add(BigDecimal.valueOf(row.duration));
+                burn = burn == null || row.caloriesBurned == null || row.caloriesBurned < 0 ? null : burn.add(BigDecimal.valueOf(row.caloriesBurned));
+            }
+            text.append("어제 운동 기록 ").append(dayExercises.size()).append("건: 시간 ").append(amount(minutes, "분"))
+                    .append(" · 기록된 예상 소모량 ").append(amount(burn, " kcal")).append(". ");
+            previousMenuExercises(exercises, day).stream().findFirst().ifPresent(row -> text.append("살펴본 어제 운동: ")
+                    .append(priorName(row.name)).append(" ").append(row.duration).append("분 (")
+                    .append(row.caloriesBurned != null && row.caloriesBurned >= 0 ? "기록된 예상 소모량 " + row.caloriesBurned + " kcal" : "소모 칼로리 미기록")
+                    .append("). "));
+        }
+        return text.append("일부 기록일 수 있으며 오늘 기록과 합산하거나 부족분을 이월하지 않아요.").toString();
+    }
+
+    private static String amount(BigDecimal value, String unit) { return value == null || value.signum() < 0 ? "미확인" : plain(value) + unit; }
+    private static String priorName(String value) {
+        String clean = value == null ? "" : value.replaceAll("[\\p{Cc}\\p{Cf}]", " ").replaceAll("\\s+", " ").strip();
+        return clean.codePointCount(0, clean.length()) <= 40 ? clean : clean.substring(0, clean.offsetByCodePoints(0, 39)) + "…";
     }
 
     private static List<FoodRow> foodRows(JsonArray data, LocalDate start, LocalDate end) {

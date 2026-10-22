@@ -165,28 +165,31 @@ public final class MenuComparisonLayoutTest {
         }
     }
 
-    @Test public void relationalWhyIsReadableFirstAndExactFactsRemainInTheDetails() {
-        String summary = "공개 단백질 정보를 식사 기록과 함께 비교한 화면 검증용 설명입니다. "
-                + "숫자를 나열하는 대신 어떤 식사 선택에 참고할 수 있는지 설명합니다. "
-                + "이 문장이 여러 줄로 보이더라도 마지막 결론까지 생략되지 않는지 확인합니다. "
-                + "현재 화면은 합성 자료이며 실제 추천이나 건강 조언이 아닙니다.";
+    @Test public void conciseWhyAppearsOnceAndCalculationsAndAllCautionsStayInDetails() {
+        String summary = "오늘 식사 기록을 살펴보고, 단백질을 보탤 수 있는 메뉴를 골랐어요.";
+        String calculation = "화면 검증용 계산 · 오늘 단백질 35 g + 메뉴 25.5 g = 60.5 g";
         JsonObject data = fixture(false, true), automatic = comparison();
         for (com.google.gson.JsonElement item : automatic.getAsJsonArray("rankings")) {
             JsonObject selection = item.getAsJsonObject(); selection.addProperty("comparisonBasis", "NUTRITION");
-            selection.add("explanation", explanation("PROTEIN_PLAN_PROGRESS", summary));
+            JsonObject why = explanation("PROTEIN_PLAN_PROGRESS", summary);
+            JsonArray details = new JsonArray(); details.add(calculation); why.add("details", details);
+            selection.add("explanation", why);
         }
         data.add("menuPersonalization", automatic);
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState value = state(activity);
                 assertEquals("COMPARED", value.result.menuPersonalization.status);
-                assertEquals(summary, value.result.mealSummary());
+                assertEquals("목표와 최근 기록을 참고해 메뉴를 골랐어요.", value.result.mealSummary());
                 View root = activity.getWindow().getDecorView();
                 assertNotNull(findTag(root, "menu-personalization-explanation"));
                 assertNotNull(findTag(root, "menu-personalization-reason"));
                 assertNotNull(findText(root, "이 메뉴를 고른 이유"));
-                assertNotNull(findText(root, "검증용 한계 1 · 실제 건강 조언 아님"));
+                assertEquals(1, countText(root, summary));
+                assertNull(findText(root, calculation));
+                assertNull(findText(root, "검증용 한계 1 · 실제 건강 조언 아님"));
                 assertNull(findText(root, "검증용 한계 2 · 실제 건강 조언 아님"));
+                assertNull(findText(root, "일부 영양 항목은 미확인인 검증용 자료입니다."));
                 assertNull(findText(root, "화면 검증용 선택 이유 · 실제 건강 조언 아님"));
                 assertNotNull(findText(root, "열량 450.5 kcal"));
                 assertNotNull(findText(root, "탄수화물 미확인 · 단백질 25.5 g · 지방 미확인"));
@@ -197,29 +200,61 @@ public final class MenuComparisonLayoutTest {
                     .perform(scrollTo()).check(matches(isDisplayed())).check((view, missing) -> {
                         if (missing != null) throw missing;
                         TextView text = (TextView) view; assertNotNull(text.getLayout());
-                        assertTrue("Fixture must exercise the old three-line cutoff", text.getLayout().getLineCount() > 3);
                         for (int line = 0; line < text.getLayout().getLineCount(); line++)
                             assertEquals("Relationship conclusion must remain readable", 0, text.getLayout().getEllipsisCount(line));
                     });
             onView(withTagValue(is((Object) "menu-personalization-details"))).perform(scrollTo(), click());
             for (String expected : new String[]{"이 메뉴를 고른 이유", "비교에 사용한 사실", "공식 영양 근거 4",
-                    "검증용 한계 2", "<b>서버 문자열은 문자 그대로 표시</b>"})
+                    "검증용 한계 1", "검증용 한계 2", calculation, "<b>서버 문자열은 문자 그대로 표시</b>"})
                 onView(withText(containsString(expected))).inRoot(isDialog()).check(matches(isDisplayed()));
             onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
             assertNoLocationOrProviderRequest(host);
         }
     }
 
-    @Test public void exerciseAwareReasonsShowTheWholeActivityAndMenuConnectionWithoutChangingTheCard() {
-        String summary = "오늘 기록한 ‘화면 검증용 걷기’ 30분의 예상 소모량은 약 150 kcal예요. "
-                + "운동 소모량을 섭취 목표에 더하지 않고, 하루 섭취 목표 안에서 고를 수 있는 메뉴를 골랐어요. "
-                + "이 메뉴의 열량 450.5 kcal를 더하면 오늘 섭취 기록은 400 kcal에서 850.5 kcal가 돼요. "
-                + "하루 섭취 목표는 2000 kcal예요. 합성 자료이며 실제 추천이 아닙니다.";
-        for (String type : new String[]{"ACTIVITY_PROTEIN_PLAN", "ACTIVITY_CALORIE_PLAN"}) {
+    @Test public void identicalMenuSummariesAreShownOnceButEachMenuKeepsItsOwnDetails() {
+        String summary = "오늘 식사 기록을 참고해 단백질을 보탤 수 있는 메뉴를 골랐어요.";
+        JsonObject data = fixture(false, true), automatic = comparison();
+        JsonArray places = data.getAsJsonArray("restaurants");
+        JsonObject secondMenu = places.get(1).getAsJsonObject().getAsJsonArray("recommendedMenus").get(0).getAsJsonObject().deepCopy();
+        places.get(0).getAsJsonObject().getAsJsonArray("recommendedMenus").add(secondMenu);
+        for (com.google.gson.JsonElement item : automatic.getAsJsonArray("rankings")) {
+            JsonObject selection = item.getAsJsonObject();
+            selection.addProperty("comparisonBasis", "NUTRITION");
+            selection.add("explanation", explanation("PROTEIN_PLAN_PROGRESS", summary));
+        }
+        data.add("menuPersonalization", automatic);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            host.onActivity(activity -> {
+                assertEquals("COMPARED", state(activity).result.menuPersonalization.status);
+                assertEquals(2, state(activity).selected.menus.size());
+                View root = activity.getWindow().getDecorView();
+                assertEquals(1, countText(root, summary));
+                assertEquals(2, countTag(root, "menu-personalization-details"));
+                assertEquals(2, countTag(root, "menu-personalization-priority"));
+            });
+            for (int index = 0; index < 2; index++) {
+                String name = places.get(0).getAsJsonObject().getAsJsonArray("recommendedMenus").get(index).getAsJsonObject().get("name").getAsString();
+                onView(withContentDescription(name + " 추천 상세 보기")).perform(scrollTo(), click());
+                onView(withText(containsString(summary))).inRoot(isDialog()).check(matches(isDisplayed()));
+                onView(withText(containsString("검증용 한계 1"))).inRoot(isDialog()).check(matches(isDisplayed()));
+                onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
+            }
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    @Test public void exerciseAndPreviousDayReasonsStayConciseWithActivityMathOnlyInDetails() {
+        String summary = "운동 기록과 식사 목표를 함께 살펴, 부담 없이 고를 수 있는 메뉴예요.";
+        String activityDetail = "어제 기록한 ‘화면 검증용 걷기’ 30분 · 예상 소모량 150 kcal";
+        String calculation = "화면 검증용 계산 · 섭취 기록 400 kcal + 메뉴 450.5 kcal = 850.5 kcal";
+        for (String type : new String[]{"ACTIVITY_PROTEIN_PLAN", "ACTIVITY_CALORIE_PLAN", "PREVIOUS_DAY_PROTEIN_PLAN", "PREVIOUS_DAY_VARIETY"}) {
             JsonObject data = fixture(false, true), automatic = comparison();
             for (com.google.gson.JsonElement item : automatic.getAsJsonArray("rankings")) {
                 JsonObject selection = item.getAsJsonObject(); selection.addProperty("comparisonBasis", "NUTRITION");
-                selection.add("explanation", explanation(type, summary));
+                JsonObject why = explanation(type, summary); JsonArray details = new JsonArray();
+                details.add(activityDetail); details.add(calculation); why.add("details", details);
+                selection.add("explanation", why);
             }
             data.add("menuPersonalization", automatic);
             try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
@@ -227,6 +262,9 @@ public final class MenuComparisonLayoutTest {
                     assertEquals(type, state(activity).result.menuPersonalization.rankings.get(0).explanation.type);
                     View root = activity.getWindow().getDecorView();
                     assertNotNull(findText(root, summary));
+                    assertEquals(1, countText(root, summary));
+                    assertNull(findText(root, activityDetail)); assertNull(findText(root, calculation));
+                    assertNull(findTag(root, "menu-personalization-tradeoff"));
                     assertNotNull(findText(root, "탄수화물 미확인 · 단백질 25.5 g · 지방 미확인"));
                     assertNotNull(findTag(root, "menu-personalization-details"));
                     SurfaceSnapshot before = new SurfaceSnapshot(activity);
@@ -237,8 +275,12 @@ public final class MenuComparisonLayoutTest {
                             if (missing != null) throw missing;
                             TextView text = (TextView) view;
                             for (int line = 0; line < text.getLayout().getLineCount(); line++)
-                                assertEquals("Exercise details and menu conclusion must not be cut off", 0, text.getLayout().getEllipsisCount(line));
+                                assertEquals("Concise menu conclusion must not be cut off", 0, text.getLayout().getEllipsisCount(line));
                         });
+                onView(withTagValue(is((Object) "menu-personalization-details"))).perform(scrollTo(), click());
+                onView(withText(containsString(activityDetail))).inRoot(isDialog()).check(matches(isDisplayed()));
+                onView(withText(containsString(calculation))).inRoot(isDialog()).check(matches(isDisplayed()));
+                onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
                 assertNoLocationOrProviderRequest(host);
             }
         }
@@ -268,7 +310,7 @@ public final class MenuComparisonLayoutTest {
                 View root = activity.getWindow().getDecorView();
                 assertNotNull(findTag(root, "menu-comparison-explanation"));
                 assertNotNull(findText(root, summary));
-                assertNotNull(findTag(root, "menu-comparison-basis-note"));
+                assertNull(findTag(root, "menu-comparison-basis-note"));
                 assertNotNull(findText(root, "분량 미공개"));
                 assertNotNull(findText(root, "영양 정보 미공개 · 메뉴명 참고"));
                 assertNull(findText(root, "열량 0 kcal"));
@@ -278,6 +320,7 @@ public final class MenuComparisonLayoutTest {
             onView(withTagValue(is((Object) "menu-comparison-details"))).perform(scrollTo(), click());
             onView(withText(containsString(summary))).inRoot(isDialog()).check(matches(isDisplayed()));
             onView(withText(containsString("공식 영양 근거 4"))).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText(containsString("메뉴명만 참고한 안내예요."))).inRoot(isDialog()).check(matches(isDisplayed()));
             onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
             assertNoLocationOrProviderRequest(host);
         }
@@ -437,7 +480,7 @@ public final class MenuComparisonLayoutTest {
                 assertEquals("COMPARED", value.aiResult.status);
                 value.aiStage = NearbyRestaurantsActivity.AiStage.COMPARED; value.emitAi(); surface.assertUnchanged(activity);
                 assertNotNull(findText(activity.getWindow().getDecorView(), "메뉴명 기준 참고 · 2순위"));
-                assertNotNull(findTag(activity.getWindow().getDecorView(), "menu-comparison-basis-note"));
+                assertNull(findTag(activity.getWindow().getDecorView(), "menu-comparison-basis-note"));
                 assertNotNull(findText(activity.getWindow().getDecorView(), "분량 미공개"));
                 assertNotNull(findText(activity.getWindow().getDecorView(), "영양 정보 미공개 · 메뉴명 참고"));
                 assertNull(findText(activity.getWindow().getDecorView(), "열량 미확인"));
@@ -658,6 +701,22 @@ public final class MenuComparisonLayoutTest {
     private static View findTag(View root, String tag) { return find(root, view -> tag.equals(view.getTag())); }
     private static View findText(View root, String text) {
         return find(root, view -> view instanceof TextView && text.contentEquals(((TextView) view).getText()));
+    }
+    private static int countText(View root, String text) {
+        int count = root instanceof TextView && text.contentEquals(((TextView) root).getText()) ? 1 : 0;
+        if (root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) root;
+            for (int index = 0; index < group.getChildCount(); index++) count += countText(group.getChildAt(index), text);
+        }
+        return count;
+    }
+    private static int countTag(View root, String tag) {
+        int count = tag.equals(root.getTag()) ? 1 : 0;
+        if (root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) root;
+            for (int index = 0; index < group.getChildCount(); index++) count += countTag(group.getChildAt(index), tag);
+        }
+        return count;
     }
     private static View find(View root, java.util.function.Predicate<View> predicate) {
         ArrayDeque<View> pending = new ArrayDeque<>(); pending.add(root);
