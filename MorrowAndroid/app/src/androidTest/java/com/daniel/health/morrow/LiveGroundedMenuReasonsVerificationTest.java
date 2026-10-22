@@ -21,6 +21,7 @@ import androidx.test.runner.lifecycle.Stage;
 import com.daniel.health.morrow.data.NearbyLocationConsent;
 import com.daniel.health.morrow.data.NearbySearchRadius;
 import com.daniel.health.morrow.remote.HealthGateway;
+import com.daniel.health.morrow.ui.MenuNutritionDetailsSheet;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import java.io.File;
@@ -65,6 +66,7 @@ public final class LiveGroundedMenuReasonsVerificationTest {
     private final Set<String> captured = new LinkedHashSet<>();
     private ActivityScenario<NearbyRestaurantsActivity> host;
     private Context context;
+    private LiveDiningPersonalizationEvidence ownEvidence;
     private boolean screenshotsApproved;
     private boolean requirePreviousDayReasons;
     private String checkpoint = "PRECONDITIONS";
@@ -100,6 +102,7 @@ public final class LiveGroundedMenuReasonsVerificationTest {
         boolean manualConsent = api.hasMenuComparisonConsent();
         String recordsBefore = recordFingerprint(api);
         LiveDiningPersonalizationEvidence evidence = LiveDiningPersonalizationEvidence.capture(api);
+        ownEvidence = evidence;
         AtomicBoolean unrelatedActivity = new AtomicBoolean();
         ActivityLifecycleCallback observer = (activity, stage) -> {
             if ((stage == Stage.CREATED || stage == Stage.STARTED || stage == Stage.RESUMED)
@@ -171,6 +174,7 @@ public final class LiveGroundedMenuReasonsVerificationTest {
                             && flag("selectedSummaryIsNotRepeated")
                             && flag("selectedMenuDetailsOpened") && flag("selectedDetailsTextMatchesSelection")
                             && flag("selectedDetailsCalculationsPresent") && flag("selectedDetailsCautionsPresent")
+                            && flag("selectedGaugeArithmeticMatchesOwnRecords")
                             && flag("selectedCalculationActuallyVisible") && flag("selectedCautionActuallyVisible")
                             && flag("selectedPreviousDayExerciseContextPresentInDetails"));
             String status = report.get("menuPersonalizationStatus").getAsString();
@@ -290,6 +294,7 @@ public final class LiveGroundedMenuReasonsVerificationTest {
         final AtomicBoolean previousExplanationVisible = new AtomicBoolean();
         final AtomicBoolean shortExplanationVisible = new AtomicBoolean();
         final AtomicReference<NearbyRestaurantsActivity.MenuComparisonRanking> selectedRanking = new AtomicReference<>();
+        final AtomicReference<NearbyRestaurantsActivity.Menu> selectedMenu = new AtomicReference<>();
         final AtomicReference<View> selectedDetails = new AtomicReference<>();
         host.onActivity(activity -> {
             NearbyRestaurantsActivity.NearbyState state = state(activity);
@@ -323,7 +328,7 @@ public final class LiveGroundedMenuReasonsVerificationTest {
                 previousExplanationVisible.set(previousDayAware(ranking.explanation.type) && ranking.explanation.summary.contains("어제"));
                 shortExplanationVisible.set(ranking.explanation.summary.codePointCount(0, ranking.explanation.summary.length()) <= 120
                         && !ranking.explanation.summary.contains("\n"));
-                selectedRanking.set(ranking); selectedDetails.set(details);
+                selectedRanking.set(ranking); selectedDetails.set(details); selectedMenu.set(target);
                 report.addProperty("selectedMenuExplanationType", safeExplanationType(ranking.explanation.type));
                 report.addProperty("selectedSummaryIsNotRepeated", countText(root, ranking.explanation.summary) == 1);
             }
@@ -336,16 +341,19 @@ public final class LiveGroundedMenuReasonsVerificationTest {
         report.addProperty("selectedShortSummaryActuallyDisplayed", shortExplanationVisible.get());
         if (menuVisible.get()) capture("grounded-reason-menu.png");
         if (requirePreviousDayReasons && selectedRanking.get() != null && selectedDetails.get() != null)
-            verifySelectedDetailsSheet(selectedRanking.get(), selectedDetails.get());
+            verifySelectedDetailsSheet(selectedRanking.get(), selectedMenu.get(), selectedDetails.get());
     }
 
-    private void verifySelectedDetailsSheet(NearbyRestaurantsActivity.MenuComparisonRanking ranking, View detailsButton) throws Exception {
+    private void verifySelectedDetailsSheet(NearbyRestaurantsActivity.MenuComparisonRanking ranking,
+            NearbyRestaurantsActivity.Menu menu, View detailsButton) throws Exception {
         checkpoint = "OPEN_SELECTED_MENU_DETAILS";
         AtomicReference<View> dialogRoot = new AtomicReference<>();
-        AtomicReference<TextView> message = new AtomicReference<>();
-        AtomicReference<String> actualMessage = new AtomicReference<>();
+        AtomicReference<MenuNutritionDetailsSheet.Model> expected = new AtomicReference<>();
         AtomicBoolean opened = new AtomicBoolean();
-        host.onActivity(activity -> opened.set(detailsButton.performClick()));
+        host.onActivity(activity -> {
+            expected.set(MenuDetailContent.create(true, state(activity).result.personalization, menu, ranking));
+            opened.set(detailsButton.performClick());
+        });
         report.addProperty("selectedMenuDetailsOpened", opened.get());
         assertTrue("The existing selected menu details action must open normally", opened.get());
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
@@ -359,35 +367,63 @@ public final class LiveGroundedMenuReasonsVerificationTest {
                 View root = button.getRootView();
                 dialogRoot.set(root);
                 report.addProperty("selectedDetailsDialogFocused", root.isAttachedToWindow() && root.hasWindowFocus());
-                View actual = find(root, view -> view instanceof TextView && ranking.detailText().contentEquals(((TextView) view).getText()));
-                report.addProperty("selectedDetailsMessageViewMatched", actual instanceof TextView);
-                assertTrue("The actual sheet must show the selected menu's full text without substitution", actual instanceof TextView);
-                message.set((TextView) actual); actualMessage.set(((TextView) actual).getText().toString());
+                assertTrue("Only the selected compact sheet may be inspected", find(root,
+                        view -> "menu-detail-sheet".equals(view.getTag())) != null);
+                assertTaggedText(root, "menu-detail-summary", ranking.explanation.summary);
             });
-            checkpoint = "VERIFY_SELECTED_MENU_DETAILS_TEXT";
-            String actualText = actualMessage.get();
-            boolean calculations = !ranking.explanation.details.isEmpty()
-                    && ranking.explanation.details.stream().allMatch(actualText::contains);
-            boolean cautions = !ranking.explanation.tradeoffs.isEmpty()
-                    && ranking.explanation.tradeoffs.stream().allMatch(actualText::contains)
-                    && ranking.limitations.stream().allMatch(actualText::contains);
-            String calculation = ranking.explanation.details.stream().filter(line -> line.contains("더하면 오늘")
-                    && (line.contains("단백질") || line.contains("열량"))).findFirst().orElse(null);
-            boolean previousExercise = previousDayAware(ranking.explanation.type) && ranking.explanation.details.stream()
-                    .anyMatch(line -> line.startsWith("어제") && line.contains("분") && line.contains("소모"));
-            report.addProperty("selectedDetailsTextMatchesSelection", ranking.detailText().equals(actualText));
-            report.addProperty("selectedDetailsCalculationsPresent", calculations && calculation != null);
-            report.addProperty("selectedDetailsCautionsPresent", cautions);
-            report.addProperty("selectedPreviousDayExerciseContextPresentInDetails", previousExercise);
-            assertTrue("The selected actual sheet must retain its validated arithmetic and every caveat", calculations && calculation != null && cautions);
-            checkpoint = "VERIFY_SELECTED_CALCULATION_VIEWPORT";
-            scrollSheetTextIntoView(message.get(), calculation);
+            checkpoint = "VERIFY_SELECTED_NUTRIENT_GAUGES";
+            boolean arithmetic = ownEvidence.displayedNutritionMatchesOwnRecords(expected.get().rows, menu, ranking.explanation.type);
+            report.addProperty("selectedGaugeArithmeticMatchesOwnRecords", arithmetic);
+            assertTrue("Every displayed nutrient operand, goal and separate prior-day value must match independent own records", arithmetic);
+            for (MenuNutritionDetailsSheet.Row row : expected.get().rows) {
+                onView(withId(android.R.id.button1)).inRoot(isDialog()).check((button, missing) -> {
+                    View root = button.getRootView(); String prefix = "menu-detail-" + row.key;
+                    assertTaggedText(root, prefix + "-projected", row.projected == null ? "합계 미확인" : quantity(row.projected, row.unit));
+                    assertTaggedText(root, prefix + "-target", row.target == null ? "목표 미확인" : "/ 목표 " + quantity(row.target, row.unit));
+                    assertTaggedText(root, prefix + "-recorded", "오늘 " + (row.recorded == null ? "미확인" : quantity(row.recorded, row.unit)));
+                    assertTaggedText(root, prefix + "-menu", "이 메뉴 " + (row.menu == null ? "미공개" : "+" + quantity(row.menu, row.unit)));
+                    if (row.previousDay != null) assertTaggedText(root, prefix + "-previous", "어제 기록 " + quantity(row.previousDay, row.unit));
+                    assertTrue("A matching two-part decorative gauge must exist", find(root,
+                            view -> ("menu-detail-gauge-" + row.key).equals(view.getTag())) != null);
+                });
+            }
+            report.addProperty("selectedDetailsCalculationsPresent", true);
+            View firstGauge = find(dialogRoot.get(), view -> ("menu-detail-row-" + expected.get().rows.get(0).key).equals(view.getTag()));
+            scrollSheetViewIntoView(firstGauge);
             report.addProperty("selectedCalculationActuallyVisible", true);
             capture("grounded-reason-details.png", dialogRoot.get());
-            checkpoint = "VERIFY_SELECTED_CAUTION_VIEWPORT";
-            scrollSheetTextIntoView(message.get(), ranking.explanation.tradeoffs.get(0));
+            checkpoint = "VERIFY_SELECTED_COMPACT_NOTES";
+            assertTrue("The compact sheet must retain its applicable caution groups", !expected.get().notes.isEmpty());
+            onView(withId(android.R.id.button1)).inRoot(isDialog()).check((button, missing) -> {
+                for (String note : expected.get().notes) assertTaggedText(button.getRootView(), "menu-detail-note", "• " + note);
+                for (String highlight : expected.get().highlights) assertTaggedText(button.getRootView(), "menu-detail-highlight", "• " + highlight);
+            });
+            View note = find(dialogRoot.get(), view -> "menu-detail-note".equals(view.getTag()));
+            scrollSheetViewIntoView(note);
+            report.addProperty("selectedDetailsCautionsPresent", true);
             report.addProperty("selectedCautionActuallyVisible", true);
             capture("grounded-reason-cautions.png", dialogRoot.get());
+            checkpoint = "VERIFY_COLLAPSED_ORIGINAL_EVIDENCE";
+            AtomicReference<String> actualMessage = new AtomicReference<>();
+            onView(withId(android.R.id.button1)).inRoot(isDialog()).check((button, missing) -> {
+                View root = button.getRootView(); View original = find(root, view -> "menu-detail-evidence-body".equals(view.getTag()));
+                assertTrue("Original facts must start folded", original != null && original.getVisibility() == View.GONE);
+                View toggle = find(root, view -> "menu-detail-evidence-toggle".equals(view.getTag()));
+                assertTrue("The user must be able to expand original facts", toggle != null && toggle.performClick());
+                assertTrue("Expanded original facts must remain accessible", original.getVisibility() == View.VISIBLE && original instanceof TextView);
+                actualMessage.set(((TextView) original).getText().toString());
+            });
+            String raw = actualMessage.get();
+            boolean exact = ranking.detailText().equals(raw);
+            boolean facts = ranking.explanation.details.stream().allMatch(raw::contains)
+                    && ranking.explanation.tradeoffs.stream().allMatch(raw::contains) && ranking.limitations.stream().allMatch(raw::contains);
+            boolean previousExercise = previousDayAware(ranking.explanation.type) && ranking.explanation.details.stream()
+                    .anyMatch(line -> line.startsWith("어제") && line.contains("분") && line.contains("소모"))
+                    && !expected.get().highlights.isEmpty();
+            report.addProperty("selectedDetailsMessageViewMatched", exact);
+            report.addProperty("selectedDetailsTextMatchesSelection", exact && facts);
+            report.addProperty("selectedPreviousDayExerciseContextPresentInDetails", previousExercise);
+            assertTrue("Compaction must never erase the exact verified underlying facts", exact && facts);
         } finally {
             if (dialogRoot.get() != null) {
                 onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
@@ -396,30 +432,22 @@ public final class LiveGroundedMenuReasonsVerificationTest {
         }
     }
 
-    private void scrollSheetTextIntoView(TextView message, String text) {
-        AtomicBoolean visible = new AtomicBoolean();
-        host.onActivity(activity -> {
-            assertTrue("The requested detail must exist in the actual selected sheet", text != null && message.getLayout() != null);
-            int offset = message.getText().toString().indexOf(text);
-            assertTrue("The requested detail must remain unchanged", offset >= 0);
-            int first = message.getLayout().getLineForOffset(offset);
-            int last = message.getLayout().getLineForOffset(offset + text.length() - 1);
-            Rect local = new Rect(message.getCompoundPaddingLeft(), message.getTotalPaddingTop() + message.getLayout().getLineTop(first),
-                    message.getWidth() - message.getCompoundPaddingRight(), message.getTotalPaddingTop() + message.getLayout().getLineBottom(last));
-            message.requestRectangleOnScreen(local, true);
-        });
+    private static String quantity(java.math.BigDecimal value, String unit) {
+        return value.stripTrailingZeros().toPlainString() + (unit.isEmpty() ? "" : " " + unit);
+    }
+    private static void assertTaggedText(View root, String tag, String expected) {
+        assertTrue("The actual tagged value must match the selected source", find(root, view -> tag.equals(view.getTag())
+                && view instanceof TextView && expected.contentEquals(((TextView) view).getText())) != null);
+    }
+    private void scrollSheetViewIntoView(View view) {
+        assertTrue("The actual selected component must exist", view != null);
+        host.onActivity(activity -> view.requestRectangleOnScreen(new Rect(0, 0, view.getWidth(), view.getHeight()), true));
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         host.onActivity(activity -> {
-            int offset = message.getText().toString().indexOf(text);
-            int first = message.getLayout().getLineForOffset(offset);
-            int last = message.getLayout().getLineForOffset(offset + text.length() - 1);
-            Rect actual = new Rect(message.getCompoundPaddingLeft(), message.getTotalPaddingTop() + message.getLayout().getLineTop(first),
-                    message.getWidth() - message.getCompoundPaddingRight(), message.getTotalPaddingTop() + message.getLayout().getLineBottom(last));
-            // Keep both rectangles in TextView-local coordinates. A bottom-sheet window may
-            // have a different origin/inset from the Activity or the device screenshot.
-            Rect viewport = new Rect(); visible.set(message.isShown() && message.getLocalVisibleRect(viewport) && viewport.contains(actual));
+            Rect visible = new Rect();
+            assertTrue("The component must be fully visible before capture", view.isShown() && view.getLocalVisibleRect(visible)
+                    && visible.contains(new Rect(0, 0, view.getWidth(), view.getHeight())));
         });
-        assertTrue("The requested actual detail must be visible before taking its screenshot", visible.get());
     }
 
     private int selectedIndex() { final int[] index = {-1}; host.onActivity(activity -> index[0] = state(activity).selectedIndex()); return index[0]; }

@@ -23,6 +23,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.lang.reflect.Field;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayDeque;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -148,8 +149,9 @@ public final class MenuComparisonLayoutTest {
                 assertNotNull(findText(activity.getWindow().getDecorView(), "찾은 식당 2곳 · 좌우로 넘겨보세요"));
             });
             onView(withTagValue(is((Object) "menu-comparison-details"))).perform(scrollTo(), click());
-            onView(withText(containsString("공식 영양 근거 4"))).inRoot(isDialog()).check(matches(isDisplayed()));
-            onView(withText(containsString("<b>서버 문자열은 문자 그대로 표시</b>"))).inRoot(isDialog()).check(matches(isDisplayed()));
+            openFullMenuEvidence();
+            assertFullMenuEvidenceContains("공식 영양 근거 4");
+            assertFullMenuEvidenceContains("<b>서버 문자열은 문자 그대로 표시</b>");
             onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState value = state(activity);
@@ -204,9 +206,10 @@ public final class MenuComparisonLayoutTest {
                             assertEquals("Relationship conclusion must remain readable", 0, text.getLayout().getEllipsisCount(line));
                     });
             onView(withTagValue(is((Object) "menu-personalization-details"))).perform(scrollTo(), click());
+            openFullMenuEvidence();
             for (String expected : new String[]{"이 메뉴를 고른 이유", "비교에 사용한 사실", "공식 영양 근거 4",
                     "검증용 한계 1", "검증용 한계 2", calculation, "<b>서버 문자열은 문자 그대로 표시</b>"})
-                onView(withText(containsString(expected))).inRoot(isDialog()).check(matches(isDisplayed()));
+                assertFullMenuEvidenceContains(expected);
             onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
             assertNoLocationOrProviderRequest(host);
         }
@@ -236,8 +239,9 @@ public final class MenuComparisonLayoutTest {
             for (int index = 0; index < 2; index++) {
                 String name = places.get(0).getAsJsonObject().getAsJsonArray("recommendedMenus").get(index).getAsJsonObject().get("name").getAsString();
                 onView(withContentDescription(name + " 추천 상세 보기")).perform(scrollTo(), click());
-                onView(withText(containsString(summary))).inRoot(isDialog()).check(matches(isDisplayed()));
-                onView(withText(containsString("검증용 한계 1"))).inRoot(isDialog()).check(matches(isDisplayed()));
+                openFullMenuEvidence();
+                assertFullMenuEvidenceContains(summary);
+                assertFullMenuEvidenceContains("검증용 한계 1");
                 onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
             }
             assertNoLocationOrProviderRequest(host);
@@ -278,11 +282,85 @@ public final class MenuComparisonLayoutTest {
                                 assertEquals("Concise menu conclusion must not be cut off", 0, text.getLayout().getEllipsisCount(line));
                         });
                 onView(withTagValue(is((Object) "menu-personalization-details"))).perform(scrollTo(), click());
-                onView(withText(containsString(activityDetail))).inRoot(isDialog()).check(matches(isDisplayed()));
-                onView(withText(containsString(calculation))).inRoot(isDialog()).check(matches(isDisplayed()));
+                openFullMenuEvidence();
+                assertFullMenuEvidenceContains(activityDetail);
+                assertFullMenuEvidenceContains(calculation);
                 onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
                 assertNoLocationOrProviderRequest(host);
             }
+        }
+    }
+
+    @Test public void automaticSameSnapshotOpensTheRealPartialNutritionSheetWithSeparateYesterdayAndUnchangedFacts() {
+        String summary = "어제와 오늘 식사 기록을 살펴보고, 단백질을 보탤 수 있는 메뉴를 골랐어요.";
+        String calculation = "오늘 단백질 20 g + 합성 메뉴 30 g = 50 g / 하루 목표 100 g";
+        JsonObject data = fixture(false, true), automatic = comparison();
+        for (com.google.gson.JsonElement item : data.getAsJsonArray("restaurants")) {
+            JsonObject menu = item.getAsJsonObject().getAsJsonArray("recommendedMenus").get(0).getAsJsonObject();
+            menu.addProperty("portionStatus", "KNOWN"); menu.addProperty("calories", 500); menu.addProperty("protein", 30);
+            menu.addProperty("nutritionStatus", "PARTIAL");
+            menu.add("carbohydrate", com.google.gson.JsonNull.INSTANCE); menu.add("fat", com.google.gson.JsonNull.INSTANCE);
+        }
+        JsonObject context = new JsonObject(); context.addProperty("status", "READY"); context.addProperty("dailyCalorieGoal", 2000);
+        context.addProperty("asOfDate", LocalDate.now(ZoneId.of("Asia/Seoul")).toString());
+        JsonObject today = new JsonObject(); today.addProperty("foodRecorded", true); today.addProperty("foodRecordCount", 1);
+        today.addProperty("calories", 700); today.addProperty("protein", 20); today.addProperty("carbohydrate", 80); today.addProperty("fat", 20);
+        today.addProperty("exerciseRecorded", false); context.add("today", today);
+        JsonObject details = new JsonObject(), targets = new JsonObject();
+        targets.addProperty("basis", "SAVED_CALORIE_GOAL_PLAN"); targets.addProperty("calories", 2000);
+        targets.addProperty("carbohydrateGrams", 250); targets.addProperty("proteinGrams", 100); targets.addProperty("fatGrams", 66.7);
+        details.add("targets", targets); details.add("exerciseRecords", new JsonArray());
+        JsonObject previous = new JsonObject(); previous.addProperty("foodRecorded", true); previous.addProperty("foodRecordCount", 1);
+        previous.addProperty("protein", 35); previous.addProperty("exerciseRecorded", true); previous.addProperty("exerciseRecordCount", 1);
+        JsonObject exercise = new JsonObject(); exercise.addProperty("daysAgo", 1); exercise.addProperty("exerciseName", "합성 걷기");
+        exercise.addProperty("durationMinutes", 25); exercise.addProperty("caloriesBurned", 180);
+        JsonArray exercises = new JsonArray(); exercises.add(exercise); previous.add("exerciseRecords", exercises);
+        details.add("previousDay", previous); context.add("diningRecordContext", details); data.add("personalization", context);
+        for (com.google.gson.JsonElement item : automatic.getAsJsonArray("rankings")) {
+            JsonObject selection = item.getAsJsonObject(); selection.addProperty("comparisonBasis", "NUTRITION");
+            JsonObject why = explanation("PREVIOUS_DAY_PROTEIN_PLAN", summary);
+            JsonArray arithmetic = new JsonArray(); arithmetic.add(calculation); arithmetic.add("어제 단백질 35 g은 오늘 합계와 별개예요.");
+            why.add("details", arithmetic); selection.add("explanation", why);
+        }
+        data.add("menuPersonalization", automatic);
+        final SurfaceSnapshot[] original = {null};
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            host.onActivity(activity -> {
+                assertEquals("COMPARED", state(activity).result.menuPersonalization.status);
+                original[0] = new SurfaceSnapshot(activity);
+                assertEquals(30, state(activity).selected.menus.get(0).protein, 0);
+                assertTrue(Double.isNaN(state(activity).selected.menus.get(0).carbohydrate));
+            });
+            onView(withTagValue(is((Object) "menu-personalization-details"))).perform(scrollTo(), click());
+            onView(withTagValue(is((Object) "menu-detail-protein-projected"))).inRoot(isDialog())
+                    .check(matches(withText("50 g")));
+            onView(withTagValue(is((Object) "menu-detail-protein-target"))).inRoot(isDialog())
+                    .check(matches(withText("/ 목표 100 g")));
+            onView(withTagValue(is((Object) "menu-detail-protein-previous"))).inRoot(isDialog())
+                    .check(matches(withText("어제 기록 35 g")));
+            onView(withTagValue(is((Object) "menu-detail-calories-projected"))).inRoot(isDialog())
+                    .check(matches(withText("1200 kcal")));
+            onView(withId(android.R.id.button1)).inRoot(isDialog()).check((view, missing) -> {
+                if (missing != null) throw missing;
+                View root = view.getRootView();
+                assertNotNull(findTag(root, "menu-detail-gauge-protein"));
+                assertNull(findTag(root, "menu-detail-row-carbohydrate")); assertNull(findTag(root, "menu-detail-row-fat"));
+                assertNotNull(find(root, item -> item instanceof TextView && ((TextView) item).getText().toString()
+                        .contains("탄수화물·지방은 미공개예요.")));
+                assertNotNull(find(root, item -> item instanceof TextView && ((TextView) item).getText().toString()
+                        .contains("어제 섭취량은 오늘 합계와 별개예요. 운동 소모량은 추가 섭취 허용량이 아니에요.")));
+            });
+            openFullMenuEvidence(); assertFullMenuEvidenceContains(calculation);
+            assertFullMenuEvidenceContains("어제 단백질 35 g은 오늘 합계와 별개예요.");
+            assertFullMenuEvidenceContains("공식 영양 근거 4"); assertFullMenuEvidenceContains("검증용 한계 1");
+            onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
+            host.onActivity(activity -> {
+                original[0].assertUnchanged(activity);
+                assertEquals(500, state(activity).selected.menus.get(0).calories, 0);
+                assertEquals(30, state(activity).selected.menus.get(0).protein, 0);
+                assertTrue(Double.isNaN(state(activity).selected.menus.get(0).fat));
+            });
+            assertNoLocationOrProviderRequest(host);
         }
     }
 
@@ -318,9 +396,10 @@ public final class MenuComparisonLayoutTest {
                 assertEquals("fixture-first", value.selected.placeId);
             });
             onView(withTagValue(is((Object) "menu-comparison-details"))).perform(scrollTo(), click());
-            onView(withText(containsString(summary))).inRoot(isDialog()).check(matches(isDisplayed()));
-            onView(withText(containsString("공식 영양 근거 4"))).inRoot(isDialog()).check(matches(isDisplayed()));
-            onView(withText(containsString("메뉴명만 참고한 안내예요."))).inRoot(isDialog()).check(matches(isDisplayed()));
+            openFullMenuEvidence();
+            assertFullMenuEvidenceContains(summary);
+            assertFullMenuEvidenceContains("공식 영양 근거 4");
+            assertFullMenuEvidenceContains("메뉴명만 참고한 안내예요.");
             onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
             assertNoLocationOrProviderRequest(host);
         }
@@ -746,6 +825,21 @@ public final class MenuComparisonLayoutTest {
             TextView text = (TextView) view; assertNotNull(text.getLayout());
             for (int line = 0; line < text.getLayout().getLineCount(); line++)
                 assertEquals("Menu names must not be ellipsized by comparison annotations", 0, text.getLayout().getEllipsisCount(line));
+        });
+    }
+    private static void openFullMenuEvidence() {
+        onView(withTagValue(is((Object) "menu-detail-evidence-body"))).inRoot(isDialog())
+                .check(matches(withEffectiveVisibility(Visibility.GONE)));
+        onView(withTagValue(is((Object) "menu-detail-evidence-toggle"))).inRoot(isDialog()).perform(scrollTo(), click());
+        onView(withTagValue(is((Object) "menu-detail-evidence-body"))).inRoot(isDialog())
+                .check(matches(withEffectiveVisibility(Visibility.VISIBLE)));
+    }
+    private static void assertFullMenuEvidenceContains(String expected) {
+        onView(withTagValue(is((Object) "menu-detail-evidence-body"))).inRoot(isDialog()).check((view, missing) -> {
+            if (missing != null) throw missing;
+            assertTrue("Original validated facts must remain accessible after opening the evidence", view instanceof TextView);
+            assertTrue("No validated fact or caution may be lost while compacting the sheet",
+                    ((TextView) view).getText().toString().contains(expected));
         });
     }
     private static void addFixtureBanner(NearbyRestaurantsActivity activity) {

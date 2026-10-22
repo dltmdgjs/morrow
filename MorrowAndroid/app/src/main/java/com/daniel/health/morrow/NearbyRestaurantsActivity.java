@@ -46,6 +46,7 @@ import com.daniel.health.morrow.remote.ApiError;
 import com.daniel.health.morrow.remote.HealthGateway;
 import com.daniel.health.morrow.ui.DesignUi;
 import com.daniel.health.morrow.ui.ConfirmSheet;
+import com.daniel.health.morrow.ui.MenuNutritionDetailsSheet;
 import com.daniel.health.morrow.ui.RadiusSlider;
 import com.daniel.health.morrow.ui.SwipeCardDeck;
 import com.daniel.health.morrow.ui.IconButton;
@@ -959,6 +960,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 : state.aiResult.forRef(menu.comparisonRef);
         if (comparison != null) {
             final MenuComparisonRanking selected = comparison;
+            final Personalization comparisonContext = automatic ? state.result.personalization : null;
             String tagPrefix = automatic ? "menu-personalization-" : "menu-comparison-";
             TextView priority = text(this, automatic ? comparison.personalizationLabel() : comparison.priorityLabel(), 11, BLUE, true);
             priority.setTag(tagPrefix + "priority");
@@ -986,7 +988,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 details.setTag(tagPrefix + "details"); details.setMinimumHeight(dp(this, 44)); details.setGravity(Gravity.CENTER_VERTICAL);
                 details.setContentDescription(menu.name + " 추천 상세 보기");
                 details.setFocusable(true); details.setOnClickListener(view -> {
-                    ConfirmSheet.info(this, "메뉴 비교 · " + menu.name, selected.detailText(), "확인");
+                    MenuNutritionDetailsSheet.show(this, MenuDetailContent.create(automatic, comparisonContext, menu, selected));
                 });
                 add(annotation, details, 2);
             }
@@ -1819,12 +1821,15 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         final TodayRecords today;
         final RecentRecords recent;
         final List<String> guidance, limitations;
+        final JsonObject detailContext;
         Personalization(JsonObject data) {
             status = value(data, "status"); asOfDate = value(data, "asOfDate"); latestWeightDate = value(data, "latestWeightDate");
             proteinComparisonBasis = value(data, "proteinComparisonBasis"); dailyCalorieGoal = nonnegative(data, "dailyCalorieGoal");
             latestWeight = nonnegative(data, "latestWeight"); goalWeight = nonnegative(data, "goalWeight");
             today = new TodayRecords(object(data, "today")); recent = new RecentRecords(object(data, "recent"));
             guidance = strings(data, "guidance"); limitations = strings(data, "limitations");
+            JsonObject suppliedContext = object(data, "diningRecordContext");
+            detailContext = suppliedContext == null ? new JsonObject() : suppliedContext.deepCopy();
         }
     }
 

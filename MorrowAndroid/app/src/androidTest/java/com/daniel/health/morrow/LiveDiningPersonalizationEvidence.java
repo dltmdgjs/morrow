@@ -179,6 +179,38 @@ final class LiveDiningPersonalizationEvidence {
      * This independently reconstructs the public renderer's arithmetic from read-only records;
      * selected evidence alone is not proof of a concrete record-to-menu explanation.
      */
+    boolean displayedNutritionMatchesOwnRecords(
+            List<com.daniel.health.morrow.ui.MenuNutritionDetailsSheet.Row> rows,
+            NearbyRestaurantsActivity.Menu menu, String relationshipType) {
+        if (rows == null || menu == null || goal == null || !"READY".equals(expectedStatus)
+                || !"KNOWN".equals(menu.portionStatus) || menu.portion.isEmpty()) return false;
+        String[] keys = {"calories", "carbohydrate", "protein", "fat"};
+        double[] supplied = {menu.calories, menu.carbohydrate, menu.protein, menu.fat};
+        BigDecimal[] recorded = {food.todayCalories, food.todayCarb, food.todayProtein, food.todayFat};
+        BigDecimal calories = BigDecimal.valueOf(goal);
+        BigDecimal[] targets = {calories,
+                calories.multiply(new BigDecimal("0.50")).divide(new BigDecimal("4"), 1, RoundingMode.HALF_UP),
+                calories.multiply(new BigDecimal("0.20")).divide(new BigDecimal("4"), 1, RoundingMode.HALF_UP),
+                calories.multiply(new BigDecimal("0.30")).divide(new BigDecimal("9"), 1, RoundingMode.HALF_UP)};
+        FoodSummary prior = FoodSummary.of(foodRows, day.minusDays(1));
+        Set<String> expected = new HashSet<>(), seen = new HashSet<>();
+        for (int index = 0; index < keys.length; index++)
+            if (Double.isFinite(supplied[index]) && supplied[index] >= 0) expected.add(keys[index]);
+        for (var row : rows) {
+            int index = java.util.Arrays.asList(keys).indexOf(row.key);
+            if (index < 0 || !expected.contains(row.key) || !seen.add(row.key)) return false;
+            BigDecimal current = food.todayRecorded && food.todayCount > 0 ? recorded[index] : null;
+            BigDecimal added = BigDecimal.valueOf(supplied[index]);
+            BigDecimal projected = current == null ? null : current.add(added);
+            BigDecimal previous = index == 2 && "PREVIOUS_DAY_PROTEIN_PLAN".equals(relationshipType)
+                    && prior.todayRecorded ? prior.todayProtein : null;
+            if (!same(current, row.recorded) || !same(added, row.menu) || !same(projected, row.projected)
+                    || !same(targets[index], row.target) || !same(previous, row.previousDay)
+                    || !(index == 0 ? "kcal" : "g").equals(row.unit)) return false;
+        }
+        return !seen.isEmpty() && seen.equals(expected);
+    }
+
     JsonObject observeGroundedReasons(NearbyRestaurantsActivity.PlacesResult result) {
         JsonObject oldProof = observe(result);
         boolean context = oldProof.get("savedGoalAndAggregatesMatch").getAsBoolean();
@@ -756,6 +788,9 @@ final class LiveDiningPersonalizationEvidence {
 
     private static JsonArray strings(Iterable<String> values){JsonArray out=new JsonArray();for(String value:values)out.add(value);return out;}
     private static List<String> idsFor(Map<String,String> evidence,String line){List<String> ids=new ArrayList<>();evidence.forEach((id,text)->{if(text.equals(line))ids.add(id);});return ids;}
+    private static boolean same(BigDecimal expected, BigDecimal actual) {
+        return expected == null ? actual == null : actual != null && expected.compareTo(actual) == 0;
+    }
     private static boolean same(BigDecimal expected,double actual){return expected==null?!Double.isFinite(actual):Double.isFinite(actual)&&expected.compareTo(BigDecimal.valueOf(actual))==0;}
     private static String grams(BigDecimal value){return value==null?"미확인":plain(value)+"g";}
     private static String plain(BigDecimal value){return value.stripTrailingZeros().toPlainString();}

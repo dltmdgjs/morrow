@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.util.List;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /** Pure synthetic checks. No gateway, account, DB, AI, Google, app navigation or GPS is used. */
@@ -348,6 +349,31 @@ public final class LiveDiningPersonalizationEvidenceTest {
                 details.replace("어제", "오늘"), prior));
         assertTrue("A stale exercise cannot silently become today's activity", wrongDay.get("verifiedExplanationCount").getAsInt() == 0);
         assertNoRawValues(report);
+    }
+
+    @Test public void displayedGaugeArithmeticIsCheckedAgainstIndependentOwnRecordsAndNeverAddsYesterdayOrExercise() {
+        var result = groundedResult("PREVIOUS_DAY_PROTEIN_PLAN", proteinSuffix(), "synthetic");
+        var menu = result.places.get(0).menus.get(0);
+        var rows = List.of(
+                nutrientRow("calories", "kcal", "400", "450.5", "850.5", "2000", null),
+                nutrientRow("protein", "g", "20", "25.5", "45.5", "100", "30"));
+        assertTrue("The gauge must use independent same-day totals and keep yesterday separate",
+                completeCapture().displayedNutritionMatchesOwnRecords(rows, menu, "PREVIOUS_DAY_PROTEIN_PLAN"));
+        var carriedOver = List.of(rows.get(0), nutrientRow("protein", "g", "20", "25.5", "75.5", "100", "30"));
+        assertFalse("Yesterday's protein cannot enter the projected total",
+                completeCapture().displayedNutritionMatchesOwnRecords(carriedOver, menu, "PREVIOUS_DAY_PROTEIN_PLAN"));
+        var extraAllowance = List.of(nutrientRow("calories", "kcal", "400", "450.5", "850.5", "2150", null), rows.get(1));
+        assertFalse("Recorded exercise burn cannot raise the target",
+                completeCapture().displayedNutritionMatchesOwnRecords(extraAllowance, menu, "PREVIOUS_DAY_PROTEIN_PLAN"));
+        assertFalse("A published nutrient must not disappear from the verification",
+                completeCapture().displayedNutritionMatchesOwnRecords(List.of(rows.get(1)), menu, "PREVIOUS_DAY_PROTEIN_PLAN"));
+    }
+
+    private static com.daniel.health.morrow.ui.MenuNutritionDetailsSheet.Row nutrientRow(String key, String unit,
+            String current, String menu, String projected, String target, String previous) {
+        return new com.daniel.health.morrow.ui.MenuNutritionDetailsSheet.Row(key, key, unit,
+                new java.math.BigDecimal(current), new java.math.BigDecimal(menu), new java.math.BigDecimal(projected),
+                new java.math.BigDecimal(target), previous == null ? null : new java.math.BigDecimal(previous));
     }
 
     private static void assertNoRawValues(JsonObject report) {
