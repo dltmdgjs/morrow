@@ -157,10 +157,16 @@ public class AutomaticMenuPersonalizationService {
         if (!details.foodRecords().isEmpty()) evidence.add(new MenuComparisonInput.Evidence("C_FOODS", "",
                 "최근 기록한 음식: " + details.foodRecords().stream().limit(6).map(food -> food.foodName())
                         .distinct().collect(java.util.stream.Collectors.joining(" · ")) + ". 기록되지 않은 식사는 포함하지 않아요."));
-        var exercises = details.exerciseRecords().stream().filter(exercise -> exercise.daysAgo() == 0).toList();
+        var exercises = details.exerciseRecords().stream().filter(java.util.Objects::nonNull)
+                .filter(exercise -> exercise.daysAgo() == 0
+                && exercise.exerciseName() != null && !exercise.exerciseName().replaceAll("[\\p{Cc}\\p{Cf}]", " ").isBlank()
+                && exercise.durationMinutes() != null && exercise.durationMinutes() > 0).limit(4).toList();
         if (!exercises.isEmpty()) evidence.add(new MenuComparisonInput.Evidence("C_EXERCISES", "",
-                "오늘 기록한 운동: " + exercises.stream().limit(4)
-                        .map(exercise -> exercise.exerciseName() + " " + exercise.durationMinutes() + "분")
+                "오늘 기록한 운동 일부: " + exercises.stream()
+                        .map(exercise -> exercise.exerciseName() + " " + exercise.durationMinutes() + "분"
+                                + (exercise.caloriesBurned() != null && exercise.caloriesBurned() >= 0
+                                    ? " (기록된 예상 소모량 " + exercise.caloriesBurned() + " kcal)"
+                                    : " (소모 칼로리 미기록)"))
                         .collect(java.util.stream.Collectors.joining(" · ")) + ". 소모량은 추정치이며 추가 섭취 허용량이 아니에요."));
         String direction = MealGuidanceService.input(context).weightGoalDirection();
         if (!"UNKNOWN".equals(direction)) evidence.add(new MenuComparisonInput.Evidence("C_WEIGHT_GOAL", "",

@@ -52,6 +52,8 @@ class AutomaticMenuPersonalizationServiceTest {
         assertThat(input.menus().get(0).calories()).isNull();
         assertThat(input.evidence()).extracting(MenuComparisonInput.Evidence::id).contains("C_FOODS","C_EXERCISES")
                 .doesNotContain("M0_CALORIES","M0_PROTEIN");
+        assertThat(input.evidence()).filteredOn(value -> "C_EXERCISES".equals(value.id())).singleElement()
+                .satisfies(value -> assertThat(value.text()).contains("러닝 30분", "240 kcal", "추정치", "추가 섭취 허용량이 아니에요"));
     }
     @Test void radiusAndRefreshWithSameOwnCandidatesReuseButFoodExerciseAndAccountChangesInvalidate() {
         service.compare(99L,2,context("밥",false),places()); service.compare(99L,2,context("밥",false),places());
@@ -59,6 +61,45 @@ class AutomaticMenuPersonalizationServiceTest {
         service.compare(99L,2,context("계란",false),places());
         service.compare(99L,2,context("계란",true),places());
         service.compare(100L,2,context("계란",true),places());
+        verify(generator,times(4)).generate(any());
+    }
+    @Test void exerciseEvidenceUsesOnlyNamedTimedTodayRecordsAndKeepsUnknownBurnDistinctFromZero() {
+        var base = context("밥", false);
+        var records = List.of(new ExerciseObservation(1,"이전 운동",30,200,"AEROBIC"),
+                new ExerciseObservation(0," ",30,200,null),
+                new ExerciseObservation(0,"시간 없음",null,200,null),
+                new ExerciseObservation(0,"걷기",30,150,"AEROBIC"),
+                new ExerciseObservation(0,"스트레칭",10,null,null),
+                new ExerciseObservation(0,"호흡 운동",5,0,null),
+                new ExerciseObservation(0,"오류 소모량",5,-1,null),
+                new ExerciseObservation(0,"다섯 번째",20,80,null));
+        var details = new DiningRecordContext(base.diningRecordContext().targets(),
+                base.diningRecordContext().foodRecords(),1,false,records,records.size(),false,List.of());
+        var context = new Personalization(base.status(),base.asOfDate(),base.dailyCalorieGoal(),base.latestWeight(),
+                base.latestWeightDate(),base.goalWeight(),base.today(),base.recent(),base.proteinComparisonBasis(),
+                base.guidance(),base.limitations(),details);
+        var input = AutomaticMenuPersonalizationService.input(List.of(ref), Map.of(ref,menu), context);
+        assertThat(input.evidence()).filteredOn(value -> "C_EXERCISES".equals(value.id())).singleElement()
+                .satisfies(value -> assertThat(value.text())
+                        .contains("걷기 30분 (기록된 예상 소모량 150 kcal)", "스트레칭 10분 (소모 칼로리 미기록)",
+                                "호흡 운동 5분 (기록된 예상 소모량 0 kcal)", "오류 소모량 5분 (소모 칼로리 미기록)")
+                        .doesNotContain("이전 운동", "시간 없음", "다섯 번째", "-1 kcal"));
+    }
+    @Test void changingOnlyExerciseNameDurationOrBurnInvalidatesPersonalizationCache() {
+        var base = context("밥", true);
+        var observations = List.of(new ExerciseObservation(0,"러닝",30,240,"AEROBIC"),
+                new ExerciseObservation(0,"러닝",40,240,"AEROBIC"),
+                new ExerciseObservation(0,"러닝",40,300,"AEROBIC"),
+                new ExerciseObservation(0,"걷기",40,300,"AEROBIC"));
+        for (var observation : observations) {
+            var details = new DiningRecordContext(base.diningRecordContext().targets(),
+                    base.diningRecordContext().foodRecords(),1,false,List.of(observation),1,false,List.of());
+            var snapshot = new Personalization(base.status(),base.asOfDate(),base.dailyCalorieGoal(),base.latestWeight(),
+                    base.latestWeightDate(),base.goalWeight(),base.today(),base.recent(),base.proteinComparisonBasis(),
+                    base.guidance(),base.limitations(),details);
+            service.compare(99L,2,snapshot,places());
+            service.compare(99L,2,snapshot,places());
+        }
         verify(generator,times(4)).generate(any());
     }
     @Test void exerciseAndVarietySelectionsRequireActualRecordEvidenceAndRemainQualitative() {
