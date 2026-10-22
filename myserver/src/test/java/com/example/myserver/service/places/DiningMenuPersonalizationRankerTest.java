@@ -163,6 +163,52 @@ class DiningMenuPersonalizationRankerTest {
         assertThat(result.restaurants().get(2).recommendationBasis()).isEqualTo("GENERAL_DISCOVERY");
     }
 
+    @Test void sharedFranchiseMenuPromotesOnlyClosestBranchAndKeepsOtherBranchesInOrdinaryOrder() {
+        Entry farther = menu("far", "shared", "공통 확인 메뉴");
+        Entry closer = menu("near", "shared", "공통 확인 메뉴");
+        Entry middle = menu("middle", "shared", "공통 확인 메뉴");
+        assertThat(OfficialMenuCatalog.comparisonRef(closer)).isEqualTo(OfficialMenuCatalog.comparisonRef(farther));
+        when(catalog.find("far")).thenReturn(List.of(farther));
+        when(catalog.find("near")).thenReturn(List.of(closer));
+        when(catalog.find("middle")).thenReturn(List.of(middle));
+        var candidates = places(place("far", "restaurant", 900), place("ordinary", "restaurant", 10),
+                place("middle", "restaurant", 500), place("near", "restaurant", 100));
+        var result = ranker.rankWithPersonalization(candidates, context(1800), unavailable(), compared(selection(farther, "확인 메뉴와 기록을 참고했어요.")));
+        assertThat(result.restaurants()).extracting(RestaurantRecommendation::placeId).containsExactly("near", "far", "ordinary", "middle");
+        assertThat(result.restaurants().stream().filter(card -> "RECORD_MENU_GUIDANCE".equals(card.recommendationBasis()))).hasSize(1);
+        assertThat(result.restaurants().stream().filter(card -> card.placeId().equals("ordinary")).findFirst().orElseThrow()
+                .recommendationBasis()).isEqualTo("GENERAL_DISCOVERY");
+        assertThat(result.restaurants().stream().filter(card -> card.placeId().equals("far")).findFirst().orElseThrow()
+                .recommendedMenus()).hasSize(1);
+        assertThat(result.policy().comparedMenuRestaurantCount()).isEqualTo(1);
+        assertThat(result.policy().verifiedMenuRestaurantCount()).isEqualTo(3);
+        assertThat(result.menuPersonalization().rankings()).hasSize(1);
+    }
+
+    @Test void multipleSharedSelectionsDoNotPromoteMoreBranchesAndPreserveSelectedMenuOrder() {
+        Entry first = menu("near", "z", "공통 메뉴 Z");
+        Entry second = menu("near", "a", "공통 메뉴 A");
+        when(catalog.find("near")).thenReturn(List.of(first, second));
+        when(catalog.find("far")).thenReturn(List.of(menu("far", "z", "공통 메뉴 Z"), menu("far", "a", "공통 메뉴 A")));
+        var result = ranker.rankWithPersonalization(places(place("far", "restaurant", 900), place("near", "restaurant", 100),
+                place("ordinary", "restaurant", 10)), context(1800), unavailable(),
+                compared(selection(first, "첫 선택 근거"), selection(second, "다음 선택 근거")));
+        assertThat(result.restaurants()).extracting(RestaurantRecommendation::placeId).containsExactly("near", "far", "ordinary");
+        assertThat(result.restaurants().get(0).recommendedMenus()).extracting(MenuRecommendation::menuId).containsExactly("z", "a");
+        assertThat(result.restaurants().stream().filter(card -> "RECORD_MENU_GUIDANCE".equals(card.recommendationBasis()))).hasSize(1);
+        assertThat(result.menuPersonalization().rankings()).hasSize(2);
+    }
+
+    @Test void equallyCloseSharedMenuBranchesKeepDiscoveryOrderInsteadOfLexicalIdentityBias() {
+        Entry first = menu("z-first", "shared", "공통 메뉴");
+        when(catalog.find("z-first")).thenReturn(List.of(first));
+        when(catalog.find("a-second")).thenReturn(List.of(menu("a-second", "shared", "공통 메뉴")));
+        var result = ranker.rankWithPersonalization(places(place("ordinary", "restaurant", 10), place("z-first", "restaurant", 100),
+                place("a-second", "restaurant", 100)), context(1800), unavailable(), compared(selection(first, "기록 근거")));
+        assertThat(result.restaurants()).extracting(RestaurantRecommendation::placeId).containsExactly("z-first", "ordinary", "a-second");
+        assertThat(result.policy().comparedMenuRestaurantCount()).isEqualTo(1);
+    }
+
     private static MenuComparisonResponse compared(MenuComparisonResponse.Ranking... choices) {
         return new MenuComparisonResponse("COMPARED", "OPENAI", 5, 5, List.of(choices));
     }

@@ -69,6 +69,88 @@ public final class RecordMenuPersonalizationDataTest {
         assertEquals("COMPARED", NearbyRestaurantsActivity.PlacesResult.parse(data).menuPersonalization.status);
     }
 
+    @Test public void reviewedBrandStandardNamesRemainEligibleWithoutClaimingBranchSalesOrNutrition() {
+        JsonObject data = response(); JsonObject raw = menu(data);
+        raw.addProperty("useBasis", "PUBLIC_FACTS_ONLY"); raw.addProperty("menuScope", "BRAND_STANDARD");
+        raw.addProperty("brandId", "fixture-brand-kr");
+        NearbyRestaurantsActivity.PlacesResult result = NearbyRestaurantsActivity.PlacesResult.parse(data);
+        NearbyRestaurantsActivity.Menu standard = result.places.get(0).menus.get(0);
+        assertEquals("BRAND_STANDARD", standard.menuScope); assertEquals("fixture-brand-kr", standard.brandId);
+        assertTrue(standard.brandStandard()); assertTrue(standard.eligibleComparisonRef());
+        assertTrue(result.places.get(0).hasBrandStandardMenus()); assertTrue(standard.reasons.isEmpty());
+        assertFalse(standard.hasPublishedNutrition()); assertTrue(Double.isNaN(standard.calories));
+        assertEquals("COMPARED", result.menuPersonalization.status);
+        assertEquals("MENU_NAME", result.menuPersonalization.rankings.get(0).comparisonBasis);
+        assertEquals("COMPARED", NearbyRestaurantsActivity.MenuComparisonResult.parse(
+                data.getAsJsonObject("menuPersonalization"), Collections.singletonList(standard.comparisonRef)).status);
+        ranking(data).addProperty("comparisonBasis", "NUTRITION"); assertGeneralFallback(data);
+    }
+
+    @Test public void omittedScopeAndExplicitReviewedBranchKeepLegacyCompatibility() {
+        NearbyRestaurantsActivity.Menu legacy = NearbyRestaurantsActivity.Menu.parse(menu(response()));
+        assertEquals("BRANCH_REVIEWED", legacy.menuScope); assertEquals("", legacy.brandId);
+        assertFalse(legacy.brandStandard()); assertTrue(legacy.eligibleComparisonRef());
+        JsonObject data = response(); JsonObject raw = menu(data);
+        raw.addProperty("menuScope", "BRANCH_REVIEWED"); raw.add("brandId", JsonNull.INSTANCE);
+        NearbyRestaurantsActivity.PlacesResult branch = NearbyRestaurantsActivity.PlacesResult.parse(data);
+        assertEquals("COMPARED", branch.menuPersonalization.status);
+        assertFalse(branch.places.get(0).hasBrandStandardMenus());
+        assertEquals("BRANCH_REVIEWED", branch.places.get(0).menus.get(0).menuScope);
+    }
+
+    @Test public void unknownMalformedOrUnidentifiedBrandScopeCannotBecomeAReviewedMenu() {
+        for (String scope : new String[]{"OTHER", "brand_standard", " BRAND_STANDARD ", "", "null", "7", "{}", "[]"}) {
+            JsonObject data = response(); JsonObject raw = menu(data); raw.addProperty("brandId", "fixture-brand-kr");
+            if (scope.equals("OTHER") || scope.equals("brand_standard") || scope.equals(" BRAND_STANDARD ") || scope.isEmpty())
+                raw.addProperty("menuScope", scope);
+            else raw.add("menuScope", JsonParser.parseString(scope));
+            assertNull(NearbyRestaurantsActivity.Menu.parse(raw)); assertGeneralFallback(data);
+        }
+        for (String brand : new String[]{"", "bad brand", " fixture-brand-kr ", "null", "7", "{}", "[]"}) {
+            JsonObject data = response(); JsonObject raw = menu(data); raw.addProperty("menuScope", "BRAND_STANDARD");
+            if (brand.equals("null") || brand.equals("7") || brand.equals("{}") || brand.equals("[]")) raw.add("brandId", JsonParser.parseString(brand));
+            else raw.addProperty("brandId", brand);
+            assertNull(NearbyRestaurantsActivity.Menu.parse(raw)); assertGeneralFallback(data);
+        }
+        JsonObject missing = response(); menu(missing).addProperty("menuScope", "BRAND_STANDARD");
+        assertNull(NearbyRestaurantsActivity.Menu.parse(menu(missing))); assertGeneralFallback(missing);
+    }
+
+    @Test public void brandIdentifiersMatchTheExistingServerContractIncludingItsLengthBoundary() {
+        for (String brand : new String[]{"UPPERCASE", "fixture_brand", "Brand.1", "B".repeat(80)}) {
+            JsonObject data = response(); JsonObject raw = menu(data);
+            raw.addProperty("menuScope", "BRAND_STANDARD"); raw.addProperty("brandId", brand);
+            NearbyRestaurantsActivity.Menu parsed = NearbyRestaurantsActivity.Menu.parse(raw);
+            assertNotNull("A valid server catalogue identifier must remain supported", parsed);
+            assertEquals(brand, parsed.brandId); assertTrue(parsed.brandStandard());
+            assertTrue(parsed.eligibleComparisonRef());
+            assertEquals("COMPARED", NearbyRestaurantsActivity.PlacesResult.parse(data).menuPersonalization.status);
+        }
+        JsonObject tooLong = response(); JsonObject raw = menu(tooLong);
+        raw.addProperty("menuScope", "BRAND_STANDARD"); raw.addProperty("brandId", "B".repeat(81));
+        assertNull(NearbyRestaurantsActivity.Menu.parse(raw)); assertGeneralFallback(tooLong);
+        raw.addProperty("menuScope", "BRANCH_REVIEWED");
+        assertNull(NearbyRestaurantsActivity.Menu.parse(raw)); assertGeneralFallback(tooLong);
+    }
+
+    @Test public void brandScopeSurvivesResponseRoundTripAndWithdrawalWithoutPromotingPreviewOrExpiredFacts() {
+        JsonObject data = response(); JsonObject raw = menu(data);
+        raw.addProperty("useBasis", "PUBLIC_FACTS_ONLY"); raw.addProperty("menuScope", "BRAND_STANDARD");
+        raw.addProperty("brandId", "fixture-brand-kr");
+        NearbyRestaurantsActivity.PlacesResult restored = NearbyRestaurantsActivity.PlacesResult.parse(
+                JsonParser.parseString(data.toString()).getAsJsonObject());
+        NearbyRestaurantsActivity.Menu standard = restored.places.get(0).menus.get(0);
+        assertEquals("fixture-brand-kr", standard.brandId); assertTrue(standard.brandStandard());
+        NearbyRestaurantsActivity.PlacesResult withdrawn = restored.withoutMealGuidance();
+        assertSame(standard, withdrawn.places.get(1).menus.get(0));
+        assertTrue(withdrawn.places.get(1).hasBrandStandardMenus());
+        assertTrue(withdrawn.menuPersonalization.rankings.isEmpty());
+        assertEquals("BRAND_STANDARD", withdrawn.places.get(1).menus.get(0).menuScope);
+        raw.addProperty("developmentPreview", true); assertGeneralFallback(data);
+        raw.addProperty("developmentPreview", false); raw.addProperty("expiresAt", LocalDate.now().minusDays(1).toString());
+        assertNull(NearbyRestaurantsActivity.Menu.parse(raw)); assertGeneralFallback(data);
+    }
+
     @Test public void explicitUnknownOrMalformedUseBasisDoesNotGrantComparisonButKeepsExploration() {
         for (String invalid : new String[]{"OTHER", "public_facts_only", " PUBLIC_FACTS_ONLY ", "", "null", "7", "{}", "[]"}) {
             JsonObject data = response();
@@ -97,6 +179,7 @@ public final class RecordMenuPersonalizationDataTest {
 
     @Test public void googleRestaurantPhotosStaySeparateFromExcludedMenuPhotosAndSurviveWithdrawal() {
         JsonObject data = response(); menu(data).addProperty("useBasis", "PUBLIC_FACTS_ONLY");
+        menu(data).addProperty("menuScope", "BRAND_STANDARD"); menu(data).addProperty("brandId", "fixture-brand-kr");
         JsonArray sourcePhotos = new JsonArray();
         sourcePhotos.add(JsonParser.parseString("{\"imageUrl\":\"https://menu.example.invalid/menu-original.jpg\"}"));
         menu(data).add("photos", sourcePhotos);
@@ -108,6 +191,7 @@ public final class RecordMenuPersonalizationDataTest {
         assertEquals(1, result.places.get(0).photos.size());
         assertEquals("places/far/photos/fixture-photo", result.places.get(0).photos.get(0).photoName);
         assertEquals("COMPARED", result.menuPersonalization.status);
+        assertTrue(result.places.get(0).menus.get(0).brandStandard());
         NearbyRestaurantsActivity.PlacesResult withdrawn = result.withoutMealGuidance();
         assertSame(result.places.get(0).photos.get(0), withdrawn.places.get(1).photos.get(0));
         assertEquals(1, withdrawn.places.get(1).photos.size());

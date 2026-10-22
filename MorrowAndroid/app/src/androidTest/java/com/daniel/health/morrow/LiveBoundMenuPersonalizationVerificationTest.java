@@ -269,6 +269,11 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
     private int selectedIndex() { final int[] result = {-1}; host.onActivity(activity -> result[0] = state(activity).selectedIndex()); return result[0]; }
 
     private Identity readOnlyIdentity() {
+        return readOnlyIdentity(context);
+    }
+
+    /** Shared with the opt-in current-GPS verifier; this never creates or recovers a key. */
+    static Identity readOnlyIdentity(Context context) {
         byte[] plaintext = null;
         try {
             String encrypted = context.getSharedPreferences("morrow_remote_session_v1", Context.MODE_PRIVATE).getString("encrypted_session", null);
@@ -292,6 +297,10 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
 
     /** Existing read-only seven-day check; identities, actual records and hashes never leave memory. */
     private String recordFingerprint() throws Exception {
+        return recordFingerprint(api);
+    }
+
+    static String recordFingerprint(HealthGateway api) throws Exception {
         LocalDate end = LocalDate.now(ZoneId.of("Asia/Seoul")), start = end.minusDays(6);
         StringBuilder records = new StringBuilder();
         for (int kind = 0; kind < 3; kind++) {
@@ -329,15 +338,15 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
             output.write(new GsonBuilder().setPrettyPrinting().create().toJson(report).getBytes(StandardCharsets.UTF_8));
         }
     }
-    private static void await(BooleanSupplier ready, long duration, String safeFailure) {
+    static void await(BooleanSupplier ready, long duration, String safeFailure) {
         long until = SystemClock.uptimeMillis() + duration;
         do { if (ready.getAsBoolean()) return; SystemClock.sleep(100); } while (SystemClock.uptimeMillis() < until);
         throw new AssertionError(safeFailure);
     }
-    private static NearbyRestaurantsActivity.NearbyState state(NearbyRestaurantsActivity activity) {
+    static NearbyRestaurantsActivity.NearbyState state(NearbyRestaurantsActivity activity) {
         return new ViewModelProvider(activity).get(NearbyRestaurantsActivity.NearbyState.class);
     }
-    private static View find(View root, Predicate<View> predicate) {
+    static View find(View root, Predicate<View> predicate) {
         ArrayDeque<View> pending = new ArrayDeque<>(); pending.add(root);
         while (!pending.isEmpty()) {
             View view = pending.removeFirst(); if (predicate.test(view)) return view;
@@ -347,24 +356,26 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
     }
     private static boolean hasTag(View root, String tag) { return find(root, view -> tag.equals(view.getTag())) != null; }
     private static boolean hasText(View root, String text) { return find(root, view -> view instanceof TextView && text.contentEquals(((TextView) view).getText())) != null; }
-    private static String safeStatus(String value) {
+    static String safeStatus(String value) {
         return value != null && List.of("CONSENT", "READY", "PERMISSION", "LOCATING", "SEARCHING", "DENIED", "LOCATION_OFF", "TIMEOUT", "STOPPED",
                 "RESULTS", "ERROR", "UNAUTHORIZED", "DISABLED", "NOT_CONSENTED", "INSUFFICIENT_RECORDS", "UNAVAILABLE",
                 "NO_ELIGIBLE_MENUS", "NO_USEFUL_SELECTION", "REVIEW_REQUIRED", "COMPARED").contains(value) ? value : "UNKNOWN";
     }
 
-    private static final class Identity {
+    static final class Identity {
         long memberId, refreshExpiresAt; String sessionKey; int mealGuidanceConsentVersion;
         boolean sameSession(Identity other) { return other != null && memberId == other.memberId && sessionKey.equals(other.sessionKey); }
     }
-    private static final class Snapshot {
+    static final class Snapshot {
         final String stage, guidanceStatus, menuStatus;
         final int restaurantCount, directionCount, selectionCount, publicFactsMenuCount, boundSelectionCount, inputMenuCount, comparedMenuCount;
         private final String expectedPlaceId;
         final boolean boundPlaceReturned, boundMenusArePublicFacts, sourceProseAbsent, selectedRefsValid, personalizedOrder, boundCardPersonalized;
         boolean boundCardSelected, publicFactsLabelVisible, menuNamesVisible, automaticPriorityVisible,
                 automaticReasonVisible, automaticDetailsVisible, knownNutritionVisible, guidanceSummaryVisible,
-                portionVisible, menuSourcesVisible, namesOnlyNoteCorrect;
+                portionVisible, menuSourcesVisible, namesOnlyNoteCorrect, brandStandardLabelVisible,
+                branchVariationNoticeVisible;
+        final boolean brandStandardMenuPresent;
         Snapshot(NearbyRestaurantsActivity.NearbyState value, String expectedPlace) {
             expectedPlaceId = expectedPlace;
             stage = safeStatus(value.stage.name()); guidanceStatus = safeStatus(value.result.mealGuidance.status);
@@ -374,6 +385,7 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
             NearbyRestaurantsActivity.Place bound = null;
             for (NearbyRestaurantsActivity.Place place : value.result.places) if (expectedPlace.equals(place.placeId)) bound = place;
             boundPlaceReturned = bound != null;
+            brandStandardMenuPresent = bound != null && bound.hasBrandStandardMenus();
             int facts = 0; boolean publicFacts = bound != null && !bound.menus.isEmpty(), proseAbsent = publicFacts;
             if (bound != null) for (NearbyRestaurantsActivity.Menu menu : bound.menus) {
                 if (menu.publicFactsOnly()) facts++;
@@ -399,6 +411,8 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
             boundCardSelected = value.selected != null && expectedPlaceId.equals(value.selected.placeId);
             if (card == null || !boundCardSelected) return;
             publicFactsLabelVisible = hasTag(card, "menu-public-facts");
+            brandStandardLabelVisible = hasTag(card, "menu-brand-standard") && hasText(card, "브랜드 공식 표준 메뉴");
+            branchVariationNoticeVisible = hasTag(card, "menu-brand-variation-note") && hasText(card, "지점 별로 메뉴가 상이할 수 있습니다.");
             automaticPriorityVisible = hasTag(card, "menu-personalization-priority");
             automaticReasonVisible = hasTag(card, "menu-personalization-reason");
             automaticDetailsVisible = hasTag(card, "menu-personalization-details");
@@ -437,7 +451,10 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
             data.addProperty("automaticDetailsVisible", automaticDetailsVisible); data.addProperty("knownNutritionVisible", knownNutritionVisible);
             data.addProperty("portionVisible", portionVisible); data.addProperty("menuSourcesVisible", menuSourcesVisible);
             data.addProperty("namesOnlyNoteCorrect", namesOnlyNoteCorrect);
-            data.addProperty("guidanceSummaryVisible", guidanceSummaryVisible); return data;
+            data.addProperty("guidanceSummaryVisible", guidanceSummaryVisible);
+            data.addProperty("brandStandardMenuPresent", brandStandardMenuPresent);
+            data.addProperty("brandStandardLabelVisible", brandStandardLabelVisible);
+            data.addProperty("branchVariationNoticeVisible", branchVariationNoticeVisible); return data;
         }
     }
 }
