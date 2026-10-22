@@ -121,16 +121,29 @@ public class AutomaticMenuPersonalizationService {
     }
 
     /**
-     * Reuse the one existing type-search budget when no current reviewed menu was found.
+     * Reuse the one existing supplemental-search budget when fewer than two independent reviewed
+     * menu scopes were found. Several branches or menu items of one franchise are still one scope.
      * This inspects local literal applicability only; it never guesses menu facts or calls the model.
      */
     boolean needsMenuDiscovery(Integer consentVersion, Personalization context, NearbyRestaurantsResponse places) {
         if (!enabled || !Integer.valueOf(2).equals(consentVersion) || !"READY".equals(context.status())
                 || context.diningRecordContext() == null) return false;
-        return places.restaurants().stream().noneMatch(place -> OfficialMenuCatalog.menusFor(catalog, place.placeId(), place.name()).stream()
-                .anyMatch(menu -> place.placeId().equals(menu.placeId()) && !menu.developmentPreview()
-                        && !context.asOfDate().isBefore(menu.checkedAt()) && !context.asOfDate().isAfter(menu.expiresAt())
-                        && OfficialMenuCatalog.comparisonRef(menu) != null));
+        Set<String> scopes = new HashSet<>();
+        for (var place : places.restaurants()) {
+            for (var menu : OfficialMenuCatalog.menusFor(catalog, place.placeId(), place.name())) {
+                if (!place.placeId().equals(menu.placeId()) || menu.developmentPreview()
+                        || context.asOfDate().isBefore(menu.checkedAt()) || context.asOfDate().isAfter(menu.expiresAt())
+                        || OfficialMenuCatalog.comparisonRef(menu) == null) continue;
+                String scope;
+                if ("BRAND_STANDARD".equals(menu.menuScope())) {
+                    if (menu.brandId() == null || menu.brandId().isBlank()) continue;
+                    scope = "BRAND:" + menu.brandId();
+                } else scope = "BRANCH:" + place.placeId();
+                scopes.add(scope);
+                if (scopes.size() >= 2) return false;
+            }
+        }
+        return true;
     }
 
     static MenuComparisonInput input(List<String> refs, Map<String, OfficialMenuCatalogProperties.Entry> resolved,

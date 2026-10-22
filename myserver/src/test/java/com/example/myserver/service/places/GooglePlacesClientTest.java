@@ -140,6 +140,45 @@ class GooglePlacesClientTest {
         assertThat(requests.get()).isEqualTo(1);
     }
 
+    @Test void menuCoverageUsesFixedCulinaryTypesWithoutHealthOrBrandTextAndSameUnroundedRadius() throws Exception {
+        payload = json.writeValueAsString(Map.of("places", List.of(placeAtDistance("inside", 99.6),
+                placeAtDistance("inside", 80), placeAtDistance("outside", 100.4))));
+        var location = new NearbyRestaurantsRequest(new BigDecimal("37.5"), new BigDecimal("127"), 100, 1, 2);
+        var result = client(true, "fixture", Duration.ofSeconds(2)).searchMenuCoverageCandidates(location);
+        assertThat(result.restaurants()).extracting(item -> item.placeId()).containsExactly("inside");
+        assertThat(result.ranking()).isEqualTo("POPULARITY");
+        var body = json.readTree(requestBody.get());
+        assertThat(body.path("includedTypes")).isEqualTo(json.valueToTree(List.of(
+                "fast_food_restaurant", "sandwich_shop", "salad_shop")));
+        assertThat(body.path("rankPreference").asText()).isEqualTo("POPULARITY");
+        assertThat(body.path("maxResultCount").asInt()).isEqualTo(20);
+        assertThat(body.path("languageCode").asText()).isEqualTo("ko");
+        var circle = body.path("locationRestriction").path("circle");
+        assertThat(circle.path("radius").asInt()).isEqualTo(100);
+        assertThat(circle.path("center").path("latitude").decimalValue()).isEqualByComparingTo("37.5");
+        assertThat(circle.path("center").path("longitude").decimalValue()).isEqualByComparingTo("127");
+        assertThat(body.size()).isEqualTo(5);
+        assertThat(body.toString()).doesNotContain("memberId", "dailyCalorieGoal", "health", "mealGuidanceConsentVersion",
+                "brand", "query", "message", "record");
+        assertThat(fieldMask.get()).isEqualTo(GooglePlacesClient.FIELDS);
+        assertThat(requests.get()).isEqualTo(1);
+    }
+
+    @Test void menuCoverageBoundsResultsAndDoesNotRetryProviderFailuresOrEmptyResults() throws Exception {
+        payload = json.writeValueAsString(Map.of("places", IntStream.range(0, 25)
+                .mapToObj(index -> placeAtDistance("coverage-" + index, index * 5)).toList()));
+        var client = client(true, "fixture", Duration.ofSeconds(2));
+        assertThat(client.searchMenuCoverageCandidates(location()).restaurants()).hasSize(20);
+        assertThat(requests.get()).isEqualTo(1);
+        status = 429; payload = "secret-provider-body-containing-coordinates";
+        assertThatThrownBy(() -> client.searchMenuCoverageCandidates(location()))
+                .isInstanceOf(PlacesUnavailableException.class).hasMessageNotContaining("secret-provider-body");
+        assertThat(requests.get()).isEqualTo(2);
+        status = 200; payload = "{}";
+        assertThat(client.searchMenuCoverageCandidates(location()).restaurants()).isEmpty();
+        assertThat(requests.get()).isEqualTo(3);
+    }
+
     @Test void recommendationSearchPreservesEverySelectedRadiusWithoutExpandingOrRepeatingRequests() throws Exception {
         for (int radius : List.of(100, 300, 500, 1000, 1500, 3000, 5000)) {
             int before = requests.get();

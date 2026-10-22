@@ -60,6 +60,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -205,6 +206,44 @@ class RecordMenuPersonalizationHttpIntegrationTest {
             assertThat(menu.portion()).isNull(); assertThat(menu.calories()).isNull();
             assertThat(menu.carbohydrate()).isNull(); assertThat(menu.protein()).isNull(); assertThat(menu.fat()).isNull();
         });
+        assertThat(snapshot()).isEqualTo(before);
+    }
+
+    @Test void oneExistingMenuScopeReusesSecondSearchForCulinaryCoverageThenSelectsWithActualOwnedRecords() throws Exception {
+        when(google.searchRecommendationCandidates(any())).thenReturn(new NearbyRestaurantsResponse(
+                "GOOGLE_PLACES", "Google Maps", "POPULARITY", List.of(
+                place(SALAD_PLACE, "Google provider-only salad name", 20),
+                place(ORDINARY_PLACE, "Google provider-only ordinary name", 100),
+                place("google-provider-only-extra", "Google provider-only extra", 200))));
+        var coverage = new NearbyRestaurantsResponse.Restaurant(BOWL_PLACE, "Google provider-only bowl name",
+                "Google provider-only address", 37.512345, 127.123456, 900,
+                "https://maps.google.com/", List.of(), List.of("fast_food_restaurant"), 4.5, 300, List.of());
+        when(google.searchMenuCoverageCandidates(any())).thenReturn(new NearbyRestaurantsResponse(
+                "GOOGLE_PLACES", "Google Maps", "POPULARITY", List.of(coverage)));
+        Member owner = fixtureAccount(2400, "계란", true);
+        var before = snapshot();
+        JsonNode response = search(owner, 2);
+        assertThat(response.path("ranking").asText()).isEqualTo("PERSONALIZED_MENU_CHOICES");
+        assertThat(response.path("restaurants")).hasSize(4);
+        var selected = response.path("restaurants").get(0);
+        assertThat(selected.path("placeId").asText()).isEqualTo(BOWL_PLACE);
+        assertThat(selected.path("types").toString()).contains("fast_food_restaurant");
+        assertThat(selected.path("recommendationBasis").asText()).isEqualTo("RECORD_MENU_GUIDANCE");
+        assertThat(selected.path("recommendedMenus").get(0).path("name").asText()).isEqualTo(BOWL_NAME);
+        assertThat(selected.path("recommendationReasons").toString()).contains("러닝 45분", "2400");
+        var inputs = ArgumentCaptor.forClass(MenuComparisonInput.class);
+        verify(menuGenerator).generate(inputs.capture());
+        assertPrivateOwnedPayload(json.valueToTree(inputs.getValue()), owner);
+        var locations = ArgumentCaptor.forClass(NearbyRestaurantsRequest.class);
+        verify(google).searchRecommendationCandidates(locations.capture());
+        verify(google).searchMenuCoverageCandidates(locations.capture());
+        assertThat(locations.getAllValues()).allSatisfy(location -> {
+            assertThat(location.latitude()).isEqualByComparingTo("37.512345");
+            assertThat(location.longitude()).isEqualByComparingTo("127.123456");
+            assertThat(location.effectiveRadius()).isEqualTo(1500);
+            assertThat(location.mealGuidanceConsentVersion()).isNull();
+        });
+        verifyNoMoreInteractions(google);
         assertThat(snapshot()).isEqualTo(before);
     }
 

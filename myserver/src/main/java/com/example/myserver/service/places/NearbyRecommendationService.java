@@ -30,16 +30,19 @@ public class NearbyRecommendationService {
         var original = places.searchRecommendationCandidates(location); // Google never receives health/consent.
         var types = MealGuidanceService.searchTypes(mealGuidance);
         var results = original;
-        boolean missingMenuCandidate = menuPersonalization != null
+        boolean lackingMenuDiversity = menuPersonalization != null
                 && menuPersonalization.needsMenuDiscovery(request.mealGuidanceConsentVersion(), context, original);
         if (!types.isEmpty() && (original.restaurants().stream().filter(place -> matches(place.types(), types)).count() < 3
-                || missingMenuCandidate)) {
+                || lackingMenuDiversity)) {
             try {
-                var related = places.searchRelatedRecommendationCandidates(location, types);
+                // One shared supplemental slot, never a third call. Culinary discovery is not an
+                // AI health endorsement, so keep those valid candidates even outside AI type groups.
+                var related = lackingMenuDiversity ? places.searchMenuCoverageCandidates(location)
+                        : places.searchRelatedRecommendationCandidates(location, types);
                 var unique = new LinkedHashMap<String, com.example.myserver.dto.places.NearbyRestaurantsResponse.Restaurant>();
                 original.restaurants().forEach(place -> unique.putIfAbsent(place.placeId(), place));
                 related.restaurants().forEach(place -> unique.putIfAbsent(place.placeId(), place));
-                if (unique.values().stream().anyMatch(place -> matches(place.types(), types)))
+                if (lackingMenuDiversity || unique.values().stream().anyMatch(place -> matches(place.types(), types)))
                     results = new com.example.myserver.dto.places.NearbyRestaurantsResponse(original.provider(), original.attribution(),
                             original.ranking(), List.copyOf(unique.values()));
             } catch (PlacesUnavailableException ignored) {
