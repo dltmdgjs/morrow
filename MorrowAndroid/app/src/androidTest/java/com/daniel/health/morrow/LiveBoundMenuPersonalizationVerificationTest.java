@@ -38,6 +38,7 @@ import java.time.ZoneId;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -55,6 +56,8 @@ import static org.junit.Assert.*;
  * location. This is NOT GPS-acquisition E2E: the emulator's location is never read or changed.
  * Supply verifyLiveBoundMenuPersonalization=true, the exact reviewed verifiedPlaceId, verified
  * public latitude/longitude and radiusMeters=100 or 300. No default coordinates are provided.
+ * Optional verifiedBrandId permits a public-location target from the newly added brand allowlist;
+ * every returned target menu must then carry that brand and BRAND_STANDARD, never branch sales.
  * Existing location and meal-guidance v2 agreements are required; this verifier never grants
  * consent, signs in/out, opens Main/Live, or writes health records. Only one search is initiated.
  * Reports contain only statuses/counts/radius/booleans; widget captures remain app-private.
@@ -62,7 +65,11 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public final class LiveBoundMenuPersonalizationVerificationTest {
     public static final String REPORT = "live-bound-menu-personalization-verification.json";
+    public static final String BRAND_STANDARD_REPORT = "live-brand-standard-target-verification.json";
     private static final String REVIEWED_PLACE = "ChIJQ5xu5q-7fDURtW8RnhgJlX0";
+    private static final Set<String> NEW_BRAND_IDS = Set.of("bonjuk-kr", "bonjuk-bibimbap-kr", "boncity-kr",
+            "bonseolleongtang-kr", "eggdrop-kr", "hansot", "isaac-toast-kr", "lotteria-kr",
+            "nobrandburger-kr", "pokeallday", "preppers-kr", "slowcali");
     private static final long WAIT_MS = 60_000;
     private final JsonObject report = new JsonObject();
     private Context context;
@@ -70,18 +77,26 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
     private ActivityScenario<NearbyRestaurantsActivity> host;
     private String checkpoint = "PRECONDITIONS";
     private String verifiedPlaceId;
+    private String verifiedBrandId;
     private double latitude, longitude;
     private int radiusMeters;
     private Snapshot observed;
+    private LiveDiningPersonalizationEvidence personalizationEvidence;
 
     @Test public void existingAccountGetsRealBoundMenuComparisonWithoutChangingDeviceLocation() throws Exception {
         Bundle arguments = InstrumentationRegistry.getArguments();
         Assume.assumeTrue("Explicit human-approved public-location/provider verification is required",
                 "true".equalsIgnoreCase(arguments.getString("verifyLiveBoundMenuPersonalization", "false")));
         verifiedPlaceId = arguments.getString("verifiedPlaceId", "").trim();
+        verifiedBrandId = arguments.getString("verifiedBrandId", "").trim();
         String lat = arguments.getString("latitude", "").trim(), lng = arguments.getString("longitude", "").trim();
         String radius = arguments.getString("radiusMeters", "").trim();
-        assertTrue("The exact reviewed place must be supplied explicitly", REVIEWED_PLACE.equals(verifiedPlaceId));
+        if (verifiedBrandId.isEmpty()) {
+            assertTrue("The exact reviewed place must be supplied explicitly", REVIEWED_PLACE.equals(verifiedPlaceId));
+        } else {
+            assertTrue("Only an explicitly reviewed newly added brand may be targeted", NEW_BRAND_IDS.contains(verifiedBrandId));
+            assertTrue("A bounded public provider place identifier is required", verifiedPlaceId.matches("[A-Za-z0-9_-]{10,200}"));
+        }
         assertTrue("Verified public coordinates and radius must be supplied explicitly", !lat.isEmpty() && !lng.isEmpty() && !radius.isEmpty());
         try { latitude = Double.parseDouble(lat); longitude = Double.parseDouble(lng); radiusMeters = Integer.parseInt(radius); }
         catch (NumberFormatException invalid) { throw new AssertionError("Public test coordinates and radius are invalid"); }
@@ -107,6 +122,8 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
         final BooleanSupplier session = api.sessionValidity();
         final boolean manualConsent = api.hasMenuComparisonConsent();
         final String recordsBefore = recordFingerprint();
+        if ("true".equalsIgnoreCase(arguments.getString("verifyPersonalizationEvidence", "false")))
+            personalizationEvidence = LiveDiningPersonalizationEvidence.capture(api);
         AtomicBoolean unrelatedActivity = new AtomicBoolean();
         AtomicBoolean defaultGpsSearchSuppressed = new AtomicBoolean();
         ActivityLifecycleCallback observer = (activity, stage) -> {
@@ -122,6 +139,12 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
         };
         ActivityLifecycleMonitorRegistry.getInstance().addLifecycleCallback(observer);
         report.addProperty("explicitPublicLocationTest", true);
+        report.addProperty("mode", verifiedBrandId.isEmpty() ? "EXACT_REVIEWED_BRANCH_PUBLIC_LOCATION"
+                : "BRAND_STANDARD_PUBLIC_LOCATION_TARGET");
+        if (!verifiedBrandId.isEmpty()) {
+            report.addProperty("verifiedBrandId", verifiedBrandId);
+            report.addProperty("boundBrandStandardContractVerified", false);
+        }
         report.addProperty("gpsAcquisitionE2E", false);
         report.addProperty("deviceLocationChangesIssuedByTest", 0);
         report.addProperty("healthRecordWritesIssuedByTest", 0);
@@ -150,19 +173,37 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
             // asserting READY. A guidance failure must not hide a successful menu comparison.
             checkpoint = "BOUND_MENU_OBSERVATION";
             host.onActivity(activity -> observed = new Snapshot(state(activity), verifiedPlaceId));
+            if (personalizationEvidence != null) {
+                AtomicReference<JsonObject> proof = new AtomicReference<>();
+                host.onActivity(activity -> proof.set(personalizationEvidence.observe(state(activity).result)));
+                report.add("recordEvidenceVerification", proof.get());
+            }
             report.add("result", observed.safeReport());
-            capture("restaurant-meal-guidance", "live-bound-menu-guidance.png");
+            capture("restaurant-meal-guidance", capturePrefix() + "-guidance.png");
             if (observed.boundPlaceReturned) {
                 selectBoundCard();
                 host.onActivity(activity -> observed.observeCard(activity, state(activity)));
                 report.add("result", observed.safeReport());
-                capture("restaurant-swipe-card", "live-bound-menu-card.png");
+                capture("restaurant-swipe-card", capturePrefix() + "-card.png");
             }
             checkpoint = "BOUND_PLACE";
             assertTrue("The exact reviewed place was not returned within the explicit public search radius", observed.boundPlaceReturned);
             checkpoint = "BOUND_MENU_CONNECTION";
             assertTrue("The bound place must return one to three public-facts menus", observed.publicFactsMenuCount > 0
                     && observed.publicFactsMenuCount <= 3 && observed.boundMenusArePublicFacts && observed.sourceProseAbsent);
+            if (!verifiedBrandId.isEmpty()) {
+                host.onActivity(activity -> {
+                    NearbyRestaurantsActivity.Place target = null;
+                    for (NearbyRestaurantsActivity.Place place : state(activity).result.places)
+                        if (verifiedPlaceId.equals(place.placeId)) target = place;
+                    assertNotNull("The real public-location target must remain in the response", target);
+                    assertFalse("The newly added brand must have actual connected menus", target.menus.isEmpty());
+                    for (NearbyRestaurantsActivity.Menu menu : target.menus)
+                        assertTrue("Every target menu must retain its expected standard brand contract",
+                                verifiedBrandId.equals(menu.brandId) && "BRAND_STANDARD".equals(menu.menuScope));
+                });
+                report.addProperty("boundBrandStandardContractVerified", true);
+            }
             checkpoint = "AUTOMATIC_MENU_COMPARISON";
             assertTrue("Automatic comparison did not produce valid selections", "COMPARED".equals(observed.menuStatus)
                     && observed.selectionCount > 0 && observed.selectionCount <= 3 && observed.selectedRefsValid && observed.boundSelectionCount > 0);
@@ -172,9 +213,15 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
                     && observed.publicFactsLabelVisible && observed.menuNamesVisible && observed.automaticPriorityVisible
                     && observed.automaticReasonVisible && observed.automaticDetailsVisible && observed.knownNutritionVisible
                     && observed.portionVisible && observed.menuSourcesVisible && observed.namesOnlyNoteCorrect);
+            if (!verifiedBrandId.isEmpty()) assertTrue("Brand standards must not claim confirmed branch sales",
+                    observed.brandStandardMenuPresent && observed.brandStandardLabelVisible && observed.branchVariationNoticeVisible);
             checkpoint = "MEAL_GUIDANCE";
             assertTrue("Meal guidance was observed independently but did not become READY", "READY".equals(observed.guidanceStatus)
                     && observed.directionCount > 0 && observed.directionCount <= 2 && observed.guidanceSummaryVisible);
+            if (personalizationEvidence != null) {
+                assertTrue("Existing profile and records must match the actual personalization snapshot",
+                        report.getAsJsonObject("recordEvidenceVerification").get("savedGoalAndAggregatesMatch").getAsBoolean());
+            }
             checkpoint = "PRESERVATION";
             assertTrue("Account/session must be preserved across permitted token rotation", session.getAsBoolean() && before.sameSession(readOnlyIdentity()));
             assertTrue("Location agreement and separate manual consent must stay unchanged", new NearbyLocationConsent(context).isGranted()
@@ -334,9 +381,14 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
     }
 
     private void writeReport() throws Exception {
-        try (FileOutputStream output = new FileOutputStream(new File(context.getFilesDir(), REPORT))) {
+        String filename = verifiedBrandId == null || verifiedBrandId.isEmpty() ? REPORT : BRAND_STANDARD_REPORT;
+        try (FileOutputStream output = new FileOutputStream(new File(context.getFilesDir(), filename))) {
             output.write(new GsonBuilder().setPrettyPrinting().create().toJson(report).getBytes(StandardCharsets.UTF_8));
         }
+    }
+
+    private String capturePrefix() {
+        return verifiedBrandId == null || verifiedBrandId.isEmpty() ? "live-bound-menu" : "live-brand-standard-target-" + verifiedBrandId;
     }
     static void await(BooleanSupplier ready, long duration, String safeFailure) {
         long until = SystemClock.uptimeMillis() + duration;

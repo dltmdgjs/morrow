@@ -9,6 +9,7 @@ import android.os.SystemClock;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ScrollView;
+import android.widget.TextView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -46,6 +47,8 @@ import static com.daniel.health.morrow.LiveBoundMenuPersonalizationVerificationT
  * reviewedBrandAliases groups separated by semicolons (aliases within a group use |). These
  * explicitly reviewed aliases check the server's BRAND_STANDARD/brandId contract; no branch
  * identity or actual on-site menu availability is inferred or claimed.
+ * Optional comma-separated newlyAddedBrandIds require at least one actual personalized card
+ * from that subset, and inspect every returned card in that subset, including discovery cards.
  * Launches only Nearby, lets its normal GPS acquisition run, then changes the real radius bar to
  * 3 km once. Optional additionalRadiusMeters=100/300/500 checks a smaller real UI radius.
  * temporaryGpsScenario=true labels an externally human-approved temporary emulator fix; this
@@ -57,17 +60,70 @@ import static com.daniel.health.morrow.LiveBoundMenuPersonalizationVerificationT
 @RunWith(AndroidJUnit4.class)
 public final class LiveCurrentMenuCoverageVerificationTest {
     public static final String REPORT = "live-current-menu-coverage-verification.json";
+    public static final String EXPANDED_REPORT = "live-expanded-brand-menu-coverage-verification.json";
+    public static final String PREFLIGHT_REPORT = "live-dining-preconditions-verification.json";
     private static final long WAIT_MS = 60_000;
     private final JsonObject report = new JsonObject();
     private final JsonArray searches = new JsonArray();
     private final Map<String, Set<String>> reviewedBrands = new LinkedHashMap<>();
+    private final Set<String> newlyAddedBrands = new LinkedHashSet<>();
+    private final Map<String, Integer> newBrandDiscoveries = new LinkedHashMap<>();
+    private final Map<String, Integer> newBrandMenuCardChecks = new LinkedHashMap<>();
+    private final Map<String, Integer> newBrandPersonalizedCardChecks = new LinkedHashMap<>();
     private Context context;
     private HealthGateway api;
+    private LiveDiningPersonalizationEvidence personalizationEvidence;
+    private double expectedPublicLatitude = Double.NaN, expectedPublicLongitude = Double.NaN;
     private ActivityScenario<NearbyRestaurantsActivity> host;
     private Observation last;
     private boolean anyPersonalizedCardVerified;
     private boolean anyBrandStandardPersonalizedCardVerified;
+    private boolean anyNewBrandPersonalizedCardVerified;
+    private int nutritionSelectionsObserved, menuNameSelectionsObserved;
+    private int nutritionSelectionUiChecks, menuNameSelectionUiChecks;
+    private int publishedNutritionMenuUiChecks, unpublishedNutritionMenuUiChecks;
     private String checkpoint = "PRECONDITIONS";
+
+    /** Read-only local preflight: no gateway, activity, GPS request, permission or consent change. */
+    @Test public void verifyExistingDiningPreconditionsWithoutNetworkOrNavigation() throws Exception {
+        Assume.assumeTrue("Explicit local preflight opt-in is required", "true".equalsIgnoreCase(
+                InstrumentationRegistry.getArguments().getString("verifyDiningPreconditions", "false")));
+        context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        JsonObject result = new JsonObject();
+        boolean normalApp = "com.daniel.health.morrow".equals(context.getPackageName());
+        boolean developmentApi = "http://10.0.2.2:8080/".equals(BuildConfig.API_BASE_URL);
+        boolean locationConsent = new NearbyLocationConsent(context).isGranted();
+        boolean permission = hasLocationPermission();
+        boolean readableSession = false, currentPurposeConsent = false;
+        try {
+            Identity existing = readOnlyIdentity(context);
+            readableSession = existing.memberId > 0 && existing.sessionKey != null
+                    && !existing.sessionKey.isEmpty() && existing.refreshExpiresAt > System.currentTimeMillis();
+            currentPurposeConsent = existing.mealGuidanceConsentVersion == HealthGateway.MEAL_GUIDANCE_CONSENT_VERSION;
+        } catch (AssertionError unavailable) {
+            // Never recover/create a secure key or disclose the envelope or exception contents.
+        }
+        boolean ready = normalApp && BuildConfig.DEBUG && developmentApi && BuildConfig.MEAL_GUIDANCE_ENABLED
+                && BuildConfig.MAPS_CONFIGURED && locationConsent && permission && readableSession && currentPurposeConsent;
+        result.addProperty("mode", "LOCAL_READ_ONLY_DINING_PREFLIGHT");
+        result.addProperty("normalDevelopmentApp", normalApp);
+        result.addProperty("debugBuild", BuildConfig.DEBUG);
+        result.addProperty("developmentApiConfigured", developmentApi);
+        result.addProperty("mealGuidanceBuildEnabled", BuildConfig.MEAL_GUIDANCE_ENABLED);
+        result.addProperty("mapsConfigured", BuildConfig.MAPS_CONFIGURED);
+        result.addProperty("locationConsentGranted", locationConsent);
+        result.addProperty("foregroundLocationPermissionGranted", permission);
+        result.addProperty("existingSessionReadableAndRefreshValid", readableSession);
+        result.addProperty("currentAutomaticPurposeConsent", currentPurposeConsent);
+        result.addProperty("readyForOptInLiveVerification", ready);
+        result.addProperty("serverRequestsIssuedByTest", 0);
+        result.addProperty("locationRequestsIssuedByTest", 0);
+        result.addProperty("healthRecordWritesIssuedByTest", 0);
+        result.addProperty("navigationActionsIssuedByTest", 0);
+        result.addProperty("consentOrPermissionChangesIssuedByTest", 0);
+        writePrivateJson(PREFLIGHT_REPORT, result);
+        assertTrue("Local dining preconditions are not all satisfied; only safe booleans were recorded", ready);
+    }
 
     /** Opt-in restoration check only: reads one fresh GPS event, never changes the fix or calls an API. */
     @Test public void observeRestoredEmulatorGpsWithoutSearchOrHealthWrites() throws Exception {
@@ -116,6 +172,14 @@ public final class LiveCurrentMenuCoverageVerificationTest {
         Assume.assumeTrue("Real current-GPS/provider verification requires explicit human-approved opt-in",
                 "true".equalsIgnoreCase(arguments.getString("verifyLiveCurrentMenuCoverage", "false")));
         parseReviewedBrands(arguments);
+        String publicLatitude = arguments.getString("expectedPublicLatitude", "").trim();
+        String publicLongitude = arguments.getString("expectedPublicLongitude", "").trim();
+        if (!publicLatitude.isEmpty() || !publicLongitude.isEmpty()) {
+            try { expectedPublicLatitude = Double.parseDouble(publicLatitude); expectedPublicLongitude = Double.parseDouble(publicLongitude); }
+            catch (NumberFormatException invalid) { throw new AssertionError("Explicit public test coordinates are invalid"); }
+            assertTrue("Explicit public test coordinates must be finite and in range",
+                    NearbyRestaurantsActivity.Place.validCoordinates(expectedPublicLatitude, expectedPublicLongitude));
+        }
         context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertEquals("Only the existing normal development app is allowed", "com.daniel.health.morrow", context.getPackageName());
         assertTrue("Normal debug and explicit guidance rollout are required", BuildConfig.DEBUG && BuildConfig.MEAL_GUIDANCE_ENABLED);
@@ -133,6 +197,8 @@ public final class LiveCurrentMenuCoverageVerificationTest {
         final BooleanSupplier session = api.sessionValidity();
         final boolean manualConsent = api.hasMenuComparisonConsent();
         final String recordsBefore = recordFingerprint(api);
+        if ("true".equalsIgnoreCase(arguments.getString("verifyPersonalizationEvidence", "false")))
+            personalizationEvidence = LiveDiningPersonalizationEvidence.capture(api);
         final AtomicBoolean unrelatedActivity = new AtomicBoolean();
         ActivityLifecycleCallback observer = (activity, stage) -> {
             if ((stage == Stage.CREATED || stage == Stage.STARTED || stage == Stage.RESUMED)
@@ -149,6 +215,8 @@ public final class LiveCurrentMenuCoverageVerificationTest {
         report.addProperty("loginLogoutRequestsIssuedByTest", 0);
         report.addProperty("consentOrPermissionChangesIssuedByTest", 0);
         report.addProperty("expectedReviewedBrandCount", reviewedBrands.size());
+        report.addProperty("requestedNewBrandCount", newlyAddedBrands.size());
+        report.addProperty("newBrandPersonalizationRequired", !newlyAddedBrands.isEmpty());
         report.addProperty("searchActionsIssuedByTest", 0);
         report.add("searches", searches);
         boolean passed = false;
@@ -194,6 +262,8 @@ public final class LiveCurrentMenuCoverageVerificationTest {
             checkpoint = "ACTUAL_CURRENT_REGION_MENU_PERSONALIZATION";
             assertTrue("No reviewed connected-menu card produced an actual personalized selection in the current region", anyPersonalizedCardVerified);
             assertTrue("No brand-standard menu produced an actual personalized card in the current region", anyBrandStandardPersonalizedCardVerified);
+            if (!newlyAddedBrands.isEmpty()) assertTrue("No newly added brand produced an actual personalized card in the current region",
+                    anyNewBrandPersonalizedCardVerified);
             assertFalse("No unrelated screen may initiate additional AI or mission work", unrelatedActivity.get());
             passed = true;
         } finally {
@@ -223,11 +293,12 @@ public final class LiveCurrentMenuCoverageVerificationTest {
             report.addProperty("unrelatedMainOrLiveOpened", unrelatedActivity.get());
             report.addProperty("menuPersonalizationVerified", anyPersonalizedCardVerified);
             report.addProperty("brandStandardPersonalizationVerified", anyBrandStandardPersonalizedCardVerified);
+            addCoverageSummary();
             report.addProperty("passed", passed && preservationCompleted && preservationOk);
             report.addProperty("lastCheckpoint", checkpoint);
             if (last != null) report.add("lastResult", last.safeReport());
             try {
-                writePrivateJson(REPORT, report);
+                writePrivateJson(newlyAddedBrands.isEmpty() ? REPORT : EXPANDED_REPORT, report);
             } finally {
                 ActivityLifecycleMonitorRegistry.getInstance().removeLifecycleCallback(observer);
                 if (host != null) host.close();
@@ -256,6 +327,34 @@ public final class LiveCurrentMenuCoverageVerificationTest {
             }
             assertNull("A reviewed brand must occur only once", reviewedBrands.put(brand, reviewedAliases));
         }
+        String added = arguments.getString("newlyAddedBrandIds", "").trim();
+        if (!added.isEmpty()) for (String value : added.split(",", -1)) {
+            String brand = value.trim();
+            assertTrue("Newly added brands must be unique members of the reviewed allowlist",
+                    reviewedBrands.containsKey(brand) && newlyAddedBrands.add(brand));
+            newBrandDiscoveries.put(brand, 0);
+            newBrandMenuCardChecks.put(brand, 0);
+            newBrandPersonalizedCardChecks.put(brand, 0);
+        }
+    }
+
+    private void addCoverageSummary() {
+        report.addProperty("newlyAddedBrandPersonalizationVerified", anyNewBrandPersonalizedCardVerified);
+        report.addProperty("nutritionSelectionsObserved", nutritionSelectionsObserved);
+        report.addProperty("menuNameSelectionsObserved", menuNameSelectionsObserved);
+        report.addProperty("nutritionSelectionUiChecks", nutritionSelectionUiChecks);
+        report.addProperty("menuNameSelectionUiChecks", menuNameSelectionUiChecks);
+        report.addProperty("publishedNutritionMenuUiChecks", publishedNutritionMenuUiChecks);
+        report.addProperty("unpublishedNutritionMenuUiChecks", unpublishedNutritionMenuUiChecks);
+        report.addProperty("coverageCountsAreSearchAndCardObservationsNotUniqueRestaurants", true);
+        report.addProperty("newlyAddedDiscoveryUsesReturnedReviewedMenuBrandMetadata", true);
+        JsonObject discoveries = new JsonObject(), cards = new JsonObject(), personalized = new JsonObject();
+        newBrandDiscoveries.forEach(discoveries::addProperty);
+        newBrandMenuCardChecks.forEach(cards::addProperty);
+        newBrandPersonalizedCardChecks.forEach(personalized::addProperty);
+        report.add("newlyAddedBrandDiscoveryCounts", discoveries);
+        report.add("newlyAddedBrandMenuCardVerifiedCounts", cards);
+        report.add("newlyAddedBrandPersonalizedCardVerifiedCounts", personalized);
     }
 
     private static String compactBrandLabel(String value) {
@@ -292,37 +391,129 @@ public final class LiveCurrentMenuCoverageVerificationTest {
 
     private void observeAndCheck(Observation value, String action) throws Exception {
         checkpoint = action + "_OBSERVATION";
+        if (personalizationEvidence != null) {
+            host.onActivity(activity -> value.personalizationEvidence = personalizationEvidence.observe(state(activity).result));
+            report.add("lastResult", value.safeReport());
+            assertTrue("Saved goal and food/exercise aggregates must match existing read-only records",
+                    value.personalizationEvidence.get("savedGoalAndAggregatesMatch").getAsBoolean());
+        }
         report.add("lastResult", value.safeReport());
+        if (Double.isFinite(expectedPublicLatitude)) assertTrue("The real search must use the approved public test location",
+                value.expectedPublicTestLocationMatched);
         assertTrue("The actual provider must return at least one restaurant", value.restaurantCount > 0);
         assertTrue("Actual meal guidance did not become READY", "READY".equals(value.guidanceStatus)
                 && value.directionCount > 0 && value.directionCount <= 2);
         assertTrue("Connected menus must carry a reviewed brand and recognized menu scope", value.allMenuBrandsAndScopesReviewed);
         assertTrue("Connected menu facts must remain valid public facts, not copied prose or previews", value.publicFactsValid);
         assertTrue("Every actual selected reference must resolve to an allowlisted menu and carry its own reason", value.selectedRefsValid);
+        nutritionSelectionsObserved += value.nutritionSelectionCount;
+        menuNameSelectionsObserved += value.menuNameSelectionCount;
+        value.newlyAddedConnectedPlacesByBrand.forEach((brand, count) -> newBrandDiscoveries.merge(brand, count, Integer::sum));
+        Set<String> targets = new LinkedHashSet<>();
         if (value.selectedMenuCount > 0) {
             assertTrue("The server must retain personalized menu order", "COMPARED".equals(value.menuStatus) && value.personalizedOrder);
             String target = value.selectedReviewedPlace;
             assertNotNull("An actual selected allowlisted card is required", target);
+            targets.add(target);
+        }
+        // Discoverability and honest facts must also work on new-brand general-discovery cards.
+        // Target identities stay only in memory; the report stores reviewed brand IDs and booleans.
+        targets.addAll(value.newlyAddedPlaceBrands.keySet());
+        for (String target : targets) {
             selectCard(target);
+            AtomicReference<Snapshot> displayed = new AtomicReference<>();
             host.onActivity(activity -> {
                 Snapshot card = new Snapshot(state(activity), target);
                 card.observeCard(activity, state(activity));
-                value.card = card;
+                displayed.set(card);
+                if (target.equals(value.selectedReviewedPlace)) value.card = card;
             });
-            Snapshot card = value.card;
-            assertTrue("The selected card must retain automatic menu ranking and factual menus", card.boundCardSelected
-                    && card.boundCardPersonalized && card.boundMenusArePublicFacts && card.sourceProseAbsent);
-            assertTrue("The actual card must display factual names, portions and nullable nutrition separately from AI reasons",
+            Snapshot card = displayed.get();
+            Set<String> newBrands = value.newlyAddedPlaceBrands.get(target);
+            JsonObject cardReport = null;
+            if (newBrands != null) {
+                cardReport = new JsonObject();
+                JsonArray brands = new JsonArray(); newBrands.forEach(brands::add);
+                cardReport.add("newlyAddedBrandIds", brands);
+                cardReport.addProperty("personalizedCard", card.boundCardPersonalized);
+                cardReport.addProperty("presentationVerified", false);
+                cardReport.add("presentation", card.safeReport());
+                value.newlyAddedCardPresentations.add(cardReport);
+            }
+            assertTrue("The actual card must retain valid factual menus", card.boundCardSelected
+                    && card.boundMenusArePublicFacts && card.sourceProseAbsent);
+            assertTrue("The actual card must display factual names, portions and nullable nutrition",
                     card.publicFactsLabelVisible && card.menuNamesVisible && card.portionVisible && card.knownNutritionVisible
-                            && card.menuSourcesVisible && card.namesOnlyNoteCorrect && card.automaticPriorityVisible
-                            && card.automaticReasonVisible && card.automaticDetailsVisible);
+                            && card.menuSourcesVisible && card.namesOnlyNoteCorrect);
             if (card.brandStandardMenuPresent) assertTrue("Brand standards must not be presented as confirmed branch sales",
                     card.brandStandardLabelVisible && card.branchVariationNoticeVisible);
-            anyPersonalizedCardVerified = true;
-            anyBrandStandardPersonalizedCardVerified |= card.brandStandardMenuPresent;
+            boolean personalized = card.boundCardPersonalized && card.boundSelectionCount > 0;
+            if (target.equals(value.selectedReviewedPlace)) assertTrue("The selected card must retain automatic ranking", personalized);
+            if (personalized) assertTrue("Personalized selections must display priority and their actual reasons",
+                    card.automaticPriorityVisible && card.automaticReasonVisible && card.automaticDetailsVisible);
+            host.onActivity(activity -> verifyDisplayedMenuDetails(activity, state(activity), value));
+            if (newBrands != null) {
+                for (String brand : newBrands) {
+                    value.newlyAddedMenuCardChecks.merge(brand, 1, Integer::sum);
+                    newBrandMenuCardChecks.merge(brand, 1, Integer::sum);
+                    if (personalized) {
+                        value.newlyAddedPersonalizedCardChecks.merge(brand, 1, Integer::sum);
+                        newBrandPersonalizedCardChecks.merge(brand, 1, Integer::sum);
+                    }
+                }
+                cardReport.addProperty("presentationVerified", true);
+                if (personalized) anyNewBrandPersonalizedCardVerified = true;
+            }
+            if (personalized) {
+                anyPersonalizedCardVerified = true;
+                anyBrandStandardPersonalizedCardVerified |= card.brandStandardMenuPresent;
+            }
         }
         searches.add(value.safeReportWithAction(action));
         last = value;
+    }
+
+    /** Verify actual views without opening source browsers, dialogs or making another request. */
+    private void verifyDisplayedMenuDetails(NearbyRestaurantsActivity activity,
+            NearbyRestaurantsActivity.NearbyState state, Observation observation) {
+        View card = find(activity.getWindow().getDecorView(), view -> "restaurant-swipe-card".equals(view.getTag()));
+        assertNotNull("The displayed menu card must exist", card);
+        assertNotNull("A real result must be selected", state.selected);
+        for (NearbyRestaurantsActivity.Menu menu : state.selected.menus) {
+            View title = find(card, view -> view instanceof TextView && menu.name.contentEquals(((TextView) view).getText()));
+            View item = title != null && title.getParent() instanceof View ? (View) title.getParent() : null;
+            assertNotNull("The actual menu item must be displayed", item);
+            if (!menu.nutritionSourceUrl.isEmpty() && !menu.nutritionSourceUrl.equals(menu.sourceUrl))
+                assertTrue("A separately published nutrition source must remain accessible", exactText(item, "영양 정보 출처 보기"));
+            if (menu.hasPublishedNutrition()) {
+                publishedNutritionMenuUiChecks++; observation.publishedNutritionMenuUiChecks++;
+            } else {
+                assertTrue("Unpublished nutrition must not be rendered as zero", exactText(item, "영양 정보 미공개 · 메뉴명 참고")
+                        && !exactText(item, "열량 0 kcal"));
+                unpublishedNutritionMenuUiChecks++; observation.unpublishedNutritionMenuUiChecks++;
+            }
+            NearbyRestaurantsActivity.MenuComparisonRanking selection = state.result.menuPersonalization.forRef(menu.comparisonRef);
+            if (selection == null) continue;
+            assertTrue("The comparison basis must be explicit", "NUTRITION".equals(selection.comparisonBasis)
+                    || "MENU_NAME".equals(selection.comparisonBasis));
+            for (int index = 0; index < Math.min(3, selection.reasons.size()); index++)
+                assertTrue("Displayed reasons must be the actual validated response reasons", exactText(item, selection.reasons.get(index)));
+            if (!selection.limitations.isEmpty()) assertTrue("The actual comparison limitation must remain displayed",
+                    exactText(item, selection.limitations.get(0)));
+            if ("NUTRITION".equals(selection.comparisonBasis)) {
+                assertTrue("A nutritional comparison requires published nutrients and a known portion",
+                        menu.hasPublishedNutrition() && "KNOWN".equals(menu.portionStatus) && !menu.portion.isEmpty());
+                nutritionSelectionUiChecks++; observation.nutritionSelectionUiChecks++;
+            } else {
+                assertTrue("A menu-name comparison must retain its non-nutritional limitation",
+                        exactText(item, "메뉴명만 참고한 안내예요. 영양값과 분량을 비교한 결과는 아니에요."));
+                menuNameSelectionUiChecks++; observation.menuNameSelectionUiChecks++;
+            }
+        }
+    }
+
+    private static boolean exactText(View root, String text) {
+        return find(root, view -> view instanceof TextView && text.contentEquals(((TextView) view).getText())) != null;
     }
 
     private void selectCard(String exactPlaceId) {
@@ -372,15 +563,31 @@ public final class LiveCurrentMenuCoverageVerificationTest {
     private final class Observation {
         final String stage, guidanceStatus, menuStatus;
         final int revision, radiusMeters, restaurantCount, directionCount, connectedMenuCount, selectedMenuCount,
-                brandStandardMenuCount, branchReviewedMenuCount;
+                brandStandardMenuCount, branchReviewedMenuCount, nutritionSelectionCount, menuNameSelectionCount,
+                inputMenuCount, comparedMenuCount;
         final boolean allMenuBrandsAndScopesReviewed, publicFactsValid, selectedRefsValid, personalizedOrder;
+        final boolean expectedPublicTestLocationChecked, expectedPublicTestLocationMatched;
         final Map<String, Integer> connectedPlacesByBrand = new LinkedHashMap<>();
         final Map<String, Integer> connectedMenusByBrand = new LinkedHashMap<>();
         final Map<String, Integer> selectedMenusByBrand = new LinkedHashMap<>();
+        final Map<String, Integer> unconnectedCompactAliasHintsByBrand = new LinkedHashMap<>();
+        int ambiguousHintCount;
+        final Map<String, Set<String>> newlyAddedPlaceBrands = new LinkedHashMap<>();
+        final Map<String, Integer> newlyAddedConnectedPlacesByBrand = new LinkedHashMap<>();
+        final Map<String, Integer> newlyAddedMenuCardChecks = new LinkedHashMap<>();
+        final Map<String, Integer> newlyAddedPersonalizedCardChecks = new LinkedHashMap<>();
+        final JsonArray newlyAddedCardPresentations = new JsonArray();
+        int nutritionSelectionUiChecks, menuNameSelectionUiChecks;
+        int publishedNutritionMenuUiChecks, unpublishedNutritionMenuUiChecks;
         final String selectedReviewedPlace;
         Snapshot card;
+        JsonObject personalizationEvidence;
 
         Observation(NearbyRestaurantsActivity.NearbyState value) {
+            expectedPublicTestLocationChecked = Double.isFinite(expectedPublicLatitude);
+            expectedPublicTestLocationMatched = expectedPublicTestLocationChecked
+                    && Math.abs(value.latitude - expectedPublicLatitude) < 0.0005
+                    && Math.abs(value.longitude - expectedPublicLongitude) < 0.0005;
             stage = safeStatus(value.stage.name());
             revision = value.revision;
             radiusMeters = value.requestRadiusMeters;
@@ -389,14 +596,26 @@ public final class LiveCurrentMenuCoverageVerificationTest {
             restaurantCount = value.result.places.size();
             directionCount = value.result.mealGuidance.directions.size();
             selectedMenuCount = value.result.menuPersonalization.rankings.size();
+            inputMenuCount = value.result.menuPersonalization.inputMenuCount;
+            comparedMenuCount = value.result.menuPersonalization.comparedMenuCount;
             personalizedOrder = "PERSONALIZED_MENU_CHOICES".equals(value.result.ranking);
-            int connected = 0, standardCount = 0, branchCount = 0;
+            int connected = 0, standardCount = 0, branchCount = 0, nutritionSelections = 0, nameSelections = 0;
             boolean allowlisted = true, factsValid = true, refsValid = true;
             String selectedPlace = null;
             Map<String, String> eligibleReferences = new LinkedHashMap<>();
             Map<String, String> referencePlaces = new LinkedHashMap<>();
             for (NearbyRestaurantsActivity.Place place : value.result.places) {
-                if (place.menus.isEmpty()) continue;
+                if (place.menus.isEmpty()) {
+                    // Diagnostic hint only: compact prefixes do not enforce the server's word
+                    // boundary/exclusion policy and must never establish a verified brand.
+                    String hint = null; int hintCount = 0;
+                    for (String brand : reviewedBrands.keySet()) if (matchesReviewedAlias(place.name, brand)) {
+                        hint = brand; hintCount++;
+                    }
+                    if (hintCount == 1) unconnectedCompactAliasHintsByBrand.merge(hint, 1, Integer::sum);
+                    else if (hintCount > 1) ambiguousHintCount++;
+                    continue;
+                }
                 Set<String> placeBrands = new LinkedHashSet<>();
                 for (NearbyRestaurantsActivity.Menu menu : place.menus) {
                     connected++;
@@ -420,19 +639,30 @@ public final class LiveCurrentMenuCoverageVerificationTest {
                             referencePlaces.putIfAbsent(menu.comparisonRef, place.placeId);
                     }
                 }
-                for (String brand : placeBrands) connectedPlacesByBrand.merge(brand, 1, Integer::sum);
+                for (String brand : placeBrands) {
+                    connectedPlacesByBrand.merge(brand, 1, Integer::sum);
+                    if (newlyAddedBrands.contains(brand)) {
+                        newlyAddedPlaceBrands.computeIfAbsent(place.placeId, unused -> new LinkedHashSet<>()).add(brand);
+                        newlyAddedConnectedPlacesByBrand.merge(brand, 1, Integer::sum);
+                    }
+                }
             }
             for (NearbyRestaurantsActivity.MenuComparisonRanking ranking : value.result.menuPersonalization.rankings) {
                 String brand = eligibleReferences.get(ranking.comparisonRef);
-                refsValid &= brand != null && !ranking.reasons.isEmpty();
+                boolean nutrition = "NUTRITION".equals(ranking.comparisonBasis), name = "MENU_NAME".equals(ranking.comparisonBasis);
+                refsValid &= brand != null && !ranking.reasons.isEmpty() && (nutrition || name);
                 if (brand != null) {
                     selectedMenusByBrand.merge(brand, 1, Integer::sum);
                     if (selectedPlace == null) selectedPlace = referencePlaces.get(ranking.comparisonRef);
+                    if (nutrition) nutritionSelections++;
+                    if (name) nameSelections++;
                 }
             }
             connectedMenuCount = connected;
             brandStandardMenuCount = standardCount;
             branchReviewedMenuCount = branchCount;
+            nutritionSelectionCount = nutritionSelections;
+            menuNameSelectionCount = nameSelections;
             allMenuBrandsAndScopesReviewed = allowlisted;
             publicFactsValid = factsValid;
             selectedRefsValid = refsValid;
@@ -448,6 +678,8 @@ public final class LiveCurrentMenuCoverageVerificationTest {
         JsonObject safeReport() {
             JsonObject data = new JsonObject();
             data.addProperty("stage", stage);
+            data.addProperty("expectedPublicTestLocationChecked", expectedPublicTestLocationChecked);
+            data.addProperty("expectedPublicTestLocationMatched", expectedPublicTestLocationMatched);
             data.addProperty("guidanceStatus", guidanceStatus);
             data.addProperty("menuPersonalizationStatus", menuStatus);
             data.addProperty("radiusMeters", radiusMeters);
@@ -455,6 +687,14 @@ public final class LiveCurrentMenuCoverageVerificationTest {
             data.addProperty("guidanceDirectionCount", directionCount);
             data.addProperty("connectedMenuCount", connectedMenuCount);
             data.addProperty("selectedMenuCount", selectedMenuCount);
+            data.addProperty("inputMenuCount", inputMenuCount);
+            data.addProperty("comparedMenuCount", comparedMenuCount);
+            data.addProperty("nutritionSelectionsObserved", nutritionSelectionCount);
+            data.addProperty("menuNameSelectionsObserved", menuNameSelectionCount);
+            data.addProperty("nutritionSelectionUiChecks", nutritionSelectionUiChecks);
+            data.addProperty("menuNameSelectionUiChecks", menuNameSelectionUiChecks);
+            data.addProperty("publishedNutritionMenuUiChecks", publishedNutritionMenuUiChecks);
+            data.addProperty("unpublishedNutritionMenuUiChecks", unpublishedNutritionMenuUiChecks);
             data.addProperty("brandStandardMenuCount", brandStandardMenuCount);
             data.addProperty("branchReviewedMenuCount", branchReviewedMenuCount);
             data.addProperty("connectedRestaurantCount", connectedPlacesByBrand.values().stream().mapToInt(Integer::intValue).sum());
@@ -470,6 +710,20 @@ public final class LiveCurrentMenuCoverageVerificationTest {
             data.add("connectedPlaceCountsByBrand", places);
             data.add("connectedMenuCountsByBrand", menus);
             data.add("selectedMenuCountsByBrand", selections);
+            JsonObject hints = new JsonObject();
+            unconnectedCompactAliasHintsByBrand.forEach(hints::addProperty);
+            data.add("unconnectedCompactAliasHintsByBrand", hints);
+            data.addProperty("ambiguousHintCount", ambiguousHintCount);
+            data.addProperty("unconnectedCompactAliasHintsAreNotVerifiedBrandAssignments", true);
+            JsonObject discoveries = new JsonObject(), cards = new JsonObject(), personalized = new JsonObject();
+            newlyAddedConnectedPlacesByBrand.forEach(discoveries::addProperty);
+            newlyAddedMenuCardChecks.forEach(cards::addProperty);
+            newlyAddedPersonalizedCardChecks.forEach(personalized::addProperty);
+            data.add("newlyAddedBrandDiscoveryCounts", discoveries);
+            data.add("newlyAddedBrandMenuCardVerifiedCounts", cards);
+            data.add("newlyAddedBrandPersonalizedCardVerifiedCounts", personalized);
+            data.add("newlyAddedCardPresentations", newlyAddedCardPresentations);
+            if (personalizationEvidence != null) data.add("recordEvidenceVerification", personalizationEvidence);
             if (card != null) data.add("selectedCardPresentation", card.safeReport());
             return data;
         }
