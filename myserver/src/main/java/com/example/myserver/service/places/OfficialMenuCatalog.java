@@ -22,6 +22,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class OfficialMenuCatalog {
     private final Map<String, List<Entry>> byPlace;
+    private final List<ReviewedMenuCatalogReader.BrandScopeProjection> brandScopes;
     private final Clock clock;
     private final boolean developmentPreviewEnabled;
 
@@ -44,10 +45,12 @@ public class OfficialMenuCatalog {
         }
         if (properties.getEntries().size() > OfficialMenuCatalogLimits.MAX_LEGACY_ENTRIES) invalid();
         Map<String, java.util.ArrayList<Entry>> collected = new HashMap<>();
+        List<ReviewedMenuCatalogReader.BrandScopeProjection> standardScopes = List.of();
         Set<String> identities = new HashSet<>();
         for (Entry entry : properties.getEntries()) {
             // Legacy configuration has no approval ledger: it must never impersonate a reviewed preview projection.
-            if (entry != null && (entry.developmentPreview() || !"APPROVED_SOURCE".equals(entry.useBasis()))) invalid();
+            if (entry != null && (entry.developmentPreview() || !"APPROVED_SOURCE".equals(entry.useBasis())
+                    || !"BRANCH_REVIEWED".equals(entry.menuScope()))) invalid();
             validate(entry, hosts);
             if (!identities.add(entry.placeId() + "/" + entry.menuId())) invalid();
             add(collected, entry);
@@ -65,11 +68,14 @@ public class OfficialMenuCatalog {
                 if (!identities.add(entry.placeId() + "/" + entry.menuId())) invalid();
                 add(collected, entry);
             }
+            standardScopes = reviewed.brandScopes();
+            for (var scope : standardScopes) for (Entry entry : scope.entries()) validate(entry, reviewedHosts);
             if (identities.size() > OfficialMenuCatalogLimits.MAX_PROJECTED_ENTRIES) invalid();
         }
         Map<String, List<Entry>> immutable = new HashMap<>();
         collected.forEach((key, value) -> immutable.put(key, List.copyOf(value)));
         byPlace = Map.copyOf(immutable);
+        brandScopes = List.copyOf(standardScopes);
     }
 
     private static void add(Map<String, java.util.ArrayList<Entry>> collected, Entry entry) {
@@ -82,6 +88,31 @@ public class OfficialMenuCatalog {
         LocalDate today = LocalDate.now(clock);
         return byPlace.getOrDefault(exactPlaceId, List.of()).stream()
                 .filter(entry -> !today.isBefore(entry.checkedAt()) && !today.isAfter(entry.expiresAt())).toList();
+    }
+
+    /** Exact reviewed branches take precedence; a standard scope never claims branch availability. */
+    public List<Entry> find(String placeId, String restaurantName) {
+        var exact = find(placeId);
+        if (!exact.isEmpty()) return exact;
+        if (!identifier(placeId, 200)) return List.of();
+        var matches = brandScopes.stream().filter(scope -> BrandMenuNameMatcher.matches(scope.scope(), restaurantName)).toList();
+        if (matches.size() != 1) return List.of();
+        LocalDate today = LocalDate.now(clock);
+        return matches.get(0).entries().stream()
+                .filter(entry -> !today.isBefore(entry.checkedAt()) && !today.isAfter(entry.expiresAt()))
+                .map(entry -> bindPlace(entry, placeId)).toList();
+    }
+
+    /** Preserve old exact-lookup callers/test doubles before using the additive standard fallback. */
+    static List<Entry> menusFor(OfficialMenuCatalog catalog, String placeId, String restaurantName) {
+        var exact = catalog.find(placeId);
+        return exact.isEmpty() ? catalog.find(placeId, restaurantName) : exact;
+    }
+
+    private static Entry bindPlace(Entry entry, String placeId) {
+        return new Entry(placeId, entry.menuId(), entry.name(), entry.portion(), entry.sourceUrl(), entry.checkedAt(), entry.expiresAt(),
+                entry.calories(), entry.carbohydrate(), entry.protein(), entry.fat(), entry.portionStatus(), entry.nutritionSourceUrl(),
+                false, entry.useBasis(), "BRAND_STANDARD", entry.brandId());
     }
 
     public boolean isDevelopmentPreviewEnabled() { return developmentPreviewEnabled; }
@@ -111,10 +142,15 @@ public class OfficialMenuCatalog {
         Set<String> requested = Set.copyOf(references);
         LocalDate today = LocalDate.now(clock);
         Map<String, Entry> resolved = new LinkedHashMap<>();
-        for (List<Entry> menus : byPlace.values()) for (Entry menu : menus) {
+        var all = new java.util.ArrayList<List<Entry>>(byPlace.values());
+        brandScopes.stream().map(ReviewedMenuCatalogReader.BrandScopeProjection::entries).forEach(all::add);
+        for (List<Entry> menus : all) for (Entry menu : menus) {
             if (menu.developmentPreview() || today.isBefore(menu.checkedAt()) || today.isAfter(menu.expiresAt())) continue;
             String ref = comparisonRef(menu);
-            if (ref != null && requested.contains(ref)) resolved.putIfAbsent(ref, menu);
+            // The same official facts can be shared by exact and standard scopes. Resolve their
+            // uncertainty conservatively without adding Google/branch/scope identity to the ref.
+            if (ref != null && requested.contains(ref)) resolved.merge(ref, menu,
+                    (old, next) -> "BRAND_STANDARD".equals(next.menuScope()) ? next : old);
         }
         return Map.copyOf(resolved);
     }
@@ -123,6 +159,9 @@ public class OfficialMenuCatalog {
         if (entry == null || !identifier(entry.placeId(), 200) || !identifier(entry.menuId(), 80)
                 || !Set.of("APPROVED_SOURCE", "PUBLIC_FACTS_ONLY", "DEVELOPMENT_PREVIEW").contains(entry.useBasis())
                 || entry.developmentPreview() != "DEVELOPMENT_PREVIEW".equals(entry.useBasis())
+                || !Set.of("BRANCH_REVIEWED", "BRAND_STANDARD").contains(entry.menuScope())
+                || "BRAND_STANDARD".equals(entry.menuScope()) && (entry.developmentPreview() || !identifier(entry.brandId(), 80))
+                || entry.brandId() != null && !identifier(entry.brandId(), 80)
                 || !label(entry.name(), 150)
                 || !("KNOWN".equals(entry.portionStatus()) || "UNKNOWN".equals(entry.portionStatus()))
                 || "KNOWN".equals(entry.portionStatus()) && !label(entry.portion(), 120)

@@ -805,7 +805,14 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             }
         }
         if ("AVAILABLE".equals(place.menuAvailability) && !place.menus.isEmpty()) {
-            add(card, text(this, recordMenuGuidance ? "이번 식사에 살펴볼 메뉴" : "확인된 메뉴 참고", 14, INK, true), 16);
+            TextView menuHeading = text(this, place.hasBrandStandardMenus() ? "브랜드 공식 표준 메뉴"
+                    : recordMenuGuidance ? "이번 식사에 살펴볼 메뉴" : "확인된 메뉴 참고", 14, INK, true);
+            if (place.hasBrandStandardMenus()) menuHeading.setTag("menu-brand-standard");
+            add(card, menuHeading, 16);
+            if (place.hasBrandStandardMenus()) {
+                TextView variation = text(this, "지점 별로 메뉴가 상이할 수 있습니다.", 12, MUTED, false);
+                variation.setTag("menu-brand-variation-note"); add(card, variation, 6);
+            }
             for (int i = 0; i < Math.min(3, place.menus.size()); i++) renderMenu(card, place.menus.get(i));
         }
         add(card, button(this, "Google Maps에서 보기", false, () -> openMaps(MapLinks.forPlace(place.googleMapsUri, place.name, place.address, place.placeId))), 10);
@@ -1695,6 +1702,10 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                     menuAvailability, menuGuide, menus, rating, userRatingCount, photos, recommendationTier, Collections.emptyList(),
                     hasVerifiedMenu(menus) ? "VERIFIED_MENU" : "GENERAL_DISCOVERY", Collections.emptyList());
         }
+        boolean hasBrandStandardMenus() {
+            for (Menu menu : menus) if (menu.brandStandard()) return true;
+            return false;
+        }
         static Place parse(JsonObject object) {
             String name = value(object, "name"); if (name.isEmpty()) return null;
             List<Attribution> attributions = new ArrayList<>();
@@ -1944,7 +1955,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     }
 
     static final class Menu {
-        final String menuId, name, portion, portionStatus, nutritionStatus, sourceUrl, nutritionSourceUrl, checkedAt, expiresAt, comparisonRef, useBasis;
+        final String menuId, name, portion, portionStatus, nutritionStatus, sourceUrl, nutritionSourceUrl, checkedAt, expiresAt, comparisonRef, useBasis, menuScope, brandId;
         final double calories, carbohydrate, protein, fat;
         final boolean developmentPreview;
         final List<String> reasons;
@@ -1956,12 +1967,22 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             JsonElement suppliedUseBasis = data.get("useBasis");
             useBasis = suppliedUseBasis != null && suppliedUseBasis.isJsonPrimitive() && suppliedUseBasis.getAsJsonPrimitive().isString()
                     ? suppliedUseBasis.getAsString() : "";
+            // Missing scope is the pre-existing exact-branch contract. An explicit new scope
+            // must be recognized, and a standard-brand menu needs its reviewed catalogue ID.
+            JsonElement suppliedScope = data.get("menuScope");
+            menuScope = !data.has("menuScope") ? "BRANCH_REVIEWED"
+                    : suppliedScope != null && suppliedScope.isJsonPrimitive() && suppliedScope.getAsJsonPrimitive().isString()
+                    ? suppliedScope.getAsString() : "";
+            JsonElement suppliedBrand = data.get("brandId");
+            brandId = suppliedBrand != null && suppliedBrand.isJsonPrimitive() && suppliedBrand.getAsJsonPrimitive().isString()
+                    ? suppliedBrand.getAsString() : "";
             // Display the server marker in every build; hiding it in release would mislabel draft facts.
             developmentPreview = Boolean.TRUE.equals(bool(data, "developmentPreview")) || "DEVELOPMENT_PREVIEW".equals(useBasis);
             String suppliedRef = textual(data, "comparisonRef");
             // Missing fields retain legacy behavior. An explicit unsupported use scope never
             // grants comparison eligibility, even if an otherwise valid reference is supplied.
-            boolean comparisonUseAllowed = !data.has("useBasis") || "APPROVED_SOURCE".equals(useBasis) || publicFactsOnly();
+            boolean comparisonUseAllowed = (!data.has("useBasis") || "APPROVED_SOURCE".equals(useBasis) || publicFactsOnly())
+                    && knownMenuScope();
             comparisonRef = !developmentPreview && comparisonUseAllowed && suppliedRef.matches("[0-9a-f]{64}") ? suppliedRef : "";
             String safe = MenuSourceLinks.safeUrl(value(data, "sourceUrl")); sourceUrl = safe == null ? "" : safe;
             // An explicit null is unpublished, not an invalid menu. Only absent fields use the legacy source.
@@ -1973,7 +1994,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             checkedAt = value(data, "checkedAt"); expiresAt = value(data, "expiresAt");
             // Public facts do not authorize reproducing source prose. Generated comparison
             // explanations remain separate in MenuComparisonRanking, never in official facts.
-            reasons = publicFactsOnly() ? Collections.emptyList() : strings(data, "reasons");
+            reasons = publicFactsOnly() || brandStandard() ? Collections.emptyList() : strings(data, "reasons");
             boolean hasNutrition = "SOURCE_REPORTED".equals(nutritionStatus) || "PARTIAL".equals(nutritionStatus);
             calories = hasNutrition ? nonnegative(data, "calories") : Double.NaN;
             carbohydrate = hasNutrition ? nonnegative(data, "carbohydrate") : Double.NaN;
@@ -1981,10 +2002,14 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             fat = hasNutrition ? nonnegative(data, "fat") : Double.NaN;
         }
         boolean publicFactsOnly() { return "PUBLIC_FACTS_ONLY".equals(useBasis); }
+        boolean brandStandard() { return "BRAND_STANDARD".equals(menuScope); }
+        boolean knownMenuScope() {
+            return "BRANCH_REVIEWED".equals(menuScope) || brandStandard() && brandId.matches("[A-Za-z0-9_.-]{1,80}");
+        }
         boolean completeNutrition() { return Double.isFinite(calories) && Double.isFinite(carbohydrate) && Double.isFinite(protein) && Double.isFinite(fat); }
         boolean hasPublishedNutrition() { return Double.isFinite(calories) || Double.isFinite(carbohydrate) || Double.isFinite(protein) || Double.isFinite(fat); }
         boolean eligibleComparisonRef() {
-            if (developmentPreview || comparisonRef.isEmpty()) return false;
+            if (developmentPreview || comparisonRef.isEmpty() || !knownMenuScope()) return false;
             try { LocalDate today = LocalDate.now(); return !LocalDate.parse(checkedAt).isAfter(today) && !LocalDate.parse(expiresAt).isBefore(today); }
             catch (RuntimeException invalidDate) { return false; }
         }
@@ -2011,6 +2036,11 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 if (!textual(data, "portion").isEmpty()) return null;
             } else return null;
             Menu menu = new Menu(data);
+            if (!menu.knownMenuScope()) return null;
+            JsonElement suppliedBrand = data.get("brandId");
+            if (suppliedBrand != null && !suppliedBrand.isJsonNull()
+                    && (!suppliedBrand.isJsonPrimitive() || !suppliedBrand.getAsJsonPrimitive().isString()
+                    || !menu.brandId.matches("[A-Za-z0-9_.-]{1,80}"))) return null;
             if (menu.sourceUrl.isEmpty() || menu.nutritionSourceUrl == null) return null;
             try {
                 LocalDate checked = LocalDate.parse(menu.checkedAt), expires = LocalDate.parse(menu.expiresAt), today = LocalDate.now();

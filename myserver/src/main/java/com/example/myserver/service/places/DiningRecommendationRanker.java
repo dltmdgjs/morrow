@@ -19,7 +19,7 @@ import java.util.Locale;
 import java.util.Map;
 import org.springframework.stereotype.Component;
 
-/** Explainable product comparisons. Never infers menus/nutrition from names or Google types. */
+/** Own-source product comparisons. Literal brand lookup never invents facts or confirms branch sales. */
 @Component
 public class DiningRecommendationRanker {
     private static final int DISTANCE_BAND_METERS = 250;
@@ -43,7 +43,7 @@ public class DiningRecommendationRanker {
 
     /**
      * Apply an upstream validated own-record/menu selection locally. The model never sees these
-     * restaurant identities. Re-resolve each menu against its exact branch before publishing;
+     * restaurant identities. Re-resolve each menu against its reviewed applicability scope before publishing;
      * missing nutrition stays unknown and never produces a numerical restaurant health score.
      */
     public NearbyRecommendationsResponse rankWithPersonalization(NearbyRestaurantsResponse places,
@@ -63,7 +63,7 @@ public class DiningRecommendationRanker {
         List<RestaurantRecommendation> refreshedCards = new ArrayList<>();
         for (var card : all.restaurants()) {
             // Catalog filtering also checks its current clock, including expiry during provider I/O.
-            var currentMenus = catalog.find(card.placeId()).stream()
+            var currentMenus = OfficialMenuCatalog.menusFor(catalog, card.placeId(), card.name()).stream()
                     .filter(menu -> card.placeId().equals(menu.placeId())
                             && !context.asOfDate().isBefore(menu.checkedAt())
                             && !context.asOfDate().isAfter(menu.expiresAt()))
@@ -75,24 +75,27 @@ public class DiningRecommendationRanker {
         Map<String, RestaurantRecommendation> promoted = new LinkedHashMap<>();
         LinkedHashSet<String> validRefs = new LinkedHashSet<>();
         for (var selection : selections.values()) {
-            for (var card : refreshedCards) {
-                var menus = branchMenus.get(card.placeId());
-                if (menus.stream().noneMatch(menu -> selection.comparisonRef().equals(OfficialMenuCatalog.comparisonRef(menu)))) continue;
-                validRefs.add(selection.comparisonRef());
-                if (promoted.containsKey(card.placeId())) continue;
-                List<Entry> selectedMenus = new ArrayList<>();
-                for (String ref : selections.keySet()) {
-                    menus.stream().filter(menu -> ref.equals(OfficialMenuCatalog.comparisonRef(menu)))
-                            .forEach(menu -> { if (!selectedMenus.contains(menu)) selectedMenus.add(menu); });
-                }
-                menus.stream().filter(menu -> !selectedMenus.contains(menu)).forEach(selectedMenus::add);
-                promoted.put(card.placeId(), new RestaurantRecommendation(card.placeId(), card.name(), card.address(),
-                        card.latitude(), card.longitude(), card.distanceMeters(), card.googleMapsUri(), card.attributions(),
-                        card.types(), card.typeHints(), "AVAILABLE", card.menuGuide(),
-                        selectedMenus.stream().limit(3).map(DiningRecommendationRanker::discoveryMenu).toList(),
-                        card.rating(), card.userRatingCount(), card.photos(), "RECORD_MENU_GUIDANCE",
-                        selection.reasons(), "RECORD_MENU_GUIDANCE", card.orderingTips()));
+            // Shared franchise facts must not promote every linked branch. Pick one closest valid
+            // branch per selected menu; equal distances keep the existing discovery order.
+            var card = refreshedCards.stream().filter(value -> branchMenus.get(value.placeId()).stream()
+                    .anyMatch(menu -> selection.comparisonRef().equals(OfficialMenuCatalog.comparisonRef(menu))))
+                    .min(Comparator.comparingLong(RestaurantRecommendation::distanceMeters)).orElse(null);
+            if (card == null) continue;
+            validRefs.add(selection.comparisonRef());
+            if (promoted.containsKey(card.placeId())) continue;
+            var menus = branchMenus.get(card.placeId());
+            List<Entry> selectedMenus = new ArrayList<>();
+            for (String ref : selections.keySet()) {
+                menus.stream().filter(menu -> ref.equals(OfficialMenuCatalog.comparisonRef(menu)))
+                        .forEach(menu -> { if (!selectedMenus.contains(menu)) selectedMenus.add(menu); });
             }
+            menus.stream().filter(menu -> !selectedMenus.contains(menu)).forEach(selectedMenus::add);
+            promoted.put(card.placeId(), new RestaurantRecommendation(card.placeId(), card.name(), card.address(),
+                    card.latitude(), card.longitude(), card.distanceMeters(), card.googleMapsUri(), card.attributions(),
+                    card.types(), card.typeHints(), "AVAILABLE", card.menuGuide(),
+                    selectedMenus.stream().limit(3).map(DiningRecommendationRanker::discoveryMenu).toList(),
+                    card.rating(), card.userRatingCount(), card.photos(), "RECORD_MENU_GUIDANCE",
+                    selection.reasons(), "RECORD_MENU_GUIDANCE", card.orderingTips()));
         }
         if (promoted.isEmpty()) return withComparison(rankWithMealGuidance(places, context, guidance),
                 MenuComparisonResponse.empty("NO_ELIGIBLE_MENUS", comparison.inputMenuCount()));
@@ -106,9 +109,10 @@ public class DiningRecommendationRanker {
                         .filter(selection -> validRefs.contains(selection.comparisonRef()) && publishedRefs.contains(selection.comparisonRef())).toList());
         List<String> criteria = List.of(
                 "목표·식사·운동 기록과 확인된 메뉴를 함께 살펴본 선택지를 먼저 보여드려요. 식당의 건강 점수 순위는 아니에요.",
+                "같은 확인 메뉴 정보가 연결된 식당은 가장 가까운 한 곳만 우선하고, 다른 식당도 일반 탐색에 남겨요. 지점별 판매 메뉴는 다를 수 있어요.",
                 "영양정보가 없는 확인 메뉴도 메뉴명 기준으로 비교하며, 미공개 영양값·재료·조리법은 만들어내지 않아요.",
                 "개인화 선택 뒤의 식당은 기존 식사 방향·거리·평점 탐색 순서를 유지하고, 메뉴 미확인 식당도 살펴볼 수 있어요.",
-                "메뉴 출처·지점 연결·유효기간을 다시 확인한 뒤 최대 20곳을 표시해요. 매장의 현재 판매 여부는 확인해 주세요.",
+                "메뉴 출처·적용 범위·유효기간을 다시 확인한 뒤 최대 20곳을 표시해요. 매장의 현재 판매 여부는 확인해 주세요.",
                 "Google 식당·사진·리뷰·현재 위치는 메뉴 비교 AI에 보내거나 캐시하지 않아요.");
         int verifiedCount = (int) published.stream().filter(card -> card.recommendedMenus().stream().anyMatch(menu -> !menu.developmentPreview())).count();
         int comparedCount = (int) published.stream().filter(card -> "RECORD_MENU_GUIDANCE".equals(card.recommendationBasis())).count();
@@ -131,7 +135,7 @@ public class DiningRecommendationRanker {
                 ? List.of("선택한 반경 안에서 찾은 식당이에요. 사진·거리·평점을 참고해 살펴보세요.") : card.recommendationReasons();
         return new RestaurantRecommendation(card.placeId(), card.name(), card.address(), card.latitude(), card.longitude(),
                 card.distanceMeters(), card.googleMapsUri(), card.attributions(), card.types(), card.typeHints(),
-                menus.isEmpty() ? "UNAVAILABLE" : "AVAILABLE", menus.isEmpty() ? "" : card.menuGuide(), menus,
+                menus.isEmpty() ? "UNAVAILABLE" : "AVAILABLE", menus.isEmpty() ? "" : scopeGuide(menus, card.menuGuide()), menus,
                 card.rating(), card.userRatingCount(), card.photos(), tier, reasons, basis, card.orderingTips());
     }
 
@@ -173,7 +177,7 @@ public class DiningRecommendationRanker {
                     direction == null ? List.of() : MealGuidanceDirections.ALL.get(direction.id()).orderingTips()));
         }
         List<String> criteria = List.of("내 목표와 기록에서 고른 식사 방향에 관련된 Google 식당 유형을 먼저 보여드려요. 건강 점수 순위는 아니에요.",
-                "관련 유형이 3곳 미만이면 같은 위치·반경으로 유형 검색을 한 번 더 해요. Google 검색은 최대 두 번이에요.",
+                "관련 유형이 3곳 미만이거나, 메뉴 비교에 동의했고 비교 가능한 메뉴를 찾지 못하면 같은 위치·반경으로 관련 유형을 한 번 더 찾아요. Google 검색은 최대 두 번이에요.",
                 "같은 그룹에서는 250m 거리 구간과 평가 수를 반영한 평점·거리를 비교하고, 가능하면 같은 유형이 세 번 연속 나오지 않도록 섞어요.",
                 "미확인 업종도 일반 탐색으로 남겨요. 실제 메뉴와 미공개 영양값을 만들어내지 않아요.",
                 "Google 식당·사진·리뷰·현재 위치는 식사 방향 AI에 보내거나 캐시하지 않아요.");
@@ -232,7 +236,7 @@ public class DiningRecommendationRanker {
         List<RestaurantRecommendation> restaurants = new ArrayList<>();
         boolean anyPreview = false;
         for (var place : places.restaurants().stream().limit(candidateLimit).toList()) {
-            List<MenuRecommendation> menus = catalog.find(place.placeId()).stream()
+            List<MenuRecommendation> menus = OfficialMenuCatalog.menusFor(catalog, place.placeId(), place.name()).stream()
                     .sorted(Comparator.comparing(Entry::menuId)).limit(3)
                     .map(DiningRecommendationRanker::discoveryMenu).toList();
             boolean preview = menus.stream().anyMatch(MenuRecommendation::developmentPreview);
@@ -251,7 +255,7 @@ public class DiningRecommendationRanker {
                     types, hints, menus.isEmpty() ? "UNAVAILABLE" : "AVAILABLE",
                     menus.isEmpty() ? "확인된 메뉴가 아직 없어요. 식당의 공식 메뉴를 확인해 주세요."
                             : preview ? "개발용 · 사용 검토 중인 브랜드 표준 메뉴예요. 매장의 현재 판매 여부는 확인해 주세요."
-                            : "공식 메뉴 정보예요. 제공량·확인일과 매장의 현재 판매 여부를 함께 확인해 주세요.",
+                            : scopeGuide(menus, "공식 메뉴 정보예요. 제공량·확인일과 매장의 현재 판매 여부를 함께 확인해 주세요."),
                     menus, validRating(place.rating()) ? place.rating() : null,
                     place.userRatingCount() != null && place.userRatingCount() >= 0 ? place.userRatingCount() : null,
                     place.photos() == null ? List.of() : List.copyOf(place.photos()),
@@ -260,7 +264,7 @@ public class DiningRecommendationRanker {
         List<String> criteria = new ArrayList<>();
         criteria.add("선택한 반경 안에서 Google 인기순 검색 결과를 최대 20곳까지 가져와 반환 순서를 유지해요. 반경 내 모든 식당을 조회한 결과는 아니에요.");
         criteria.add("식당 순서는 건강 점수나 목표·기록 기반 적합도 순위가 아니에요. 평점·사진·업종으로 영양정보를 추정하지 않아요.");
-        criteria.add("공식 메뉴는 식당 식별자와 출처가 확인된 자료만 연결하고, 미공개 영양값은 비워 둬요. 표시 메뉴 순서는 개인화 순위가 아니에요.");
+        criteria.add("정확한 지점 자료를 먼저 연결하고, 없으면 별도 검수된 브랜드 공식 표준 메뉴를 참고해요. 지점 별로 메뉴가 상이할 수 있습니다. 미공개 영양값은 비워 둬요. 표시 메뉴 순서는 개인화 순위가 아니에요.");
         criteria.add("목표·기록과의 메뉴 비교는 별도 요청으로 진행해요. Google 식당 정보는 메뉴 비교 AI에 보내지 않아요.");
         if (anyPreview) criteria.add("개발용 미리보기에는 자료 사용 검토 중인 공식 사실이 포함돼요. 공개 서비스 사용 승인을 의미하지 않아요.");
         int menuRestaurantCount = (int) restaurants.stream().filter(place -> !place.recommendedMenus().isEmpty()).count();
@@ -279,14 +283,23 @@ public class DiningRecommendationRanker {
         boolean anyNutrition = menu.calories() != null || menu.carbohydrate() != null || menu.protein() != null || menu.fat() != null;
         return new MenuRecommendation(menu.menuId(), menu.name(), menu.portion(), menu.calories(), menu.carbohydrate(),
                 menu.protein(), menu.fat(), complete ? "SOURCE_REPORTED" : anyNutrition ? "PARTIAL" : "UNAVAILABLE",
-                menu.sourceUrl(), menu.checkedAt(), menu.expiresAt(), "PUBLIC_FACTS_ONLY".equals(menu.useBasis()) ? List.of() : List.copyOf(reasons), menu.portionStatus(),
-                menu.nutritionSourceUrl(), menu.developmentPreview(), OfficialMenuCatalog.comparisonRef(menu), menu.useBasis());
+                menu.sourceUrl(), menu.checkedAt(), menu.expiresAt(), factOnlyReasons(menu) ? List.of() : List.copyOf(reasons), menu.portionStatus(),
+                menu.nutritionSourceUrl(), menu.developmentPreview(), OfficialMenuCatalog.comparisonRef(menu), menu.useBasis(), menu.menuScope(), menu.brandId());
+    }
+
+    private static boolean factOnlyReasons(Entry menu) {
+        return "PUBLIC_FACTS_ONLY".equals(menu.useBasis()) || "BRAND_STANDARD".equals(menu.menuScope());
+    }
+
+    private static String scopeGuide(List<MenuRecommendation> menus, String branchGuide) {
+        return menus.stream().anyMatch(menu -> "BRAND_STANDARD".equals(menu.menuScope()))
+                ? "브랜드 공식 표준 메뉴 · 지점 별로 메뉴가 상이할 수 있습니다." : branchGuide;
     }
 
     public NearbyRecommendationsResponse rank(NearbyRestaurantsResponse places, Personalization context) {
         List<RankedRestaurant> ranked = new ArrayList<>();
         for (var place : places.restaurants()) {
-            List<RankedMenu> menus = catalog.find(place.placeId()).stream().map(menu -> compare(menu, context))
+            List<RankedMenu> menus = OfficialMenuCatalog.menusFor(catalog, place.placeId(), place.name()).stream().map(menu -> compare(menu, context))
                     .sorted(Comparator.comparing((RankedMenu menu) -> menu.score() == null)
                             .thenComparing(menu -> menu.score() == null ? Double.POSITIVE_INFINITY : menu.score())
                             .thenComparing(menu -> menu.response().menuId())).toList();
@@ -305,7 +318,8 @@ public class DiningRecommendationRanker {
                     types, List.copyOf(hints), menus.isEmpty() ? "UNAVAILABLE" : "AVAILABLE",
                     menus.isEmpty() ? "메뉴 출처가 아직 확인되지 않았어요. 식당의 공식 메뉴를 확인하면 음식과 영양 정보를 함께 비교할 수 있어요."
                             : preview ? "개발용 메뉴 미리보기예요. 자료 사용 검토 중이며 공개 서비스에 승인된 자료가 아니에요. 현재 판매 여부는 식당에서 확인해 주세요."
-                            : "공식 출처와 해당 식당을 확인한 메뉴예요. 제공량·확인일과 현재 판매 여부를 함께 확인해 주세요.",
+                            : scopeGuide(menus.stream().map(RankedMenu::response).toList(),
+                                    "공식 출처와 해당 식당을 확인한 메뉴예요. 제공량·확인일과 현재 판매 여부를 함께 확인해 주세요."),
                     menus.stream().limit(3).map(RankedMenu::response).toList(), validRating(place.rating()) ? place.rating() : null,
                     place.userRatingCount() != null && place.userRatingCount() >= 0 ? place.userRatingCount() : null,
                     place.photos() == null ? List.of() : List.copyOf(place.photos()), tier,
@@ -374,8 +388,8 @@ public class DiningRecommendationRanker {
         } else reasons.add("저장 목표, 공식 열량 또는 제공량 기준이 확인되지 않아 개인화 순위 비교 없이 공식 메뉴 정보만 보여드려요.");
         return new RankedMenu(new MenuRecommendation(menu.menuId(), menu.name(), menu.portion(), menu.calories(),
                 menu.carbohydrate(), menu.protein(), menu.fat(), complete ? "SOURCE_REPORTED" : anyNutrition ? "PARTIAL" : "UNAVAILABLE",
-                menu.sourceUrl(), menu.checkedAt(), menu.expiresAt(), "PUBLIC_FACTS_ONLY".equals(menu.useBasis()) ? List.of() : List.copyOf(reasons), menu.portionStatus(), menu.nutritionSourceUrl(),
-                menu.developmentPreview(), null, menu.useBasis()), score);
+                menu.sourceUrl(), menu.checkedAt(), menu.expiresAt(), factOnlyReasons(menu) ? List.of() : List.copyOf(reasons), menu.portionStatus(), menu.nutritionSourceUrl(),
+                menu.developmentPreview(), null, menu.useBasis(), menu.menuScope(), menu.brandId()), score);
     }
 
     private static double[] observedMacros(Personalization context) {

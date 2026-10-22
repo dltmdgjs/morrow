@@ -20,6 +20,11 @@ public record MenuComparisonInput(Integer savedDailyCalorieGoal, RecordSummary t
     public record RecentSummary(int windowDays, int foodRecordedDays, BigDecimal caloriesPerRecordedDay,
             BigDecimal carbohydratePerRecordedDay, BigDecimal proteinPerRecordedDay, BigDecimal fatPerRecordedDay) {}
     public record Menu(String optionId, String officialName, String portion, BigDecimal calories,
-            BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat, String comparisonMode) {}
+            BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat, String comparisonMode, String menuScope) {
+        public Menu(String optionId, String officialName, String portion, BigDecimal calories,
+                BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat, String comparisonMode) {
+            this(optionId, officialName, portion, calories, carbohydrate, protein, fat, comparisonMode, "BRANCH_REVIEWED");
+        }
+    }
     public record Evidence(String id, String optionId, String text) {}
 }

@@ -30,7 +30,10 @@ public class NearbyRecommendationService {
         var original = places.searchRecommendationCandidates(location); // Google never receives health/consent.
         var types = MealGuidanceService.searchTypes(mealGuidance);
         var results = original;
-        if (!types.isEmpty() && original.restaurants().stream().filter(place -> matches(place.types(), types)).count() < 3) {
+        boolean missingMenuCandidate = menuPersonalization != null
+                && menuPersonalization.needsMenuDiscovery(request.mealGuidanceConsentVersion(), context, original);
+        if (!types.isEmpty() && (original.restaurants().stream().filter(place -> matches(place.types(), types)).count() < 3
+                || missingMenuCandidate)) {
             try {
                 var related = places.searchRelatedRecommendationCandidates(location, types);
                 var unique = new LinkedHashMap<String, com.example.myserver.dto.places.NearbyRestaurantsResponse.Restaurant>();
