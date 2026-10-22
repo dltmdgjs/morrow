@@ -133,6 +133,8 @@ public class MenuComparisonService {
             parser.enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
             root = json.readTree(parser);
             if (parser.nextToken() != null) invalid();
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalidJson) {
+            throw DiningAiDiagnostics.validation(DiningAiDiagnostics.Reason.RESPONSE_FORMAT);
         }
         exactFields(root, Set.of("selections"));
         JsonNode selections = root.get("selections");
@@ -209,6 +211,6 @@ public class MenuComparisonService {
     }
     private static String string(JsonNode node) { if (node == null || !node.isTextual()) invalid(); return node.asText(); }
     private static String label(BigDecimal number) { return number.stripTrailingZeros().toPlainString(); }
-    private static void invalid() { throw new IllegalArgumentException("Unverified menu comparison"); }
+    private static void invalid() { throw DiningAiDiagnostics.validation(DiningAiDiagnostics.Reason.RESPONSE_SHAPE); }
     private static void invalid(DiningAiDiagnostics.Reason reason) { throw DiningAiDiagnostics.validation(reason); }
 }

@@ -68,27 +68,51 @@ class SpringAiMenuComparisonGeneratorTest {
         assertThat(focusEnum(capture.getAllValues().get(4))).doesNotContain("MENU_VARIETY", "EXERCISE_MEAL");
     }
 
-    @Test void relationshipSchemaAllowsOnlySuppliedCodesAndActualJsonNullWithoutFreeProse() throws Exception {
-        var base = input();
-        var choice = new MenuComparisonInput.RationaleChoice("M1_R_CALORIE_PLAN_FIT", "M1", "CALORIE_PLAN_FIT",
-                List.of("C_GOAL", "M1_CALORIES"), null);
-        var enriched = new MenuComparisonInput(base.savedDailyCalorieGoal(), base.today(), base.recent(), base.menus(),
-                base.evidence(), null, null, List.of(choice));
+    @Test void relationshipSchemaExposesOnlyAtomicServerOwnedSelectorsNotIndependentFieldEnums() throws Exception {
+        var enriched = relationshipInput();
         JsonNode schema = json.readTree(generator.selectionSchema(enriched));
-        var property = schema.at("/properties/selections/items/properties/rationaleId");
-        assertThat(property.path("type")).extracting(JsonNode::asText).containsExactly("string", "null");
-        assertThat(property.path("enum")).hasSize(2);
-        assertThat(property.path("enum").get(0).asText()).isEqualTo(choice.rationaleId());
-        assertThat(property.path("enum").get(1).isNull()).isTrue();
+        var property = schema.at("/properties/selections/items/properties/selectionId");
+        assertThat(property.path("type").asText()).isEqualTo("string");
+        assertThat(property.path("enum")).extracting(JsonNode::asText).containsExactlyInAnyOrderElementsOf(
+                enriched.rationaleChoices().stream().map(MenuComparisonInput.RationaleChoice::rationaleId).toList());
         assertThat(schema.at("/properties/selections/items/required")).extracting(JsonNode::asText)
-                .containsExactlyInAnyOrder("optionId", "evidenceIds", "focus", "rationaleId");
-        assertThat(schema.at("/properties/selections/items/properties").size()).isEqualTo(4);
-        assertThat(SpringAiMenuComparisonGenerator.SYSTEM).contains("WHY this option", "ALL its requiredEvidenceIds",
+                .containsExactly("selectionId");
+        assertThat(schema.at("/properties/selections/items/properties").size()).isEqualTo(1);
+        assertThat(schema.toString()).doesNotContain("PRIVATE", "sourceUrl", "latitude", "memberId", "evidenceIds", "optionId", "focus");
+        assertThat(SpringAiMenuComparisonGenerator.SYSTEM).contains("WHY this option", "ALL its requiredEvidenceIds", "Never return null",
                 "not a medical deficiency", "not permission to eat or skip", "No useful grounded relationship means return empty");
         assertThat(SpringAiMenuComparisonGenerator.SYSTEM).contains("ACTIVITY_CALORIE_PLAN", "C_EXERCISES for today's activity or C_PREVIOUS_DAY for yesterday's activity",
                 "Never subtract", "add it to the saved goal", "recorded burn estimate (which may be unknown)");
         assertThat(SpringAiMenuComparisonGenerator.SYSTEM).contains("recordContext.previousDay", "never combine day totals",
                 "PREVIOUS_DAY_PROTEIN_PLAN", "PREVIOUS_DAY_VARIETY", "moves arithmetic/caveats into details");
+        assertThat(SpringAiMenuComparisonGenerator.SYSTEM).contains("The server restores its exact option", "return only its supplied selectionId")
+                .doesNotContain("Return JSON only, selections with optionId", "rationaleId may be null");
+    }
+
+    @Test void compactProviderChoiceIsExpandedBeforeTheUnchangedFactValidatorReceivesIt() throws Exception {
+        var enriched = relationshipInput();
+        String selected = "M1_R_PROTEIN_PLAN_PROGRESS";
+        when(bounded.chatCompletionStream(any())).thenReturn(Flux.just(chunk(
+                "{\"selections\":[{\"selectionId\":\"" + selected + "\"}]}", null, "stop")));
+        var output = json.readTree(generator.generate(enriched)).path("selections").get(0);
+        assertThat(output.path("optionId").asText()).isEqualTo("M1");
+        assertThat(output.path("focus").asText()).isEqualTo("PROTEIN");
+        assertThat(output.path("rationaleId").asText()).isEqualTo(selected);
+        assertThat(output.path("evidenceIds")).extracting(JsonNode::asText)
+                .containsExactly("C_COMPOSITION", "C_PROTEIN_PLAN", "M1_PROTEIN");
+        var request = org.mockito.ArgumentCaptor.forClass(OpenAiApi.ChatCompletionRequest.class);
+        verify(bounded, times(1)).chatCompletionStream(request.capture());
+        assertThat(request.getValue().messages().get(0).content()).isEqualTo(SpringAiMenuComparisonGenerator.SYSTEM);
+        assertThat(request.getValue().model()).isEqualTo("existing-configured-model");
+        assertThat(request.getValue().store()).isFalse(); assertThat(request.getValue().tools()).isNull();
+    }
+
+    @Test void malformedCompactOutputFailsClosedWithOneAttemptAndNoProviderBodyInException() throws Exception {
+        when(bounded.chatCompletionStream(any())).thenReturn(Flux.just(chunk(
+                "{\"selections\":[{\"selectionId\":\"PRIVATE_UNKNOWN_CODE\"}]}", null, "stop")));
+        assertThatThrownBy(() -> generator.generate(relationshipInput())).hasMessage("Menu comparison unavailable").hasNoCause()
+                .satisfies(failure -> assertThat(DiningAiDiagnostics.reason(failure)).isEqualTo(DiningAiDiagnostics.Reason.RATIONALE_REFERENCE));
+        verify(bounded, times(1)).chatCompletionStream(any());
     }
 
     @Test void malformedOrUnownedRelationshipChoicesFailBeforeSendingAnyProviderRequest() {
@@ -181,6 +205,19 @@ class SpringAiMenuComparisonGeneratorTest {
                 food ? 1 : 0, false, exercise ? List.of(new ExerciseObservation(0, "PRIVATE_OWN_EXERCISE", 30, 240, null)) : List.of(),
                 exercise ? 1 : 0, false, List.of());
         return new MenuComparisonInput(base.savedDailyCalorieGoal(), base.today(), base.recent(), base.menus(), List.copyOf(facts), details, "LOSE");
+    }
+    private static MenuComparisonInput relationshipInput() {
+        var base = recordInput(true, false);
+        var facts = new ArrayList<>(base.evidence());
+        facts.add(new MenuComparisonInput.Evidence("C_TODAY", "", "Synthetic today"));
+        facts.add(new MenuComparisonInput.Evidence("C_COMPOSITION", "", "Synthetic composition"));
+        var original = base.recordContext();
+        var context = new DiningRecordContext(new DailyTargets("SAVED_GOAL_50_20_30", 2000,
+                new BigDecimal("250"), new BigDecimal("100"), new BigDecimal("66.7")), original.foodRecords(),
+                original.foodRecordCount(), false, original.exerciseRecords(), 0, false, List.of());
+        return MenuRecommendationRationales.enrich(new MenuComparisonInput(2000,
+                new MenuComparisonInput.RecordSummary(true, 1, 700L, new BigDecimal("80"), new BigDecimal("20"), new BigDecimal("20")),
+                base.recent(), base.menus(), List.copyOf(facts), context, "LOSE"));
     }
     private void assertSchemaForInput(JsonNode schema, MenuComparisonInput input) {
         assertThat(schema.at("/properties/selections/maxItems").asInt()).isEqualTo(3);
