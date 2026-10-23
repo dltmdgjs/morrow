@@ -109,16 +109,15 @@ public final class NearbySwipeCardsTest {
         }
     }
 
-    @Test public void draggingAClickableDetailsButtonCancelsTheClickButAnOrdinaryTapStillWorks() {
+    @Test public void draggingAClickableSourceButtonCancelsTheClickButAnOrdinaryTapStillWorks() {
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(3)) {
-            Matcher<View> details = allOf(withText("추천 이유 더 보기"), isClickable());
-            onView(details).perform(scrollTo(), revealPhysicalTarget(), measuredSwipe(true, false));
+            Matcher<View> details = allOf(withTagValue(is((Object) "restaurant-menu-source-nutrition")), isClickable());
+            onView(details).perform(scrollTo(), revealPhysicalTarget(), measuredSwipe(true, false, true));
             assertSelected(host, 1, 3);
-            onView(withText("추천 이유 · " + NAMES[0])).check(doesNotExist());
-            onView(withText("추천 이유 · " + NAMES[1])).check(doesNotExist());
+            onView(withText("외부 메뉴 정보 열기")).check(doesNotExist());
             onView(details).perform(scrollTo(), revealPhysicalTarget(), click());
-            onView(withText("추천 이유 · " + NAMES[1])).inRoot(isDialog()).check(matches(isDisplayed()));
-            onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
+            onView(withText("외부 메뉴 정보 열기")).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(scrollTo(), click());
             assertSelected(host, 1, 3);
             assertStillLocal(host);
         }
@@ -304,6 +303,10 @@ public final class NearbySwipeCardsTest {
     }
 
     private static ViewAction measuredSwipe(boolean next, boolean vertical) {
+        return measuredSwipe(next, vertical, false);
+    }
+
+    private static ViewAction measuredSwipe(boolean next, boolean vertical, boolean crossCard) {
         return new ViewAction() {
             @Override public Matcher<View> getConstraints() { return isDisplayed(); }
             @Override public String getDescription() { return vertical ? "drag vertically through visible synthetic card details" : "swipe through the physically visible restaurant card area"; }
@@ -322,7 +325,18 @@ public final class NearbySwipeCardsTest {
                                 + ", window=" + window + ", scrollY=" + scroll.getScrollY(),
                         area.width() > 40 && area.height() > 10);
                 float fromX = vertical ? area.exactCenterX() : area.left + area.width() * (next ? .82f : .18f);
-                float toX = vertical ? fromX : area.left + area.width() * (next ? .18f : .82f);
+                Rect destination = area;
+                if (crossCard) {
+                    View card = tagged(view.getRootView(), "restaurant-swipe-card"); assertNotNull(card);
+                    destination = screenBounds(card);
+                    assertTrue(destination.intersect(contentViewport(view)));
+                    destination.inset(DesignUi.dp(view.getContext(), 5), 0);
+                }
+                // A half-width source action is narrower than the deck's swipe threshold.
+                // Start on the real control and continue across the card, as a user would.
+                float toX = vertical ? fromX : destination.left + destination.width() * (next ? .18f : .82f);
+                if (crossCard) assertTrue("The physical gesture must cross the existing deck threshold",
+                        Math.abs(fromX - toX) > DesignUi.dp(view.getContext(), 96));
                 float fromY = vertical ? area.top + area.height() * .80f : area.exactCenterY();
                 float toY = vertical ? area.top + area.height() * .25f : fromY;
                 new GeneralSwipeAction(Swipe.SLOW, ignored -> new float[]{fromX, fromY}, ignored -> new float[]{toX, toY}, Press.FINGER).perform(controller, view);

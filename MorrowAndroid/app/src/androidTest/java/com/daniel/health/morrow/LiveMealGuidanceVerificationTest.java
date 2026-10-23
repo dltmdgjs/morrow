@@ -130,7 +130,8 @@ public final class LiveMealGuidanceVerificationTest {
             checkpoint = "FIRST_GUIDANCE";
             Snapshot first = awaitResult(0);
             searches.add(first.safeReport("INITIAL"));
-            capture("restaurant-meal-guidance", "live-meal-guidance-ready.png");
+            assertCompactResultSurface();
+            capture("restaurant-map-section", "live-meal-guidance-ready.png");
             requireReady(first);
             if (first.relatedCount > 0) selectRelatedCardAndCapture();
             else capture("restaurant-swipe-card", "live-meal-guidance-card.png");
@@ -155,6 +156,7 @@ public final class LiveMealGuidanceVerificationTest {
             Snapshot widened = awaitResult(revision);
             searches.add(widened.safeReport("RADIUS_CHANGE"));
             requireReady(widened);
+            assertCompactResultSurface();
             assertEquals("The selected radius must reach the real request", targetRadius, widened.radiusMeters);
             assertEquals("Radius changes must reuse the same guidance snapshot", first.directionIds, widened.directionIds);
             checkpoint = "REFRESH";
@@ -166,6 +168,7 @@ public final class LiveMealGuidanceVerificationTest {
             Snapshot refreshed = awaitResult(widened.revision);
             searches.add(refreshed.safeReport("REFRESH"));
             requireReady(refreshed);
+            assertCompactResultSurface();
             assertEquals("Refresh must keep the chosen radius", targetRadius, refreshed.radiusMeters);
             assertEquals("Refresh alone must reuse the same guidance snapshot", first.directionIds, refreshed.directionIds);
             checkpoint = "FINAL_SESSION";
@@ -196,7 +199,7 @@ public final class LiveMealGuidanceVerificationTest {
             report.addProperty("lastCheckpoint", checkpoint);
             report.addProperty("unrelatedMainOrLiveOpened", unrelatedActivity.get());
             if (last != null) report.add("lastResult", last.safeReport("LAST_OBSERVED"));
-            if (!passed && host != null) capture("restaurant-meal-guidance", "live-meal-guidance-current.png");
+            if (!passed && host != null) capture("restaurant-map-section", "live-meal-guidance-current.png");
             writeReport();
             ActivityLifecycleMonitorRegistry.getInstance().removeLifecycleCallback(observer);
             // Never explicitly navigate to home/coach. Instrumentation teardown may return to
@@ -237,6 +240,19 @@ public final class LiveMealGuidanceVerificationTest {
         assertTrue("The real provider must return at least one restaurant", value.restaurantCount > 0);
         assertTrue("Guidance needs one or two closed directions", !value.directionIds.isEmpty() && value.directionIds.size() <= 2);
         assertTrue("Every related restaurant must have a factual reason and conditional ordering tip", value.relatedComplete);
+    }
+
+    private void assertCompactResultSurface() {
+        host.onActivity(activity -> {
+            View root = activity.getWindow().getDecorView();
+            assertNotNull("The unified map surface must remain", find(root, view -> "restaurant-map-section".equals(view.getTag())));
+            assertNotNull("The unified card surface must remain", find(root, view -> "restaurant-swipe-card".equals(view.getTag())));
+            assertNull("The removed guidance panel must not return", find(root, view -> "restaurant-meal-guidance".equals(view.getTag())));
+            assertNull("The removed guidance summary must not return", find(root, view -> "restaurant-meal-guidance-summary".equals(view.getTag())));
+            assertNull("Restaurant-level details must not duplicate menu details", find(root, view -> view instanceof TextView
+                    && "추천 이유 더 보기".contentEquals(((TextView) view).getText())));
+        });
+        report.addProperty("redundantGuidancePanelsAbsent", true);
     }
 
     private void selectRelatedCardAndCapture() throws Exception {

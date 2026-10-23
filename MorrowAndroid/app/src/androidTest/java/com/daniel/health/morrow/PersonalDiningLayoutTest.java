@@ -6,10 +6,13 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.os.SystemClock;
+import android.text.Layout;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import androidx.core.view.ViewCompat;
@@ -53,7 +56,7 @@ import static org.junit.Assert.*;
  */
 @RunWith(AndroidJUnit4.class)
 public final class PersonalDiningLayoutTest {
-    private static final String BANNER = "레이아웃 테스트 · 실제 추천 아님";
+    private static final String BANNER = "테스트용 예시 데이터 · 실제 추천 아님";
     private static final String COMPLETE_MENU = "검증용 메뉴 A · 이름이 길어도 정보를 생략하지 않는 화면 예시";
     private static final String PARTIAL_MENU = "검증용 메뉴 B · 일부 영양 정보만 있는 예시";
     private static final String UNKNOWN_MENU = "검증용 메뉴 C · 영양 정보 없음";
@@ -89,7 +92,9 @@ public final class PersonalDiningLayoutTest {
             onView(withText(BANNER)).check(matches(isDisplayed()));
             assertReadable(withText("내 기록 기준"));
             assertReadable(withText("오늘 식사 기록 없음"));
-            assertReadable(withText("주변 식당을 둘러보고 원하는 메뉴를 선택해 보세요."));
+            assertReadable(withText("연결된 공식 메뉴 정보가 없어요."));
+            assertNoShownMatch(withTagValue(is((Object) "restaurant-meal-guidance")));
+            assertNoShownMatch(withText("주변 식당을 둘러보고 원하는 메뉴를 선택해 보세요."));
             onView(withText("Google Maps")).check(matches(isDisplayed()));
             assertNoShownMatch(withText(startsWith("오늘 기록한 식사 0")));
             assertNoShownMatch(withText(startsWith("기록일 평균 0")));
@@ -151,8 +156,8 @@ public final class PersonalDiningLayoutTest {
             assertNoShownMatch(withText("열량 0 kcal"));
 
             navigateCard("이전 식당", "1 / 2");
-            onView(allOf(withText("메뉴 출처 보기"), hasSibling(withText(COMPLETE_MENU))))
-                    .perform(scrollTo(), click());
+            onView(withTagValue(is((Object) "restaurant-menu-source-menu")))
+                    .perform(scrollTo(), revealPhysicalTarget(), click());
             onView(withText("외부 메뉴 정보 열기")).inRoot(isDialog()).check(matches(isDisplayed()));
             onView(withText(containsString("menu.example.invalid"))).inRoot(isDialog()).check(matches(isDisplayed()));
             // Never follow the fixture URL, even though it is deliberately non-resolving.
@@ -233,7 +238,7 @@ public final class PersonalDiningLayoutTest {
         }
     }
 
-    @Test public void legacyOrIdenticalSourcesDoNotAddAnotherSourceButton() {
+    @Test public void identicalUrlsStillHaveOneFooterWithSeparateSourceRoles() {
         JsonObject data = fixture(false);
         JsonObject restaurant = restaurant("fixture-same-source", "검증용 식당 · 동일 출처", 100);
         restaurant.addProperty("menuAvailability", "AVAILABLE");
@@ -245,8 +250,209 @@ public final class PersonalDiningLayoutTest {
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
             assertReadable(withText("검증용 메뉴 · 동일 출처"));
             assertReadable(withText("메뉴 출처 보기"));
-            assertNoShownMatch(withText("영양 정보 출처 보기"));
+            assertReadable(withText("영양 정보 출처 보기"));
+            host.onActivity(activity -> assertSourceFooter(activity, 1, 1));
             assertStillLocal(host);
+        }
+    }
+
+    @Test public void threeMenusHaveOnlyOneHorizontalSourceFooterAtTheEndOfTheRestaurantCard() throws Exception {
+        JsonObject data = fixture(true);
+        JsonObject restaurant = restaurant("fixture-footer", "검증용 식당 · 출처 하단 정리", 100);
+        restaurant.addProperty("menuAvailability", "AVAILABLE");
+        for (int index = 1; index <= 3; index++) {
+            JsonObject entry = menu("footer-" + index, "검증용 메뉴 " + index, "PARTIAL", today);
+            entry.addProperty("protein", index * 10);
+            entry.addProperty("sourceUrl", "https://menu.example.invalid/shared");
+            entry.addProperty("nutritionSourceUrl", "https://nutrition.example.invalid/shared");
+            restaurant.getAsJsonArray("recommendedMenus").add(entry);
+        }
+        JsonObject offscreenMenu = menu("footer-hidden", "표시되지 않는 네 번째 메뉴", "PARTIAL", today);
+        offscreenMenu.addProperty("protein", 25);
+        offscreenMenu.addProperty("sourceUrl", "https://not-rendered.example.invalid/only-fourth");
+        offscreenMenu.addProperty("nutritionSourceUrl", "https://not-rendered.example.invalid/only-fourth-nutrition");
+        restaurant.getAsJsonArray("recommendedMenus").add(offscreenMenu);
+        data.getAsJsonArray("restaurants").add(restaurant);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            host.onActivity(activity -> assertSourceFooter(activity, 1, 1));
+            for (int index = 1; index <= 3; index++) assertReadable(withText("검증용 메뉴 " + index));
+            assertNoShownMatch(withText("표시되지 않는 네 번째 메뉴"));
+            onView(withTagValue(is((Object) "restaurant-menu-source-menu"))).perform(scrollTo(), revealPhysicalTarget(), click());
+            // Three references to one URL must go straight to the existing safe external confirmation.
+            onView(withText("외부 메뉴 정보 열기")).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText(containsString("menu.example.invalid"))).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click());
+            capture(host, "restaurant-source-footer-synthetic.png", withTagValue(is((Object) "restaurant-menu-source-menu")));
+            assertStillLocal(host);
+        }
+    }
+
+    @Test public void explicitNullNutritionSourceAndUnsafeMenuDoNotCreateANutritionSourceButton() {
+        JsonObject data = fixture(false);
+        JsonObject restaurant = restaurant("fixture-safe-footer", "검증용 식당 · 출처 링크 검사", 100);
+        restaurant.addProperty("menuAvailability", "AVAILABLE");
+        JsonObject partial = menu("safe-footer-menu", "검증용 메뉴 · 영양 출처 미공개", "PARTIAL", today);
+        partial.addProperty("protein", 20);
+        partial.add("nutritionSourceUrl", JsonNull.INSTANCE);
+        restaurant.getAsJsonArray("recommendedMenus").add(partial);
+        JsonObject unsafe = partial.deepCopy(); unsafe.addProperty("menuId", "unsafe-footer-menu");
+        unsafe.addProperty("name", "제외되어야 하는 잘못된 영양 링크 메뉴");
+        unsafe.addProperty("nutritionSourceUrl", "javascript:fixtureOnly()");
+        restaurant.getAsJsonArray("recommendedMenus").add(unsafe);
+        data.getAsJsonArray("restaurants").add(restaurant);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            host.onActivity(activity -> assertSourceFooter(activity, 1, 0));
+            assertReadable(withText("검증용 메뉴 · 영양 출처 미공개"));
+            assertNoShownMatch(withText("제외되어야 하는 잘못된 영양 링크 메뉴"));
+            host.onActivity(activity -> assertEquals(1, state(activity).result.places.get(0).menus.size()));
+            assertStillLocal(host);
+        }
+    }
+
+    @Test public void unavailableMenuAvailabilityDoesNotRenderLegacyMenuListOrAnySourceControls() {
+        JsonObject data = fixture(false);
+        JsonObject restaurant = restaurant("fixture-unavailable-legacy-menu", "검증용 식당 · 메뉴 비공개 상태", 100);
+        restaurant.addProperty("menuAvailability", "UNAVAILABLE");
+        JsonObject legacy = menu("legacy-hidden-menu", "숨겨야 하는 구버전 메뉴", "PARTIAL", today);
+        legacy.addProperty("protein", 20);
+        legacy.addProperty("nutritionSourceUrl", "https://nutrition.example.invalid/legacy-hidden");
+        restaurant.getAsJsonArray("recommendedMenus").add(legacy);
+        data.getAsJsonArray("restaurants").add(restaurant);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            assertNoShownMatch(withText("숨겨야 하는 구버전 메뉴"));
+            assertNoShownMatch(withText("메뉴 출처 보기"));
+            assertNoShownMatch(withText("영양 정보 출처 보기"));
+            host.onActivity(activity -> {
+                View root = activity.getWindow().getDecorView();
+                assertEquals("The valid legacy row remains intact in the parsed model", 1, state(activity).result.places.get(0).menus.size());
+                assertNull(root.findViewWithTag("restaurant-menu-sources-footer"));
+                assertNull(root.findViewWithTag("restaurant-menu-source-menu"));
+                assertNull(root.findViewWithTag("restaurant-menu-source-nutrition"));
+            });
+            assertStillLocal(host);
+        }
+    }
+
+    @Test public void multipleSourceUrlsOpenACompactDeduplicatedChooserThenKeepExternalConfirmation() {
+        JsonObject data = fixture(true);
+        JsonObject restaurant = restaurant("fixture-source-choices", "검증용 식당 · 출처 선택", 100);
+        restaurant.addProperty("menuAvailability", "AVAILABLE");
+        for (int index = 1; index <= 3; index++) {
+            JsonObject entry = menu("choice-" + index, "출처 선택 메뉴 " + index, "PARTIAL", today);
+            entry.addProperty("protein", 10);
+            String group = index == 2 ? "second" : "shared";
+            entry.addProperty("sourceUrl", "https://menu.example.invalid/" + group);
+            entry.addProperty("nutritionSourceUrl", "https://nutrition.example.invalid/" + group);
+            restaurant.getAsJsonArray("recommendedMenus").add(entry);
+        }
+        data.getAsJsonArray("restaurants").add(restaurant);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            host.onActivity(activity -> assertSourceFooter(activity, 1, 1));
+            for (String role : new String[]{"menu", "nutrition"}) {
+                String title = role.equals("menu") ? "메뉴 출처 선택" : "영양 정보 출처 선택";
+                String domain = role.equals("menu") ? "menu.example.invalid" : "nutrition.example.invalid";
+                onView(withTagValue(is((Object) ("restaurant-menu-source-" + role)))).perform(scrollTo(), revealPhysicalTarget(), click());
+                onView(withText(title)).inRoot(isDialog()).check(matches(isDisplayed()));
+                onView(withTagValue(is((Object) "choice-index-0"))).inRoot(isDialog())
+                        .check(matches(withContentDescription(allOf(containsString("출처 선택 메뉴 1"), containsString("출처 선택 메뉴 3"), containsString(domain)))));
+                onView(withTagValue(is((Object) "choice-index-1"))).inRoot(isDialog())
+                        .check(matches(withContentDescription(containsString("출처 선택 메뉴 2"))));
+                onView(withTagValue(is((Object) "choice-index-2"))).inRoot(isDialog())
+                        .check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
+                onView(withTagValue(is((Object) "choice-index-0"))).inRoot(isDialog()).perform(scrollTo(), click());
+                onView(withText("외부 메뉴 정보 열기")).inRoot(isDialog()).check(matches(isDisplayed()));
+                onView(withText(containsString(domain))).inRoot(isDialog()).check(matches(isDisplayed()));
+                onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click());
+
+                onView(withTagValue(is((Object) ("restaurant-menu-source-" + role)))).perform(scrollTo(), revealPhysicalTarget(), click());
+                onView(withText(title)).inRoot(isDialog()).check(matches(isDisplayed()));
+                onView(withTagValue(is((Object) "choice-index-1"))).inRoot(isDialog()).perform(scrollTo(), click());
+                onView(withText("외부 메뉴 정보 열기")).inRoot(isDialog()).check(matches(isDisplayed()));
+                onView(withText(containsString(domain))).inRoot(isDialog()).check(matches(isDisplayed()));
+                onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click());
+            }
+            assertStillLocal(host);
+        }
+    }
+
+    @Test public void narrowCardWithOnePointEightTextScaleKeepsBothSourceButtonsEqualAndUnclipped() throws Exception {
+        JsonObject data = fixture(false);
+        JsonObject restaurant = restaurant("fixture-accessible-footer", "검증용 식당 · 큰 글씨 출처", 100);
+        restaurant.addProperty("menuAvailability", "AVAILABLE");
+        JsonObject partial = menu("accessible-footer", "검증용 메뉴 · 큰 글씨", "PARTIAL", today);
+        partial.addProperty("protein", 20);
+        partial.addProperty("nutritionSourceUrl", "https://nutrition.example.invalid/accessible");
+        restaurant.getAsJsonArray("recommendedMenus").add(partial);
+        data.getAsJsonArray("restaurants").add(restaurant);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            host.onActivity(activity -> {
+                View root = activity.getWindow().getDecorView();
+                View deck = root.findViewWithTag("restaurant-swipe-deck"); assertNotNull(deck);
+                ViewGroup.LayoutParams dimensions = deck.getLayoutParams();
+                // 320dp minus the real 24dp page insets. Scale only the fixture's two
+                // labels, never device/application font settings or an authenticated app.
+                dimensions.width = DesignUi.dp(activity, 272); deck.setLayoutParams(dimensions);
+                for (String role : new String[]{"menu", "nutrition"}) {
+                    TextView action = root.findViewWithTag("restaurant-menu-source-" + role);
+                    action.setTextSize(TypedValue.COMPLEX_UNIT_PX, action.getTextSize() * 1.8f);
+                }
+            });
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            onView(withTagValue(is((Object) "restaurant-menu-source-menu"))).perform(scrollTo()).check(matches(isDisplayed()));
+            host.onActivity(activity -> {
+                assertSourceFooter(activity, 1, 1);
+                View root = activity.getWindow().getDecorView();
+                LinearLayout footer = root.findViewWithTag("restaurant-menu-sources-footer");
+                assertTrue(((View) footer.getParent()).getWidth() <= DesignUi.dp(activity, 272));
+                for (int index = 0; index < footer.getChildCount(); index++) {
+                    TextView action = (TextView) footer.getChildAt(index);
+                    Layout layout = action.getLayout(); assertNotNull(layout);
+                    assertTrue("Each action keeps a comfortable touch target", action.getHeight() >= DesignUi.dp(activity, 48));
+                    assertEquals("Every source label character is laid out", action.getText().length(), layout.getLineEnd(layout.getLineCount() - 1));
+                    assertTrue("Wrapped labels fit vertically", layout.getHeight()
+                            <= action.getHeight() - action.getCompoundPaddingTop() - action.getCompoundPaddingBottom() + 1);
+                    int width = action.getWidth() - action.getCompoundPaddingLeft() - action.getCompoundPaddingRight();
+                    for (int line = 0; line < layout.getLineCount(); line++) {
+                        assertEquals("Large source text must not be ellipsized", 0, layout.getEllipsisCount(line));
+                        assertTrue("Each line fits the source action", layout.getLineMax(line) <= width + 1);
+                    }
+                    assertTrue(action.getLeft() >= 0 && action.getRight() <= footer.getWidth());
+                }
+            });
+            capture(host, "restaurant-source-footer-large-text-synthetic.png", withTagValue(is((Object) "restaurant-menu-source-menu")));
+            assertStillLocal(host);
+        }
+    }
+
+    private static void assertSourceFooter(NearbyRestaurantsActivity activity, int menuCount, int nutritionCount) {
+        View root = activity.getWindow().getDecorView();
+        View footer = null, card = null, menu = null, nutrition = null;
+        int footerCount = 0, menus = 0, nutritions = 0;
+        for (View view : views(root)) {
+            if ("restaurant-swipe-card".equals(view.getTag())) card = view;
+            if ("restaurant-menu-sources-footer".equals(view.getTag())) { footer = view; footerCount++; }
+            if ("restaurant-menu-source-menu".equals(view.getTag())) { menu = view; menus++; }
+            if ("restaurant-menu-source-nutrition".equals(view.getTag())) { nutrition = view; nutritions++; }
+        }
+        assertEquals("Sources belong to a single restaurant-level footer", 1, footerCount);
+        assertEquals(menuCount, menus); assertEquals(nutritionCount, nutritions);
+        assertTrue(footer instanceof LinearLayout);
+        assertEquals(LinearLayout.HORIZONTAL, ((LinearLayout) footer).getOrientation());
+        assertTrue(card instanceof ViewGroup);
+        assertSame("The source row is the last item in the whole restaurant card", footer,
+                ((ViewGroup) card).getChildAt(((ViewGroup) card).getChildCount() - 1));
+        if (menu != null) assertSame(footer, menu.getParent());
+        if (nutrition != null) assertSame(footer, nutrition.getParent());
+        if (menu != null && nutrition != null) {
+            assertEquals("The source controls share the same horizontal baseline", menu.getTop(), nutrition.getTop());
+            assertTrue("Weighted source controls differ by at most one layout pixel",
+                    Math.abs(menu.getWidth() - nutrition.getWidth()) <= 1);
+            assertEquals("Source controls have equal height", menu.getHeight(), nutrition.getHeight());
+        }
+        for (View view : views(root)) if (view instanceof TextView) {
+            String label = ((TextView) view).getText().toString();
+            if ("메뉴 출처 보기".equals(label) || "영양 정보 출처 보기".equals(label))
+                assertSame("Source buttons must not remain inside individual menu cards", footer, view.getParent());
         }
     }
 

@@ -14,6 +14,7 @@ import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.LinearLayout;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -22,6 +23,7 @@ import androidx.test.runner.lifecycle.ActivityLifecycleCallback;
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
 import androidx.test.runner.lifecycle.Stage;
 import com.daniel.health.morrow.data.NearbyLocationConsent;
+import com.daniel.health.morrow.data.MenuSourceLinks;
 import com.daniel.health.morrow.remote.ApiError;
 import com.daniel.health.morrow.remote.HealthGateway;
 import com.google.gson.Gson;
@@ -38,6 +40,9 @@ import java.time.ZoneId;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -179,7 +184,7 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
                 report.add("recordEvidenceVerification", proof.get());
             }
             report.add("result", observed.safeReport());
-            capture("restaurant-meal-guidance", capturePrefix() + "-guidance.png");
+            capture("restaurant-map-section", capturePrefix() + "-overview.png");
             if (observed.boundPlaceReturned) {
                 selectBoundCard();
                 host.onActivity(activity -> observed.observeCard(activity, state(activity)));
@@ -212,12 +217,13 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
             assertTrue("The real card must show public menu facts separately from automatic reasons", observed.boundCardSelected
                     && observed.publicFactsLabelVisible && observed.menuNamesVisible && observed.automaticPriorityVisible
                     && observed.automaticReasonVisible && observed.automaticDetailsVisible && observed.knownNutritionVisible
-                    && observed.portionVisible && observed.menuSourcesVisible && observed.namesOnlyNoteCorrect);
+                    && observed.portionVisible && observed.menuSourcesVisible && observed.namesOnlyNoteCorrect
+                    && observed.redundantPanelsAbsent);
             if (!verifiedBrandId.isEmpty()) assertTrue("Brand standards must not claim confirmed branch sales",
                     observed.brandStandardMenuPresent && observed.brandStandardLabelVisible && observed.branchVariationNoticeVisible);
             checkpoint = "MEAL_GUIDANCE";
             assertTrue("Meal guidance was observed independently but did not become READY", "READY".equals(observed.guidanceStatus)
-                    && observed.directionCount > 0 && observed.directionCount <= 2 && observed.guidanceSummaryVisible);
+                    && observed.directionCount > 0 && observed.directionCount <= 2);
             if (personalizationEvidence != null) {
                 assertTrue("Existing profile and records must match the actual personalization snapshot",
                         report.getAsJsonObject("recordEvidenceVerification").get("savedGoalAndAggregatesMatch").getAsBoolean());
@@ -408,6 +414,63 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
     }
     private static boolean hasTag(View root, String tag) { return find(root, view -> tag.equals(view.getTag())) != null; }
     private static boolean hasText(View root, String text) { return find(root, view -> view instanceof TextView && text.contentEquals(((TextView) view).getText())) != null; }
+
+    /** Independently retain every displayed menu's safe URL/name binding, without opening a browser. */
+    static boolean consolidatedMenuSourcesMatch(View card, List<NearbyRestaurantsActivity.Menu> menus) {
+        if (card == null || menus == null || menus.isEmpty()) return false;
+        Map<String, Set<String>> expectedMenu = new LinkedHashMap<>(), expectedNutrition = new LinkedHashMap<>();
+        for (int index = 0; index < Math.min(3, menus.size()); index++) {
+            NearbyRestaurantsActivity.Menu menu = menus.get(index);
+            if (menu == null) continue;
+            String name = menu.name.replaceAll("[\\p{Cc}\\p{Cf}]", " ").replaceAll("\\s+", " ").trim();
+            String menuUrl = MenuSourceLinks.safeUrl(menu.sourceUrl), nutritionUrl = MenuSourceLinks.safeUrl(menu.nutritionSourceUrl);
+            if (menuUrl != null) expectedMenu.computeIfAbsent(menuUrl, ignored -> new LinkedHashSet<>()).add(name);
+            // An explicitly absent nutrition URL is not replaced with the menu URL.
+            if (nutritionUrl != null) expectedNutrition.computeIfAbsent(nutritionUrl, ignored -> new LinkedHashSet<>()).add(name);
+        }
+        RestaurantMenuSources actual = RestaurantMenuSources.from(menus);
+        if (!sourceBindingsEqual(expectedMenu, actual.menu) || !sourceBindingsEqual(expectedNutrition, actual.nutrition)) return false;
+        View footer = find(card, view -> "restaurant-menu-sources-footer".equals(view.getTag()));
+        if (expectedMenu.isEmpty() && expectedNutrition.isEmpty())
+            return footer == null && hasTag(card, "restaurant-menu-sources-missing");
+        if (!(footer instanceof LinearLayout) || ((LinearLayout) footer).getOrientation() != LinearLayout.HORIZONTAL
+                || footer.getParent() != card || count(card, view -> "restaurant-menu-sources-footer".equals(view.getTag())) != 1) return false;
+        ViewGroup cardGroup = (ViewGroup) card;
+        if (cardGroup.getChildAt(cardGroup.getChildCount() - 1) != footer) return false;
+        View menuButton = find(card, view -> "restaurant-menu-source-menu".equals(view.getTag()));
+        View nutritionButton = find(card, view -> "restaurant-menu-source-nutrition".equals(view.getTag()));
+        if (!sourceActionMatches(card, footer, menuButton, "restaurant-menu-source-menu", "메뉴 출처 보기", !expectedMenu.isEmpty())
+                || !sourceActionMatches(card, footer, nutritionButton, "restaurant-menu-source-nutrition", "영양 정보 출처 보기", !expectedNutrition.isEmpty())) return false;
+        if (menuButton != null && nutritionButton != null && menuButton.getHeight() > 0 && nutritionButton.getHeight() > 0
+                && (menuButton.getTop() != nutritionButton.getTop() || menuButton.getBottom() != nutritionButton.getBottom())) return false;
+        // No obsolete per-menu buttons or hidden duplicate actions are allowed.
+        return count(card, view -> view instanceof TextView && "메뉴 출처 보기".contentEquals(((TextView) view).getText())) == (expectedMenu.isEmpty() ? 0 : 1)
+                && count(card, view -> view instanceof TextView && "영양 정보 출처 보기".contentEquals(((TextView) view).getText())) == (expectedNutrition.isEmpty() ? 0 : 1);
+    }
+
+    private static boolean sourceBindingsEqual(Map<String, Set<String>> expected, List<RestaurantMenuSources.Source> actual) {
+        if (actual.size() != expected.size()) return false;
+        int index = 0;
+        for (Map.Entry<String, Set<String>> entry : expected.entrySet()) {
+            RestaurantMenuSources.Source source = actual.get(index++);
+            if (!entry.getKey().equals(source.url) || !List.copyOf(entry.getValue()).equals(source.menuNames)) return false;
+        }
+        return true;
+    }
+
+    private static boolean sourceActionMatches(View card, View footer, View action, String tag, String label, boolean expected) {
+        return expected ? action instanceof TextView && action.getParent() == footer && action.isClickable() && action.isEnabled()
+                && label.contentEquals(((TextView) action).getText()) && count(card, view -> tag.equals(view.getTag())) == 1
+                : action == null;
+    }
+
+    private static int count(View root, Predicate<View> predicate) {
+        if (root == null) return 0;
+        int found = predicate.test(root) ? 1 : 0;
+        if (root instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) root).getChildCount(); index++)
+            found += count(((ViewGroup) root).getChildAt(index), predicate);
+        return found;
+    }
     static String safeStatus(String value) {
         return value != null && List.of("CONSENT", "READY", "PERMISSION", "LOCATING", "SEARCHING", "DENIED", "LOCATION_OFF", "TIMEOUT", "STOPPED",
                 "RESULTS", "ERROR", "UNAUTHORIZED", "DISABLED", "NOT_CONSENTED", "INSUFFICIENT_RECORDS", "UNAVAILABLE",
@@ -424,7 +487,7 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
         private final String expectedPlaceId;
         final boolean boundPlaceReturned, boundMenusArePublicFacts, sourceProseAbsent, selectedRefsValid, personalizedOrder, boundCardPersonalized;
         boolean boundCardSelected, publicFactsLabelVisible, menuNamesVisible, automaticPriorityVisible,
-                automaticReasonVisible, automaticDetailsVisible, knownNutritionVisible, guidanceSummaryVisible,
+                automaticReasonVisible, automaticDetailsVisible, knownNutritionVisible, redundantPanelsAbsent,
                 portionVisible, menuSourcesVisible, namesOnlyNoteCorrect, brandStandardLabelVisible,
                 branchVariationNoticeVisible;
         final boolean brandStandardMenuPresent;
@@ -468,14 +531,14 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
             automaticPriorityVisible = hasTag(card, "menu-personalization-priority");
             automaticReasonVisible = hasTag(card, "menu-personalization-reason");
             automaticDetailsVisible = hasTag(card, "menu-personalization-details");
-            menuNamesVisible = !value.selected.menus.isEmpty(); knownNutritionVisible = portionVisible = menuSourcesVisible = namesOnlyNoteCorrect = true;
+            menuNamesVisible = !value.selected.menus.isEmpty(); knownNutritionVisible = portionVisible = namesOnlyNoteCorrect = true;
+            menuSourcesVisible = consolidatedMenuSourcesMatch(card, value.selected.menus);
             for (NearbyRestaurantsActivity.Menu menu : value.selected.menus) {
                 menuNamesVisible &= hasText(card, menu.name);
                 View title = find(card, view -> view instanceof TextView && menu.name.contentEquals(((TextView) view).getText()));
                 View menuCard = title != null && title.getParent() instanceof View ? (View) title.getParent() : null;
                 if (menuCard == null) { knownNutritionVisible = portionVisible = menuSourcesVisible = namesOnlyNoteCorrect = false; continue; }
                 portionVisible &= hasText(menuCard, "UNKNOWN".equals(menu.portionStatus) ? "분량 미공개" : menu.portion);
-                menuSourcesVisible &= hasText(menuCard, "메뉴 출처 보기");
                 if (menu.hasPublishedNutrition()) {
                     knownNutritionVisible &= hasText(menuCard, "열량 " + NearbyRestaurantsActivity.known(menu.calories, " kcal"));
                     knownNutritionVisible &= hasText(menuCard, "탄수화물 " + NearbyRestaurantsActivity.known(menu.carbohydrate, " g")
@@ -486,8 +549,8 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
                     namesOnlyNoteCorrect &= hasTag(menuCard, "menu-personalization-details")
                             && selection.detailText().contains("메뉴명만 참고한 안내예요. 영양값과 분량을 비교한 결과는 아니에요.");
             }
-            View summary = find(root, view -> "restaurant-meal-guidance-summary".equals(view.getTag()));
-            guidanceSummaryVisible = summary instanceof TextView && ((TextView) summary).getText().length() > 0;
+            redundantPanelsAbsent = !hasTag(root, "restaurant-meal-guidance") && !hasTag(root, "restaurant-meal-guidance-summary")
+                    && !hasText(card, "추천 이유 더 보기") && !hasText(card, "내 기록과 메뉴 비교");
         }
         JsonObject safeReport() {
             JsonObject data = new JsonObject(); data.addProperty("stage", stage); data.addProperty("guidanceStatus", guidanceStatus);
@@ -504,7 +567,7 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
             data.addProperty("automaticDetailsVisible", automaticDetailsVisible); data.addProperty("knownNutritionVisible", knownNutritionVisible);
             data.addProperty("portionVisible", portionVisible); data.addProperty("menuSourcesVisible", menuSourcesVisible);
             data.addProperty("namesOnlyNoteCorrect", namesOnlyNoteCorrect);
-            data.addProperty("guidanceSummaryVisible", guidanceSummaryVisible);
+            data.addProperty("redundantPanelsAbsent", redundantPanelsAbsent);
             data.addProperty("brandStandardMenuPresent", brandStandardMenuPresent);
             data.addProperty("brandStandardLabelVisible", brandStandardLabelVisible);
             data.addProperty("branchVariationNoticeVisible", branchVariationNoticeVisible); return data;

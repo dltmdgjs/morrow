@@ -120,7 +120,7 @@ public final class MenuComparisonLayoutTest {
                     assertNotNull(findText(activity.getWindow().getDecorView(), "메뉴 출처 보기"));
                     if (preview) assertNotNull(findTag(activity.getWindow().getDecorView(), "menu-development-preview"));
                     assertNull(findTag(activity.getWindow().getDecorView(), "restaurant-menu-comparison"));
-                    assertNotNull(findTag(activity.getWindow().getDecorView(), "restaurant-meal-guidance"));
+                    assertNull(findTag(activity.getWindow().getDecorView(), "restaurant-meal-guidance"));
                     assertNull(findTag(activity.getWindow().getDecorView(), "menu-comparison-priority"));
                 });
                 assertNoLocationOrProviderRequest(host);
@@ -582,7 +582,7 @@ public final class MenuComparisonLayoutTest {
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
             host.onActivity(activity -> {
                 assertNull(findTag(activity.getWindow().getDecorView(), "restaurant-menu-comparison"));
-                assertNotNull(findTag(activity.getWindow().getDecorView(), "restaurant-meal-guidance"));
+                assertNull(findTag(activity.getWindow().getDecorView(), "restaurant-meal-guidance"));
                 assertNull(findText(activity.getWindow().getDecorView(), "메뉴별 영양 정보가 확인되지 않았어요."));
                 assertEquals(2, state(activity).result.places.size());
             });
