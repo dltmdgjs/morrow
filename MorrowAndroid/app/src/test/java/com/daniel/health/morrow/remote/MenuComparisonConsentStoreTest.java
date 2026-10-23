@@ -12,10 +12,10 @@ public final class MenuComparisonConsentStoreTest {
         SessionSnapshot before = snapshot(17, "one").withMenuComparisonConsent(1);
         store.replace(before);
         SessionSnapshot delayedRotation = SessionSnapshot.validate(response(17, "two"), before);
-        assertTrue(store.updateMenuComparisonConsent(before, 0));
+        assertTrue(store.updateMenuComparisonConsent(before, -1));
         assertTrue(store.replacePreservingMenuComparisonConsent(before, delayedRotation));
         assertEquals("fixture-access-two", store.current().accessToken);
-        assertEquals(0, store.current().menuComparisonConsentVersion);
+        assertEquals(-1, store.current().menuComparisonConsentVersion);
     }
 
     @Test public void delayedRefreshDoesNotEraseExplicitAgreement() {
@@ -31,10 +31,23 @@ public final class MenuComparisonConsentStoreTest {
         SessionSnapshot before = snapshot(17, "one").withMenuComparisonConsent(1); store.replace(before);
         JsonObject profile = before.member.deepCopy(); profile.addProperty("name", "수정한 이름");
         SessionSnapshot delayedProfile = before.withMember(profile);
-        assertTrue(store.updateMenuComparisonConsent(before, 0));
+        assertTrue(store.updateMenuComparisonConsent(before, -1));
         assertTrue(store.replacePreservingMenuComparisonConsent(before, delayedProfile));
         assertEquals("수정한 이름", store.current().member.get("name").getAsString());
-        assertEquals(0, store.current().menuComparisonConsentVersion);
+        assertEquals(-1, store.current().menuComparisonConsentVersion);
+    }
+
+    @Test public void delayedUnaskedSnapshotsCannotEraseTheRecordedDecline() {
+        MemoryStore store = new MemoryStore(); SessionSnapshot before = snapshot(17, "one"); store.replace(before);
+        SessionSnapshot delayedRotation = SessionSnapshot.validate(response(17, "two"), before);
+        JsonObject profile = before.member.deepCopy(); profile.addProperty("name", "수정한 이름");
+        SessionSnapshot delayedProfile = before.withMember(profile);
+        assertTrue(store.updateMenuComparisonConsent(before, -1));
+        assertTrue(store.replacePreservingMenuComparisonConsent(before, delayedProfile));
+        assertEquals(-1, store.current().menuComparisonConsentVersion);
+        assertTrue(store.replacePreservingMenuComparisonConsent(before, delayedRotation));
+        assertEquals(-1, store.current().menuComparisonConsentVersion);
+        assertEquals("fixture-access-two", store.current().accessToken);
     }
 
     @Test public void permissionUpdateUsesLatestTokensWithinTheSameSession() {
@@ -50,10 +63,12 @@ public final class MenuComparisonConsentStoreTest {
         MemoryStore store = new MemoryStore(); SessionSnapshot before = snapshot(17, "one"); store.replace(before);
         SessionSnapshot sameMemberNewLogin = snapshot(17, "two"); store.replace(sameMemberNewLogin);
         assertFalse(store.updateMenuComparisonConsent(before, 1));
+        assertFalse(store.updateMenuComparisonConsent(before, -1));
         assertFalse(store.replacePreservingMenuComparisonConsent(before, before.withMember(before.member)));
         assertEquals(0, store.current().menuComparisonConsentVersion);
         store.replace(snapshot(18, "other"));
         assertFalse(store.updateMenuComparisonConsent(before, 1));
+        assertFalse(store.updateMenuComparisonConsent(before, -1));
         assertEquals(18, store.current().memberId);
     }
 
@@ -61,7 +76,10 @@ public final class MenuComparisonConsentStoreTest {
         MemoryStore store = new MemoryStore();
         SessionSnapshot before = snapshot(17, "one").withMenuComparisonConsent(1); store.replace(before);
         store.failNextWrite = true;
-        assertFalse(store.updateMenuComparisonConsent(before, 0));
+        assertFalse(store.updateMenuComparisonConsent(before, -1));
+        assertNull(store.current());
+        store.replace(snapshot(17, "decline")); store.failNextWrite = true;
+        assertFalse(store.updateMenuComparisonConsent(store.current(), -1));
         assertNull(store.current());
         store.replace(snapshot(17, "new")); store.failNextWrite = true;
         assertFalse(store.updateMenuComparisonConsent(store.current(), 1));

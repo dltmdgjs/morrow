@@ -76,9 +76,29 @@ public final class SessionSnapshotTest {
         assertEquals(0, gson.fromJson(json, SessionSnapshot.class).menuComparisonConsentVersion);
     }
 
+    @Test public void aDeclinedDecisionRoundTripsWithoutBecomingAgreement() {
+        Gson gson = new Gson();
+        SessionSnapshot declined = SessionSnapshot.validate(response(7, "one"), null)
+                .withMenuComparisonConsent(-1).withMealGuidanceConsent(2);
+        SessionSnapshot restored = gson.fromJson(gson.toJson(declined), SessionSnapshot.class);
+        assertEquals(-1, restored.menuComparisonConsentVersion);
+        assertEquals(2, restored.mealGuidanceConsentVersion);
+        assertTrue(declined.sameSession(restored));
+    }
+
+    @Test public void rotationAndMemberRefreshRetainDeclineButNewLoginDoesNotInheritIt() {
+        SessionSnapshot declined = SessionSnapshot.validate(response(7, "one"), null).withMenuComparisonConsent(-1);
+        SessionSnapshot rotated = SessionSnapshot.validate(response(7, "two"), declined);
+        assertEquals(-1, rotated.menuComparisonConsentVersion);
+        JsonObject member = rotated.member.deepCopy(); member.addProperty("name", "수정한 회원");
+        assertEquals(-1, rotated.withMember(member).menuComparisonConsentVersion);
+        assertEquals(0, SessionSnapshot.validate(response(7, "new-login"), null).menuComparisonConsentVersion);
+        assertEquals(0, SessionSnapshot.validate(response(8, "other-account"), null).menuComparisonConsentVersion);
+    }
+
     @Test public void unsupportedConsentVersionsCannotBeGranted() {
         SessionSnapshot snapshot = SessionSnapshot.validate(response(7, "one"), null);
-        for (int version : new int[]{-1, 2, Integer.MAX_VALUE}) {
+        for (int version : new int[]{-2, 2, Integer.MAX_VALUE}) {
             try { snapshot.withMenuComparisonConsent(version); fail("Unsupported consent accepted"); }
             catch (IllegalArgumentException expected) { }
         }

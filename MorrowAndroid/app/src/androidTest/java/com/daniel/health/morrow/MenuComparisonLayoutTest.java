@@ -71,7 +71,7 @@ public final class MenuComparisonLayoutTest {
 
     @After public void clearTestOwnedConsent() { clearTestConsent(); }
 
-    @Test public void decliningTheFirstDisclosureLeavesSearchUsableAndDoesNotStartComparison() {
+    @Test public void comparingWithoutConsentNeverReopensADisclosureOrStartsComparison() {
         SurfaceSnapshot[] surface = {null};
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(fixture(false, true))) {
             host.onActivity(activity -> {
@@ -80,21 +80,12 @@ public final class MenuComparisonLayoutTest {
                 assertNull(state(activity).aiRequest);
             });
             onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo(), click());
-            onView(withText("기록 기반 메뉴 비교 전송 동의")).inRoot(isDialog()).check(matches(isDisplayed()));
-            onView(withText(containsString("OpenAI에 보냅니다."))).inRoot(isDialog()).check(matches(isDisplayed()));
-            onView(withText(containsString("하루 목표 열량, 오늘과 최근 식사 기록의 영양 요약, 검수된 공식 메뉴 정보")))
-                    .inRoot(isDialog()).check(matches(isDisplayed()));
-            onView(withText(containsString("이름·이메일·체중·GPS 위치·Google 식당명·평점·사진은 보내지 않습니다.")))
-                    .inRoot(isDialog()).check(matches(isDisplayed()));
-            onView(withText(containsString("동의하지 않아도 식당 검색과 지도를 사용할 수 있습니다.")))
-                    .inRoot(isDialog()).check(matches(isDisplayed()));
-            onView(withText(containsString("직접 비교를 누를 때만 전송"))).inRoot(isDialog()).check(matches(isDisplayed()));
-            onView(withText("동의하고 비교")).inRoot(isDialog()).check(matches(isEnabled()));
-            onView(withText("검색만 이용")).inRoot(isDialog()).check(matches(isEnabled()));
-            onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(scrollTo(), click());
+            onView(withText("기록 기반 메뉴 비교 전송 동의")).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
+            onView(withTagValue(is((Object) "dining-consent-save"))).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
+            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo(), click());
             onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo()).check(matches(isEnabled()));
             host.onActivity(activity -> {
-                assertEquals(NearbyRestaurantsActivity.AiStage.IDLE, state(activity).aiStage);
+                assertEquals(NearbyRestaurantsActivity.AiStage.ERROR, state(activity).aiStage);
                 assertFalse(state(activity).aiConsented);
                 assertEquals(NearbyRestaurantsActivity.Stage.RESULTS, state(activity).stage);
                 assertEquals(2, state(activity).result.places.size());
@@ -590,12 +581,12 @@ public final class MenuComparisonLayoutTest {
         }
     }
 
-    @Test public void acceptingTheDisclosureWithoutAnAccountFailsClosedAndKeepsSearchVisible() {
+    @Test public void comparisonWithoutAnAccountFailsClosedAndKeepsSearchVisible() {
         SurfaceSnapshot[] surface = {null};
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(fixture(false, true))) {
             host.onActivity(activity -> surface[0] = new SurfaceSnapshot(activity));
             onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo(), click());
-            onView(withText("동의하고 비교")).inRoot(isDialog()).perform(scrollTo(), click());
+            onView(withText("동의하고 비교")).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState value = state(activity);
                 assertEquals(NearbyRestaurantsActivity.AiStage.ERROR, value.aiStage);
@@ -614,8 +605,8 @@ public final class MenuComparisonLayoutTest {
     @Test public void transmissionSettingsExplainOptionalAgreementWithoutGrantingAnything() {
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(fixture(false, true))) {
             onView(withTagValue(is((Object) "restaurant-menu-comparison-settings"))).perform(scrollTo(), click());
-            onView(withText(containsString("아직 전송에 동의하지 않았어요."))).inRoot(isDialog()).check(matches(isDisplayed()));
-            onView(withText(containsString("식당 검색은 동의 없이도 이용할 수 있어요."))).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText(containsString("메뉴 비교는 로그인한 뒤 사용할 수 있어요."))).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText(containsString("식당 검색은 계속 이용할 수 있어요."))).inRoot(isDialog()).check(matches(isDisplayed()));
             onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
             host.onActivity(activity -> {
                 assertEquals(NearbyRestaurantsActivity.Stage.RESULTS, state(activity).stage);
