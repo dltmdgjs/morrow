@@ -104,6 +104,79 @@ class RecordAnalysisEvidenceTest {
         assertThat(evidence.fallback().evidence()).anySatisfy(value -> assertThat(value).contains("기록했어요"));
     }
 
+    @Test void actualPeriodWeightAndGoalAreFirstAndCanShareTwoFactsWithFoodAndExercise() {
+        var evidence = new RecordAnalysisEvidence(weightData(true, true, true));
+        var facts = evidence.input().approvedEvidence();
+        assertThat(facts.get(0).id()).isEqualTo("WEIGHT_CHANGE");
+        assertThat(facts.get(0).text()).contains("10/19 72.4", "10/21 71.2 kg", "-1.2 kg", "2일 측정",
+                "현재 목표 67 kg과 차이 5.4 → 4.2 kg");
+        assertThat(facts.get(1).id()).isEqualTo("PERIOD_RECORDS");
+        assertThat(facts.get(1).text()).contains("식사 3일 평균 1800 kcal", "단백질 평균 80g", "현재 하루 목표 1900 kcal",
+                "운동 3일", "90분", "기록 소모 450 kcal");
+        var narrative = new RecordAnalysisNarrative("체중이 줄고 현재 목표와의 차이가 좁아졌어요.",
+                "식사 기록의 단백질과 운동 시간을 함께 살펴볼 수 있지만 체중 변화의 원인을 단정하지 않았어요.",
+                List.of("WEIGHT_CHANGE", "PERIOD_RECORDS"), "다음 점심에는 기록했던 두부 메뉴를 선택해보세요.");
+        var insight = evidence.insight(narrative);
+        assertThat(insight.evidence()).containsExactly(facts.get(0).text(), facts.get(1).text());
+        assertThat(facts).allSatisfy(fact -> assertThat(fact.text()).hasSizeLessThanOrEqualTo(180));
+        assertThat(insight.detailNotes()).hasSizeLessThanOrEqualTo(4).allSatisfy(note -> assertThat(note).hasSizeLessThanOrEqualTo(180));
+        assertThat(insight.detailNotes()).anySatisfy(note -> assertThat(note).contains("체중", "효과나 체지방 감소로 단정할 수 없어요"));
+    }
+
+    @Test void aWeightTrendCannotBeSilentlyOmittedFromSelectedEvidenceOrInterpretation() {
+        var evidence = new RecordAnalysisEvidence(weightData(true, true, true));
+        var valid = new RecordAnalysisNarrative("체중이 줄고 현재 목표와의 차이가 좁아졌어요.",
+                "식사 기록의 단백질과 운동 시간을 함께 비교했어요.", List.of("WEIGHT_CHANGE", "PERIOD_RECORDS"),
+                "다음 점심에는 기록했던 두부 메뉴를 선택해보세요.");
+        assertThatCode(() -> evidence.insight(valid)).doesNotThrowAnyException();
+        assertThatThrownBy(() -> evidence.insight(new RecordAnalysisNarrative(valid.headline(), valid.meaning(),
+                List.of("PERIOD_RECORDS"), valid.nextStep()))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> evidence.insight(new RecordAnalysisNarrative(valid.headline(), valid.meaning(),
+                List.of("WEIGHT_CHANGE"), valid.nextStep()))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> evidence.insight(new RecordAnalysisNarrative("식사와 운동을 비교했어요.", valid.meaning(),
+                valid.evidenceIds(), valid.nextStep()))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void weightOnlyRecordsAreNotClearedOrReportedAsAnEmptyPeriod() {
+        var evidence = new RecordAnalysisEvidence(weightData(false, false, true));
+        assertThat(evidence.fallback().evidence()).anySatisfy(value -> assertThat(value).contains("72.4", "71.2", "67 kg"));
+        assertThat(evidence.fallback().headline()).contains("체중이 줄었어요");
+        assertThat(evidence.fallback().headline()).doesNotContain("기록이 없어요");
+        assertThat(evidence.fallback().meaning()).contains("현재 목표 체중과의 차이가 줄었어요");
+    }
+
+    @Test void singleMeasurementAndStaleLatestWeightNeverBecomeAPeriodChange() {
+        var source = weightData(true, false, false);
+        var single = new RecordAnalysisEvidence(source);
+        assertThat(single.fallback().headline()).contains("한 번만 측정");
+        assertThat(single.input().approvedEvidence()).anySatisfy(fact -> assertThat(fact.text()).contains("71.2 kg", "변화량은 비교하지 않았어요"));
+        assertThat(single.ids()).doesNotContain("WEIGHT_CHANGE");
+        var staleWeight = new WeightContext(new BigDecimal("71.2"), START.minusDays(4), "LOSS");
+        var old = source.context();
+        var stale = new RecordAnalysisEvidence(new RecordAnalysisToolResult(source.startDate(), source.endDate(), source.totalDays(),
+                source.profile(), source.days(), source.totals(), new AnalysisContext(old.foodObservations(), old.foodObservationCount(), false,
+                old.exerciseObservations(), old.exerciseObservationCount(), false, old.meals(), old.previousPeriod(), staleWeight)));
+        assertThat(stale.ids()).doesNotContain("WEIGHT_CHANGE");
+        assertThat(stale.fallback().detailNotes()).anySatisfy(note -> assertThat(note).contains(START.minusDays(4).toString(), "분석 기간 밖"));
+    }
+
+    private static RecordAnalysisToolResult weightData(boolean food, boolean exercise, boolean trendKnown) {
+        BigDecimal first = new BigDecimal("72.4"), last = new BigDecimal("71.2"), goal = new BigDecimal("67");
+        var observations = trendKnown ? List.of(new WeightObservation(START, first), new WeightObservation(START.plusDays(2), last))
+                : List.of(new WeightObservation(START.plusDays(2), last));
+        var weight = new WeightContext(last, START.plusDays(2), "LOSS", observations,
+                trendKnown ? new WeightTrend(START, first, START.plusDays(2), last, 2, new BigDecimal("-1.2"), goal, "TOWARD") : null);
+        var totals = new Totals(food ? 3 : 0, exercise ? 3 : 0, food ? 5400L : null,
+                food ? new BigDecimal("630") : null, food ? new BigDecimal("240") : null, food ? new BigDecimal("180") : null,
+                exercise ? 90L : null, exercise ? 450L : null, food ? 3 : 0, exercise ? 3 : 0);
+        var profile = new AiHealthContext.ProfileContext(true, null, null, null, last, goal, 1900, null);
+        var context = new AnalysisContext(food ? List.of(new FoodObservation(START, "LUNCH", "두부 메뉴")) : List.of(),
+                food ? 3 : 0, false, exercise ? List.of(new ExerciseObservation(START, "빠르게 걷기", "CARDIO", 30, 150)) : List.of(),
+                exercise ? 3 : 0, false, List.of(), null, weight);
+        return new RecordAnalysisToolResult(START, START.plusDays(2), 3, profile,
+                IntStream.range(0, 3).mapToObj(n -> day(START.plusDays(n), food ? 1 : 0, exercise ? 1 : 0)).toList(), totals, context);
+    }
+
     private static RecordAnalysisToolResult data(int days, Totals totals, AnalysisContext context) {
         var values = IntStream.range(0, days).mapToObj(n -> day(START.plusDays(n),
                 n < totals.foodRecordedDays() ? 1 : 0, n < totals.exerciseRecordedDays() ? 1 : 0)).toList();

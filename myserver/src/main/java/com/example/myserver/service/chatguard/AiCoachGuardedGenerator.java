@@ -98,7 +98,9 @@ public class AiCoachGuardedGenerator implements AiChatGenerator, AiChatStreaming
                 catch (java.io.IOException invalid) { throw new com.example.myserver.exception.AiChatGenerationException(); }
                 if (prepared.presentationAttempt() != null) prepared.presentationAttempt().accept("getRecordAnalysis", json);
                 var insight = evidence.fallback();
-                boolean observed = data.totals().foodRecordCount() > 0 || data.totals().exerciseRecordCount() > 0;
+                boolean observed = data.totals().foodRecordCount() > 0 || data.totals().exerciseRecordCount() > 0
+                        || data.context() != null && data.context().weight() != null
+                        && !data.context().weight().observations().isEmpty();
                 outcome = observed ? "RECORD_ANALYSIS_FALLBACK" : "RECORD_ANALYSIS_NO_OBSERVATIONS";
                 if (observed) {
                     try {
