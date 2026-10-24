@@ -29,7 +29,7 @@ public final class DiningConsentChoices extends LinearLayout {
         add(this, text(context, "선택한 기능에 필요한 기록과 공식 메뉴 정보를 서버를 통해 OpenAI에 보내요.",
                 12, MUTED, false), 6);
         manual = manualNeeded ? choice("내 기록으로 메뉴 비교", "dining-consent-manual",
-                "직접 메뉴 비교를 누를 때만 기록을 활용해요.") : null;
+                "메뉴 비교에 필요한 기록 요약과 공식 메뉴 정보를 활용해요.") : null;
         guidance = guidanceNeeded ? choice("내 기록에 맞춘 식당·메뉴 추천", "dining-consent-guidance",
                 "주변 식당을 검색할 때 기록을 참고해 추천해요.") : null;
 
