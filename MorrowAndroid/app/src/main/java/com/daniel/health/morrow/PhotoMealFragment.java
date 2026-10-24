@@ -38,7 +38,6 @@ import com.daniel.health.morrow.data.FoodPhotoReview;
 import com.daniel.health.morrow.remote.ApiError;
 import com.daniel.health.morrow.remote.CatalogSearch;
 import com.daniel.health.morrow.remote.HealthGateway;
-import com.daniel.health.morrow.ui.CalendarSheet;
 import com.daniel.health.morrow.ui.CatalogSearchResults;
 import com.daniel.health.morrow.ui.ConfirmSheet;
 import com.daniel.health.morrow.ui.DesignUi;
@@ -51,7 +50,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.io.File;
 import java.time.LocalDate;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -260,9 +258,8 @@ public final class PhotoMealFragment extends Fragment {
         }
 
         if (!inline) {
-            ActionButton date = button(ctx(), state.date.format(DateTimeFormatter.ofPattern("M월 d일", Locale.KOREAN)) + " · 날짜 변경", false,
-                    () -> CalendarSheet.show(ctx(), state.date, value -> { if (interactive() && !state.busy() && !state.writeUncertain) { state.date = value; state.dirty = true; state.emit(); } }));
-            date.setTag("photo-date"); date.setEnabled(!state.busy() && !state.writeUncertain); add(page, date, 20);
+            TextView date = text(ctx(), state.date + " 기록", 12, MUTED, false);
+            date.setTag("photo-date-context"); date.setContentDescription("기록 날짜 " + state.date); add(page, date, 10);
             SegmentControl meal = segmented(ctx(), MEAL_LABELS, Arrays.asList(MEALS).indexOf(state.meal), index -> {
                 if (interactive() && !state.busy() && !state.writeUncertain) { state.meal = MEALS[index]; state.dirty = true; }
             });
