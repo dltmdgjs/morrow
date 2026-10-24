@@ -62,7 +62,10 @@ class FoodMasterBatchHttpIntegrationTest {
                 .andExpect(jsonPath("$[0].calories").value(248))
                 .andExpect(jsonPath("$[0].carbohydrate").value(52.5))
                 .andExpect(jsonPath("$[0].protein").value(4.5))
+                .andExpect(jsonPath("$[0].recordFeedback.kind").value("SAVED"))
+                .andExpect(jsonPath("$[0].recordFeedback.recordDate").value("2026-08-25"))
                 .andExpect(jsonPath("$[1].foodMasterId").value(kimchi.getId()))
+                .andExpect(jsonPath("$[1].recordFeedback").doesNotExist())
                 .andExpect(jsonPath("$[1].calories").value(15));
 
         assertThat(records.findByMemberIdAndDateOrderByIdAsc(

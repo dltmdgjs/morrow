@@ -24,6 +24,7 @@ import com.daniel.health.morrow.data.WorkoutPlans;
 import com.daniel.health.morrow.data.ChatScrollPolicy;
 import com.daniel.health.morrow.data.ChatPresentation;
 import com.daniel.health.morrow.data.ExerciseGuides;
+import com.daniel.health.morrow.data.RecordSaveEvent;
 import com.daniel.health.morrow.remote.*;
 import com.daniel.health.morrow.ui.*;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
@@ -38,6 +39,7 @@ import static com.daniel.health.morrow.ui.DesignUi.*;
 public final class LiveActivity extends AppCompatActivity {
     private LiveState state;
     private HealthGateway api;
+    private RecordFeedbackPresenter recordFeedback;
     private LinearLayout root,nav;
     private FrameLayout host;
     private ScrollView scroll;
@@ -56,18 +58,24 @@ public final class LiveActivity extends AppCompatActivity {
     private static final DateTimeFormatter DAY=DateTimeFormatter.ofPattern("M월 d일 EEEE",Locale.KOREAN);
     private final ActivityResultLauncher<Intent> editor=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
         // Do not skip this refresh when a pre-edit GET is still loading.
-        if(result.getResultCode()==RESULT_OK && state!=null){
-            Intent data=result.getData();boolean uncertain=data!=null && data.getBooleanExtra("photoSaveUncertain",false);
+        if(result.getResultCode()==RESULT_OK && state!=null && state.currentRecordEditor()){
+            Intent data=result.getData();boolean uncertain=data!=null && (data.getBooleanExtra("photoSaveUncertain",false) || data.getBooleanExtra("recordSaveUncertain",false));
             if(uncertain){
-                try{LocalDate date=LocalDate.parse(data.getStringExtra("photoRecordDate"));if(!date.isAfter(state.today))state.selected=date;}
+                try{LocalDate date=LocalDate.parse(data.getStringExtra(data.getBooleanExtra("photoSaveUncertain",false)?"photoRecordDate":"recordDate"));if(!date.isAfter(state.today))state.selected=date;}
                 catch(RuntimeException ignored){/* The current record date is safe when no result date exists. */}
                 state.tab=1;state.scroll[1]=0;
             }
-            state.recordChanged(!uncertain);
+            RecordSaveEvent event=!uncertain && data!=null?RecordSaveEvent.fromJson(data.getStringExtra(RecordSaveEvent.RESULT_EXTRA)):null;
+            if(event!=null)state.recordChanged(event);else state.recordChanged(!uncertain);
         }
     });
     private final ActivityResultLauncher<Intent> workoutWeightEditor=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
-        if(result.getResultCode()==RESULT_OK && state!=null){state.workoutWeightRecorded();state.recordChanged();}
+        if(result.getResultCode()==RESULT_OK && state!=null && state.currentRecordEditor()){
+            Intent data=result.getData();boolean uncertain=data!=null && data.getBooleanExtra("recordSaveUncertain",false);
+            if(!uncertain)state.workoutWeightRecorded();
+            RecordSaveEvent event=!uncertain && data!=null?RecordSaveEvent.fromJson(data.getStringExtra(RecordSaveEvent.RESULT_EXTRA)):null;
+            if(event!=null)state.recordChanged(event);else state.recordChanged(!uncertain);
+        }
     });
     private final ConnectivityManager.NetworkCallback network=new ConnectivityManager.NetworkCallback(){
         @Override public void onAvailable(Network value){runOnUiThread(()->{if(state!=null)state.connectivityAvailable();});}
@@ -82,7 +90,7 @@ public final class LiveActivity extends AppCompatActivity {
             Insets bars=insets.getInsets(WindowInsetsCompat.Type.systemBars()|WindowInsetsCompat.Type.displayCutout());
             Insets ime=insets.getInsets(WindowInsetsCompat.Type.ime());v.setPadding(bars.left,bars.top,bars.right,Math.max(bars.bottom,ime.bottom));return insets;
         });
-        state=new ViewModelProvider(this).get(LiveState.class);state.init(api);
+        state=new ViewModelProvider(this).get(LiveState.class);state.init(api);recordFeedback=new RecordFeedbackPresenter(this,api);
         state.changed.observe(this,ignored->{
             if(state.unauthorized){auth();return;}
             if(state.profileRequired){startActivity(new Intent(this,ProfileActivity.class));finish();return;}
@@ -99,10 +107,11 @@ public final class LiveActivity extends AppCompatActivity {
         super.onResume();if(state==null)return;state.setVisible(true);
         if(started && !state.loading)state.reload();started=true;
     }
-    @Override protected void onStop(){dismissChatRooms();if(recordCalendar!=null){recordCalendar.dismiss();recordCalendar=null;}if(state!=null)state.setVisible(false);if(networkRegistered){try{connectivity.unregisterNetworkCallback(network);}catch(RuntimeException ignored){}networkRegistered=false;}super.onStop();}
+    @Override protected void onStop(){if(recordFeedback!=null)recordFeedback.onStop();dismissChatRooms();if(recordCalendar!=null){recordCalendar.dismiss();recordCalendar=null;}if(state!=null)state.setVisible(false);if(networkRegistered){try{connectivity.unregisterNetworkCallback(network);}catch(RuntimeException ignored){}networkRegistered=false;}super.onStop();}
     @Override protected void onDestroy(){coachAnswers.clear();super.onDestroy();}
     @Override public void onConfigurationChanged(@androidx.annotation.NonNull Configuration configuration){
         super.onConfigurationChanged(configuration);
+        if(recordFeedback!=null)recordFeedback.onStop();
         // Rotation resizes the existing view tree; do not re-render, reload, or replace the
         // composer/answer cards while the same native video is playing in its fullscreen window.
         if(root!=null){ViewCompat.requestApplyInsets(root);root.requestLayout();}
@@ -149,6 +158,7 @@ public final class LiveActivity extends AppCompatActivity {
         ScrollView current=scroll;int y=state.scroll[state.tab];
         if(!chat)current.post(()->{if(scroll==current)current.scrollTo(0,y);});
         if(focused && composer!=null){composer.requestFocus();composer.setSelection(Math.max(0,Math.min(selection,composer.length())));}
+        RecordSaveEvent saved=state.takeRecordFeedback();if(saved!=null && recordFeedback!=null)recordFeedback.show(saved);
     }
     private static final class ChatViewport {
         final int y,offset;final String anchor,answerQuestion;final boolean atBottom;
@@ -220,7 +230,7 @@ public final class LiveActivity extends AppCompatActivity {
         void updateJump(){jump.setVisibility(bottom()-viewport.getScrollY()>d(48)?View.VISIBLE:View.INVISIBLE);}
     }
     private void header(LinearLayout page){
-        LinearLayout row=row(this);row.setMinimumHeight(d(52));
+        LinearLayout row=row(this);row.setMinimumHeight(d(52));row.setTag("record-feedback-anchor");
         TextView brand=t("morrow",24,INK,true);brand.setLetterSpacing(-.045f);row.addView(brand,weighted());
         LinearLayout streak=row(this);streak.setPadding(d(10),d(7),d(10),d(7));streak.setBackground(round(this,0xffFFF0E4,16,0));
         streak.addView(new IconView(this,"fire",0xffB45F20),new LinearLayout.LayoutParams(d(16),d(16)));
@@ -324,7 +334,7 @@ public final class LiveActivity extends AppCompatActivity {
         workout.update(state.workoutPlans,state.workoutBusy,state.workoutBusyItemId,state.workoutError,state.workoutWeightRequired,new TodayWorkoutView.Listener(){
             public void onComplete(WorkoutPlans.Plan plan,WorkoutPlans.Item item){state.completeWorkoutPlanItem(plan.id,item.id);}
             public void onRefresh(){state.loadWorkoutPlans();}
-            public void onRecordWeight(){Intent weight=new Intent(LiveActivity.this,RecordActivity.class).putExtra("type","WEIGHT").putExtra("date",state.today.toString());JsonObject existing=object(state.todayRecord,"weight");if(existing!=null)weight.putExtra("record",existing.toString());workoutWeightEditor.launch(weight);}
+            public void onRecordWeight(){Intent weight=new Intent(LiveActivity.this,RecordActivity.class).putExtra("type","WEIGHT").putExtra("date",state.today.toString());JsonObject existing=object(state.todayRecord,"weight");if(existing!=null)weight.putExtra("record",existing.toString());state.prepareRecordEditor();workoutWeightEditor.launch(weight);}
             public void onRecommend(){if(state.chatSending || state.chatLoading || state.pendingUserId!=null || state.creatingRoom)return;state.newChat();sendChat("오늘 기록과 건강 목표를 참고해서 할 수 있는 운동을 추천해줘.");}
         });add(page,workout,16);
     }
@@ -409,9 +419,10 @@ public final class LiveActivity extends AppCompatActivity {
     }
     private void leaveChat(){if(state.creatingRoom){Toast.makeText(this,"채팅 준비 중입니다. 잠시만 기다려주세요.",Toast.LENGTH_SHORT).show();return;}if(!state.draft.isEmpty() && !state.chatSending)ConfirmSheet.show(this,"코치로 돌아갈까요?","입력 중인 내용은 지워집니다.","이동","계속 작성",false,state::closeChat);else state.closeChat();}
     private void recordChooser(LocalDate date){ChoiceSheet.show(this,"기록 추가",date.format(DAY),new String[]{"식사","운동","체중"},-1,i->openRecord(new String[]{"FOOD","EXERCISE","WEIGHT"}[i],date,null));}
-    private void openRecord(String type,LocalDate date,JsonObject record){Intent i=new Intent(this,RecordActivity.class).putExtra("type",type).putExtra("date",date.toString());if(record!=null)i.putExtra("record",record.toString());editor.launch(i);}
+    private void openRecord(String type,LocalDate date,JsonObject record){Intent i=new Intent(this,RecordActivity.class).putExtra("type",type).putExtra("date",date.toString());if(record!=null)i.putExtra("record",record.toString());state.prepareRecordEditor();editor.launch(i);}
     private void prepareMealRecord(ChatPresentation.Meal meal){
         // This is navigation only. The editor resolves current catalog data and requires explicit save.
+        state.prepareRecordEditor();
         editor.launch(new Intent(this,RecordActivity.class).putExtra("type","FOOD")
                 .putExtra("date",meal.date.toString()).putExtra("suggestedFoodMasterId",meal.foodMasterId)
                 .putExtra("suggestedAmount",meal.amount.doubleValue()).putExtra("suggestedUnit",meal.unit));
@@ -430,7 +441,7 @@ public final class LiveActivity extends AppCompatActivity {
         });
     }
     private void profile(){ChoiceSheet.show(this,str(state.member,"name","내 계정"),str(state.member,"email"),new String[]{"건강 정보와 목표","앱 안내","로그아웃"},-1,i->{
-        if(i==0)editor.launch(new Intent(this,ProfileActivity.class).putExtra("edit_mode",true));
+        if(i==0){state.prepareRecordEditor();editor.launch(new Intent(this,ProfileActivity.class).putExtra("edit_mode",true));}
         else if(i==1)ConfirmSheet.info(this,"morrow","식사·운동·체중 기록과 건강 코칭\n개발 버전 "+BuildConfig.VERSION_NAME+"\n코치의 답변은 진단·치료를 대신하지 않습니다.","확인");
         else ConfirmSheet.show(this,"로그아웃할까요?","저장한 기록과 채팅은 계정에 남아 있습니다.","로그아웃","취소",false,()->{api.logout(new HealthGateway.Callback<Void>(){public void onSuccess(Void v){auth();}public void onError(ApiError e){if("SESSION_CLEAR_FAILED".equals(e.code))Toast.makeText(getApplicationContext(),e.message,Toast.LENGTH_LONG).show();auth();}});GoogleCredentialClient.clearState(getApplicationContext());});
     });}

@@ -56,6 +56,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.BooleanSupplier;
@@ -69,6 +71,8 @@ public final class PhotoMealFragment extends Fragment {
     private static final String ARG_DATE = "date", ARG_MEAL = "mealType", ARG_INLINE = "inline";
     public interface Host {
         void onPhotoStateChanged();
+        /** Optional success metadata, delivered only after the entire batch is confirmed. */
+        default void onPhotoSaveFeedback(JsonObject feedback) { }
         void onPhotoFinished(boolean saved, boolean uncertain, LocalDate date);
     }
     public static PhotoMealFragment newInstance(LocalDate date, String meal, boolean inline) {
@@ -156,9 +160,14 @@ public final class PhotoMealFragment extends Fragment {
     }
     private void notifyFinished(boolean saved, boolean uncertain) {
         if (finishDispatched || getActivity() == null) return;
+        if (saved && (state == null || !state.validSession())) return;
         finishDispatched = true;
-        if (getActivity() instanceof Host) ((Host) getActivity()).onPhotoFinished(saved, uncertain,
-                state == null ? LocalDate.now() : state.date);
+        if (getActivity() instanceof Host) {
+            Host host = (Host) getActivity();
+            if (saved && !uncertain) host.onPhotoSaveFeedback(state.recordFeedback == null ? null : state.recordFeedback.deepCopy());
+            host.onPhotoFinished(saved, uncertain, state == null ? LocalDate.now()
+                    : saved && state.savedDate != null ? state.savedDate : state.date);
+        }
     }
     public boolean isInteractionLocked() {
         return state != null && (state.busy() || state.writeUncertain || state.invalidSession || !state.validSession());
@@ -622,13 +631,13 @@ public final class PhotoMealFragment extends Fragment {
         final Handler main = new Handler(Looper.getMainLooper());
         boolean initialized, preparing, analyzing, saving, pickerPending, done, invalidSession, writeUncertain, dirty, cleared;
         int generation;
-        LocalDate date; String meal, error = "";
+        LocalDate date, savedDate; String meal, error = "";
         File cache, capture;
         FoodPhotoImage.Prepared prepared;
         Bitmap thumbnail;
         FoodPhotoReview review;
         FoodPhotoReview.Item expandedItem;
-        JsonObject member;
+        JsonObject member, recordFeedback;
         BooleanSupplier session;
         Call<?> analyzeCall, saveCall;
         void initialize(HealthGateway gateway, File cache, LocalDate date, String meal) {
@@ -650,6 +659,7 @@ public final class PhotoMealFragment extends Fragment {
         void invalidateSession() {
             if (cleared || invalidSession) return;
             invalidSession = true; generation++; cancelCalls(); disposePhoto(); review = null; expandedItem = null; member = null;
+            recordFeedback = null; savedDate = null;
             preparing = analyzing = saving = pickerPending = false; error = "로그인 상태가 바뀌었어요. 사진 입력을 다시 시작해주세요."; emit();
         }
         void discardCapture(File owned) {
@@ -711,20 +721,14 @@ public final class PhotoMealFragment extends Fragment {
             JsonObject payload;
             try { payload = review.buildPayload(date, meal); }
             catch (IllegalArgumentException invalid) { error = invalid.getMessage(); emit(); return; }
-            int token = ++generation; int expected = review.items.size(); saving = true; error = ""; emit();
+            int token = ++generation; int expected = review.items.size();
+            final LocalDate requestedDate = date; final String requestedMeal = meal;
+            saving = true; error = ""; emit();
             Call<?> issued = gateway.createFoodsFromMasterBatch(payload, new HealthGateway.Callback<JsonArray>() {
                 public void onSuccess(JsonArray result) {
                     if (!active(token)) return;
                     saving = false; saveCall = null;
-                    boolean confirmed = result != null && result.size() == expected;
-                    if (confirmed) for (JsonElement value : result) {
-                        try {
-                            JsonObject record = value.getAsJsonObject();
-                            confirmed &= FoodPhotoReview.masterId(record) > 0
-                                    && date.toString().equals(str(record, "date")) && meal.equals(str(record, "mealType"));
-                        } catch (RuntimeException invalid) { confirmed = false; }
-                    }
-                    if (confirmed) done = true; else uncertainWrite(); emit();
+                    completeSavedBatch(result, expected, requestedDate, requestedMeal); emit();
                 }
                 public void onError(ApiError failure) {
                     if (!active(token)) return;
@@ -735,7 +739,33 @@ public final class PhotoMealFragment extends Fragment {
             });
             if (active(token) && saving) saveCall = issued; else if (issued != null) issued.cancel();
         }
+        /** Retain one batch result across view observers; malformed/partial writes never celebrate. */
+        void completeSavedBatch(JsonArray result, int expected, LocalDate requestedDate, String requestedMeal) {
+            if (done) return;
+            boolean confirmed = expected > 0 && requestedDate != null && requestedMeal != null
+                    && result != null && result.size() == expected;
+            JsonObject feedback = null;
+            Set<Long> recordIds = new HashSet<>();
+            if (confirmed) for (JsonElement value : result) {
+                try {
+                    JsonObject record = value.getAsJsonObject();
+                    long recordId = positiveRecordIdentifier(record, "id");
+                    confirmed &= recordId > 0 && recordIds.add(recordId) && positiveRecordIdentifier(record, "foodMasterId") > 0
+                            && requestedDate.toString().equals(str(record, "date")) && requestedMeal.equals(str(record, "mealType"));
+                    if (feedback == null && object(record, "recordFeedback") != null)
+                        feedback = object(record, "recordFeedback").deepCopy();
+                } catch (RuntimeException invalid) { confirmed = false; }
+            }
+            if (confirmed) { recordFeedback = feedback; savedDate = requestedDate; done = true; }
+            else uncertainWrite();
+        }
+        private static long positiveRecordIdentifier(JsonObject record, String key) {
+            JsonElement field = record.get(key);
+            if (field == null || !field.isJsonPrimitive() || !field.getAsJsonPrimitive().isNumber()) return 0;
+            long value = field.getAsBigDecimal().longValueExact(); return value > 0 ? value : 0;
+        }
         private void uncertainWrite() {
+            recordFeedback = null; savedDate = null;
             writeUncertain = true; error = "저장 결과를 확인하지 못했어요. 다시 저장하지 말고 기록 화면에서 저장 여부를 확인해주세요.";
         }
         private void cancelCalls() {

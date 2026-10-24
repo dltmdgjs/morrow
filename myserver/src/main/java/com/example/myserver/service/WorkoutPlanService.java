@@ -114,15 +114,17 @@ public class WorkoutPlanService {
             throw api(HttpStatus.CONFLICT, "오늘의 운동 계획만 완료할 수 있습니다.");
         var item = items.findByIdAndPlanId(itemId, planId)
                 .orElseThrow(() -> api(HttpStatus.NOT_FOUND, "운동 계획 항목을 찾을 수 없습니다."));
+        com.example.myserver.dto.record.RecordFeedbackResponse feedback = null;
         if (!item.isCompleted()) {
             // Existing MET/weight/reward policy participates in this same transaction. A failure
             // rolls back both the record and the check; no AI calorie or manual zero is accepted.
             var record = exercises.createFromMaster(memberId, new ExerciseMasterRecordRequest(
                     plan.getDate(), item.getExerciseMasterId(), item.getDurationMinutes()));
+            feedback = record.recordFeedback();
             item.complete(record.id(), record.caloriesBurned(), clock.instant());
             items.flush();
         }
-        return response(memberId, request.date());
+        return response(memberId, request.date()).withRecordFeedback(feedback);
     }
 
     private WorkoutPlanCollectionResponse response(Long memberId, LocalDate date) {

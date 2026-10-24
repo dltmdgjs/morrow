@@ -65,15 +65,23 @@ class GamificationConcurrencyAndRollbackIntegrationTest {
         var start = new CountDownLatch(1);
         var executor = Executors.newFixedThreadPool(callers);
         try {
-            var results = new ArrayList<Future<Long>>();
+            var results = new ArrayList<Future<com.example.myserver.dto.food.FoodRecordResponse>>();
             for (int i = 0; i < callers; i++) results.add(executor.submit(() -> {
                 ready.countDown();
                 if (!start.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
-                return foods.create(memberId, request()).id();
+                return foods.create(memberId, request());
             }));
             assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
             start.countDown();
-            for (var result : results) assertThat(result.get(20, TimeUnit.SECONDS)).isPositive();
+            var responses = new ArrayList<com.example.myserver.dto.food.FoodRecordResponse>();
+            for (var result : results) {
+                var response = result.get(20, TimeUnit.SECONDS);
+                assertThat(response.id()).isPositive();
+                responses.add(response);
+            }
+            assertThat(responses.stream().filter(response -> response.recordFeedback().kind()
+                    == com.example.myserver.dto.record.RecordFeedbackResponse.Kind.FIRST_DAILY)).hasSize(1);
+            assertThat(responses.stream().filter(response -> response.recordFeedback().firstEver())).hasSize(1);
         } finally { executor.shutdownNow(); }
         assertThat(records.findByMemberIdAndDateOrderByIdAsc(memberId, TODAY)).hasSize(callers);
         assertThat(rewards.countByMemberIdAndRewardType(memberId, RewardType.FOOD_RECORDED)).isOne();
@@ -91,6 +99,10 @@ class GamificationConcurrencyAndRollbackIntegrationTest {
         assertThat(rewards.countByMemberIdAndRewardType(memberId, RewardType.FOOD_RECORDED)).isZero();
         assertThat(achievements.countByMemberId(memberId)).isZero();
         assertThat(progresses.findByMemberId(memberId)).isEmpty();
+        reset(activity);
+        var retry = foods.create(memberId, request()).recordFeedback();
+        assertThat(retry.kind()).isEqualTo(com.example.myserver.dto.record.RecordFeedbackResponse.Kind.FIRST_DAILY);
+        assertThat(retry.firstEver()).isTrue();
     }
 
     @Test void databaseUniqueConstraintsAreFinalDefenseForRewardAndAchievement() {

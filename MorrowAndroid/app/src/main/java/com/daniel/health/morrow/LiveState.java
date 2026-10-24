@@ -9,6 +9,7 @@ import com.daniel.health.morrow.data.MissionCollection;
 import com.daniel.health.morrow.data.WorkoutPlans;
 import com.daniel.health.morrow.data.ExerciseGuides;
 import com.daniel.health.morrow.data.ExerciseGuideState;
+import com.daniel.health.morrow.data.RecordSaveEvent;
 import com.daniel.health.morrow.remote.*;
 import com.google.gson.*;
 import java.time.LocalDate;
@@ -45,6 +46,9 @@ public final class LiveState extends ViewModel {
     private long workoutRevision;
     private final java.util.function.Supplier<LocalDate> dayClock;
     private HealthGateway gateway;
+    private RecordSaveEvent recordFeedback;
+    private java.util.function.BooleanSupplier recordFeedbackSession=()->false,recordEditorSession=()->false;
+    private boolean recordFeedbackDailyReady,recordFeedbackProgressReady;
     private java.util.function.BooleanSupplier guideSession=()->false;
     private final ExerciseGuideState exerciseReferences=new ExerciseGuideState((id,callback)->{
         if(gateway==null){callback.failure();return null;}
@@ -75,19 +79,40 @@ public final class LiveState extends ViewModel {
     private void emit(){changed.setValue(changed.getValue()==null?1:changed.getValue()+1);}
     public void setVisible(boolean value){
         visible=value;timer.removeCallbacks(poll);timer.removeCallbacks(retryRead);timer.removeCallbacks(missionPoll);
+        if(!value)recordFeedback=null;
         exerciseReferences.setActive(value);
         if(!value){calendar.close();missionRevision++;if(missionCall!=null)missionCall.cancel();missionCall=null;missionBusy=false;missionWriting=false;missionBusyItemId=0;missionNeedsReload=true;workoutRevision++;if(workoutCall!=null)workoutCall.cancel();workoutCall=null;workoutBusy=false;workoutWriting=false;workoutBusyItemId=0;workoutNeedsReload=true;}
-        if(value){if(chatOpen)exerciseReferences.loadNewest(messages);schedulePoll();if(missionNeedsReload){missionNeedsReload=false;loadMissions();}else if(missionAbsent)ensureMissingMissions();else scheduleMission();if(workoutNeedsReload){workoutNeedsReload=false;loadWorkoutPlans();}if(readFailed && !loading)reload();}
+        if(value){if(chatOpen)exerciseReferences.loadNewest(messages);schedulePoll();if(missionNeedsReload){missionNeedsReload=false;loadMissions();}else if(missionAbsent)ensureMissingMissions();else scheduleMission();if(workoutNeedsReload){workoutNeedsReload=false;loadWorkoutPlans();}if(readFailed && !loading)reload();if(recordFeedback!=null)emit();}
     }
     public void connectivityAvailable(){if(!visible)return;if(readFailed && !loading)reload();else if(recentCalendar.status==CalendarRecordState.Status.ERROR)recentCalendar.retry();if(!workoutError.isEmpty() && !workoutBusy)loadWorkoutPlans();}
     public void recordChanged(){recordChanged(true);}
     /** Ambiguous photo saves also require fresh reads, but must never claim persistence succeeded. */
-    public void recordChanged(boolean savedConfirmed){recordSaved=savedConfirmed;calendar.invalidate();reload();}
+    public void recordChanged(boolean savedConfirmed){recordFeedback=null;recordSaved=savedConfirmed;calendar.invalidate();reload();}
+    public void prepareRecordEditor(){recordEditorSession=gateway==null?()->false:gateway.sessionValidity();}
+    public boolean currentRecordEditor(){return gateway!=null && gateway.hasSession() && recordEditorSession.getAsBoolean();}
+    /** Called only with proof from a successful mutation, never from a normal GET or app startup. */
+    public void recordChanged(RecordSaveEvent event){
+        if(event==null){recordChanged();return;}
+        boolean keepFirst=recordFeedback!=null && recordFeedbackSession.getAsBoolean()
+                && recordFeedback.recordDate.equals(event.recordDate) && "CREATED".equals(event.operation)
+                && "FIRST_DAILY".equals(str(recordFeedback.recordFeedback,"kind"))
+                && "SAVED".equals(str(event.recordFeedback,"kind"));
+        if(!keepFirst)recordFeedback=event;
+        recordFeedbackSession=gateway.sessionValidity();
+        selected=event.recordDate;
+        recordSaved=true;calendar.invalidate();reload();
+    }
+    public RecordSaveEvent takeRecordFeedback(){
+        if(recordFeedback!=null && (!recordFeedbackSession.getAsBoolean() || unauthorized || profileRequired))recordFeedback=null;
+        if(!visible || recordFeedback==null || !recordFeedbackDailyReady || !recordFeedbackProgressReady)return null;
+        RecordSaveEvent ready=recordFeedback;recordFeedback=null;return ready;
+    }
     public void reload(){retries=0;reloadInternal(true);}
     private void reloadInternal(){reloadInternal(false);}
     private void reloadInternal(boolean refreshRecent){
         if(gateway==null || !gateway.hasSession()){unauthorized=true;emit();return;}
         final int epoch=++generation;
+        recordFeedbackDailyReady=false;recordFeedbackProgressReady=false;
         for(Call<?> call:reads)if(call!=null)call.cancel();reads.clear();timer.removeCallbacks(retryRead);
         LocalDate now=dayClock.get();
         if(!now.equals(today)){todayRecord=null;statistics=null;summary=null;mission=null;missionCollection=null;missionPolls=0;missionPaused=false;missionAbsent=false;automaticMissionAttemptDate=null;missionRevision++;if(missionCall!=null)missionCall.cancel();missionBusy=false;missionWriting=false;missionBusyItemId=0;timer.removeCallbacks(missionPoll);workoutPlans=null;workoutError="";workoutWeightRequired=false;workoutRevision++;if(workoutCall!=null)workoutCall.cancel();workoutCall=null;workoutBusy=false;workoutWriting=false;workoutBusyItemId=0;if(selected.equals(today)){selected=now;dayRecord=null;}}
@@ -97,13 +122,14 @@ public final class LiveState extends ViewModel {
         if(refreshRecent && recentStart.equals(recentCalendar.start) && today.equals(recentCalendar.end))recentCalendar.invalidate();
         else recentCalendar.showRange(recentStart,today);
         reads.add(gateway.member(read(epoch,v->{member=v;profileRequired=!bool(v,"profileCompleted");})));
-        reads.add(gateway.daily(today,read(epoch,v->{todayRecord=v;if(selected.equals(today))dayRecord=v;recordSaved=false;})));
+        final LocalDate todayRequested=today,selectedRequested=selected;
+        reads.add(gateway.daily(todayRequested,read(epoch,v->{todayRecord=v;if(selected.equals(todayRequested))dayRecord=v;recordSaved=false;if(recordFeedback!=null && recordFeedback.recordDate.equals(todayRequested))recordFeedbackDailyReady=true;})));
         reads.add(gateway.statistics(today.minusDays(period-1),today,read(epoch,v->statistics=v)));
         reads.add(gateway.summary(today.minusDays(period-1),today,read(epoch,v->summary=v)));
-        reads.add(gateway.progress(read(epoch,v->progress=v)));
+        reads.add(gateway.progress(read(epoch,v->{progress=v;recordFeedbackProgressReady=true;})));
         loadMissions();
         loadWorkoutPlans();
-        if(!selected.equals(today))reads.add(gateway.daily(selected,read(epoch,v->dayRecord=v)));
+        if(!selectedRequested.equals(todayRequested))reads.add(gateway.daily(selectedRequested,read(epoch,v->{dayRecord=v;if(recordFeedback!=null && recordFeedback.recordDate.equals(selectedRequested))recordFeedbackDailyReady=true;})));
     }
     private HealthGateway.Callback<JsonObject> read(int epoch,java.util.function.Consumer<JsonObject> setter){
         return new HealthGateway.Callback<JsonObject>(){
@@ -246,7 +272,7 @@ public final class LiveState extends ViewModel {
                         recovered=sourceId>0?found!=null:completed!=null && completed.completed;}
                     if((!recovery || recovered) && (write || !workoutWeightRequired)){workoutError="";workoutErrorSourceMessageId=0;workoutWeightRequired=false;}
                     else if(recovery && !recovered)workoutError="아직 저장 결과가 확인되지 않았어요. 계획을 다시 확인하거나 다시 시도해 주세요.";
-                    if(itemId>0 && (write || recovered))recordChanged();
+                    if(itemId>0 && (write || recovered))recordChanged(RecordSaveEvent.confirmed("EXERCISE","CREATED",date,write?object(value,"recordFeedback"):null));
                 }catch(IllegalArgumentException malformed){
                     workoutErrorSourceMessageId=sourceId;
                     if(!workoutWeightRequired)workoutError=write?"처리 결과를 확인하지 못했어요. 계획을 다시 확인해 주세요.":"운동 계획 정보를 확인하지 못했어요. 다시 확인해 주세요.";
