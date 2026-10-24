@@ -5,6 +5,7 @@ import android.os.Looper;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 import com.daniel.health.morrow.data.CalendarRecordState;
+import com.daniel.health.morrow.data.HomeRecordDates;
 import com.daniel.health.morrow.data.MissionCollection;
 import com.daniel.health.morrow.data.WorkoutPlans;
 import com.daniel.health.morrow.data.ExerciseGuides;
@@ -87,7 +88,7 @@ public final class LiveState extends ViewModel {
     public void connectivityAvailable(){if(!visible)return;if(readFailed && !loading)reload();else if(recentCalendar.status==CalendarRecordState.Status.ERROR)recentCalendar.retry();if(!workoutError.isEmpty() && !workoutBusy)loadWorkoutPlans();}
     public void recordChanged(){recordChanged(true);}
     /** Ambiguous photo saves also require fresh reads, but must never claim persistence succeeded. */
-    public void recordChanged(boolean savedConfirmed){recordFeedback=null;recordSaved=savedConfirmed;calendar.invalidate();reload();}
+    public void recordChanged(boolean savedConfirmed){recordFeedback=null;recordSaved=savedConfirmed;if(!selected.toString().equals(str(dayRecord,"date")))dayRecord=null;calendar.invalidate();reload();}
     public void prepareRecordEditor(){recordEditorSession=gateway==null?()->false:gateway.sessionValidity();}
     public boolean currentRecordEditor(){return gateway!=null && gateway.hasSession() && recordEditorSession.getAsBoolean();}
     /** Called only with proof from a successful mutation, never from a normal GET or app startup. */
@@ -99,8 +100,7 @@ public final class LiveState extends ViewModel {
                 && "SAVED".equals(str(event.recordFeedback,"kind"));
         if(!keepFirst)recordFeedback=event;
         recordFeedbackSession=gateway.sessionValidity();
-        selected=event.recordDate;
-        recordSaved=true;calendar.invalidate();reload();
+        recordSaved=true;calendar.invalidate();retries=0;reloadInternal(true,event.recordDate);
     }
     public RecordSaveEvent takeRecordFeedback(){
         if(recordFeedback!=null && (!recordFeedbackSession.getAsBoolean() || unauthorized || profileRequired))recordFeedback=null;
@@ -109,18 +109,20 @@ public final class LiveState extends ViewModel {
     }
     public void reload(){retries=0;reloadInternal(true);}
     private void reloadInternal(){reloadInternal(false);}
-    private void reloadInternal(boolean refreshRecent){
+    private void reloadInternal(boolean refreshRecent){reloadInternal(refreshRecent,null);}
+    private void reloadInternal(boolean refreshRecent,LocalDate requestedSelection){
         if(gateway==null || !gateway.hasSession()){unauthorized=true;emit();return;}
         final int epoch=++generation;
         recordFeedbackDailyReady=false;recordFeedbackProgressReady=false;
         for(Call<?> call:reads)if(call!=null)call.cancel();reads.clear();timer.removeCallbacks(retryRead);
         LocalDate now=dayClock.get();
         if(!now.equals(today)){todayRecord=null;statistics=null;summary=null;mission=null;missionCollection=null;missionPolls=0;missionPaused=false;missionAbsent=false;automaticMissionAttemptDate=null;missionRevision++;if(missionCall!=null)missionCall.cancel();missionBusy=false;missionWriting=false;missionBusyItemId=0;timer.removeCallbacks(missionPoll);workoutPlans=null;workoutError="";workoutWeightRequired=false;workoutRevision++;if(workoutCall!=null)workoutCall.cancel();workoutCall=null;workoutBusy=false;workoutWriting=false;workoutBusyItemId=0;if(selected.equals(today)){selected=now;dayRecord=null;}}
-        today=now;loading=true;error="";readFailed=false;retryableRead=false;remaining=selected.equals(today)?5:6;unauthorized=false;emit();
-        LocalDate recentStart=today.minusDays(6);
+        today=now;if(requestedSelection!=null){selected=requestedSelection;dayRecord=selected.equals(today)?todayRecord:null;}
+        loading=true;error="";readFailed=false;retryableRead=false;remaining=selected.equals(today)?5:6;unauthorized=false;emit();
+        LocalDate recentStart=recordWeekStart(),recentEnd=recordWeekEnd();
         // Resume/manual refresh reads fresh flags once; date/period navigation reuses this range.
-        if(refreshRecent && recentStart.equals(recentCalendar.start) && today.equals(recentCalendar.end))recentCalendar.invalidate();
-        else recentCalendar.showRange(recentStart,today);
+        if(refreshRecent && recentStart.equals(recentCalendar.start) && recentEnd.equals(recentCalendar.end))recentCalendar.invalidate();
+        else recentCalendar.showRange(recentStart,recentEnd);
         reads.add(gateway.member(read(epoch,v->{member=v;profileRequired=!bool(v,"profileCompleted");})));
         final LocalDate todayRequested=today,selectedRequested=selected;
         reads.add(gateway.daily(todayRequested,read(epoch,v->{todayRecord=v;if(selected.equals(todayRequested))dayRecord=v;recordSaved=false;if(recordFeedback!=null && recordFeedback.recordDate.equals(todayRequested))recordFeedbackDailyReady=true;})));
@@ -147,7 +149,9 @@ public final class LiveState extends ViewModel {
             }
         };
     }
-    public void select(LocalDate date){selected=date;dayRecord=date.equals(today)?todayRecord:null;scroll[1]=0;retries=0;reloadInternal();}
+    public LocalDate recordWeekStart(){return HomeRecordDates.weekStart(selected);}
+    public LocalDate recordWeekEnd(){return HomeRecordDates.weekEnd(selected,today);}
+    public void select(LocalDate date){if(!HomeRecordDates.canSelect(date,dayClock.get()))return;scroll[0]=0;retries=0;reloadInternal(false,date);}
     public void period(int days){period=days;statistics=null;summary=null;retries=0;reloadInternal();}
     public void loadRooms(boolean older){
         if(roomsLoading && older)return;int epoch=++roomGeneration;if(roomListCall!=null)roomListCall.cancel();roomsLoading=true;roomsError="";emit();

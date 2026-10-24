@@ -28,7 +28,6 @@ import com.google.gson.JsonParser;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.net.InetAddress;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -89,22 +88,25 @@ public final class HomeSummaryLayoutTest {
         }
     }
 
-    @Test public void compactHomeRemovesTheTwoRedundantHeadingsAndPutsMetricsBeforeActions() throws Exception {
+    @Test public void unifiedHomePutsTheDateSelectorBeforeSummaryWithoutDuplicateRecordHeadings() throws Exception {
         launch();
         scenario.onActivity(activity -> {
             View root = root(activity), header = root.findViewWithTag("record-feedback-anchor");
+            View calendar = required(root, "home-record-calendar");
             View intake = required(root, "home-intake-card"), metrics = required(root, "home-summary-metrics");
             View actions = required(root, "home-record-actions");
             TextView meals = exactText(root, "식사 내역"); assertNotNull(meals);
-            assertTrue(order(root, header) < order(root, intake));
+            assertTrue(order(root, header) < order(root, calendar));
+            assertTrue(order(root, calendar) < order(root, intake));
             assertTrue(order(root, intake) < order(root, metrics));
             assertTrue(order(root, metrics) < order(root, actions));
             assertTrue(order(root, actions) < order(root, meals));
             ViewGroup page = (ViewGroup) intake.getParent();
-            assertSame("The intake card must immediately follow the retained brand/streak header", header, page.getChildAt(0));
-            assertSame(intake, page.getChildAt(1));
-            assertNull(exactText(page, "오늘"));
-            assertNull(exactText(page, state(activity).today.format(DateTimeFormatter.ofPattern("M월 d일 E요일", Locale.KOREAN))));
+            assertSame("The brand/streak header remains first", header, page.getChildAt(0));
+            assertNotNull(required(calendar, "record-selected-date"));
+            assertNull(root.findViewWithTag("records-food-total"));
+            assertNull(root.findViewWithTag("records-weight-section"));
+            assertNull(exactText(root, "전체 기록"));
             assertNull(exactText(root, "오늘의 기록"));
             assertNull(exactText(root, "＋ 기록 추가"));
             assertNull(exactText(root, "+ 기록 추가"));
@@ -112,7 +114,7 @@ public final class HomeSummaryLayoutTest {
             assertEquals(LinearLayout.HORIZONTAL, ((LinearLayout) actions).getOrientation());
             assertEquals(3, ((ViewGroup) actions).getChildCount());
         });
-        capture("home-summary-compact.png");
+        capture("home-summary-unified.png");
     }
 
     @Test public void exerciseShowsBurnedCaloriesAsTheLargerPrimaryValueAndMinutesAsMutedDetail() {
@@ -126,7 +128,6 @@ public final class HomeSummaryLayoutTest {
             assertEquals(DesignUi.INK, primary.getCurrentTextColor()); assertEquals(DesignUi.MUTED, detail.getCurrentTextColor());
             assertEquals("62.2 kg", ((TextView) required(root, "home-weight-value")).getText().toString());
             assertEquals("목표 60.0 kg", ((TextView) required(root, "home-weight-detail")).getText().toString());
-            assertEquals("운동 기록 수정", required(root, "home-exercise-summary").getContentDescription().toString());
             assertEquals("체중 기록 수정", required(root, "home-weight-summary").getContentDescription().toString());
         });
     }
@@ -161,7 +162,10 @@ public final class HomeSummaryLayoutTest {
             assertEquals("0 kcal", ((TextView) required(root, "home-exercise-value")).getText().toString());
             assertEquals("0분 운동", ((TextView) required(root, "home-exercise-detail")).getText().toString());
             assertEquals("미기록", ((TextView) required(root, "home-weight-value")).getText().toString());
-            assertNotNull(exactText(root, "아직 식사 기록이 없습니다."));
+            for (String meal : new String[]{"BREAKFAST", "LUNCH", "DINNER", "SNACK"}) {
+                assertNotNull(exactText(required(root, "meal-group-" + meal), "미기록"));
+                assertTrue(required(root, "meal-add-" + meal).isEnabled());
+            }
             assertTrue(required(root, "home-record-food").isEnabled());
             assertTrue(required(root, "home-record-exercise").isEnabled());
             assertTrue(required(root, "home-record-weight").isEnabled());
@@ -208,7 +212,7 @@ public final class HomeSummaryLayoutTest {
                 previousRight = cell.getRight();
             }
         });
-        capture("home-summary-compact-320dp-large-font.png");
+        capture("home-summary-unified-320dp-large-font.png");
     }
 
     private void launch() { scenario = ActivityScenario.launch(LiveActivity.class); awaitState(HomeSummaryLayoutTest::ready); }
