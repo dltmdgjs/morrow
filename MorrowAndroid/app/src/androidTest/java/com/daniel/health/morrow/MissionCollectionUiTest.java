@@ -1,5 +1,6 @@
 package com.daniel.health.morrow;
 
+import android.app.Dialog;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -186,14 +187,15 @@ public final class MissionCollectionUiTest {
         assertNoRecordOrLegacyMutation();
     }
 
-    @Test public void cancellingCompletionDoesNotMutateTheCollectionOrSendAnyPost() {
+    @Test public void cancellingCompletionDoesNotMutateTheCollectionOrSendAnyPost() throws Exception {
         launch();
         JsonObject before = responses.current.get().deepCopy();
         clickTag("mission-complete-102");
         onView(withText(target.getString(R.string.mission_confirm_title))).inRoot(isDialog()).check(matches(withText(target.getString(R.string.mission_confirm_title))));
         onView(withId(android.R.id.button2)).inRoot(isDialog()).check(matches(withText(target.getString(R.string.mission_confirm_cancel))));
         assertDialogHasNoRecordAction();
-        onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(scrollTo(), click());
+        captureIfRequested("05-centered-completion-confirmation.png");
+        onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click());
         idle();
         scenario.onActivity(activity -> {
             assertEquals(0, state(activity).missionCollection.completedCount);
@@ -201,6 +203,55 @@ public final class MissionCollectionUiTest {
             assertEquals(activity.getString(R.string.mission_progress, 0, 4), text(root(activity), "mission-progress"));
             assertTrue(root(activity).findViewWithTag("mission-complete-102").isEnabled());
         });
+        assertEquals(before, responses.current.get());
+        assertEquals(0, responses.completes.get());
+        assertEquals(0, responses.ensures.get());
+        assertNoRecordOrLegacyMutation();
+    }
+
+    @Test public void recreationDismissesTheOpenCompletionDialogWithoutCompletingOrAwardingAnything() {
+        launch();
+        JsonObject before = responses.current.get().deepCopy();
+        AtomicReference<Dialog> opened = new AtomicReference<>();
+        AtomicReference<JsonObject> progressBefore = new AtomicReference<>();
+        AtomicReference<JsonObject> todayBefore = new AtomicReference<>();
+        AtomicReference<JsonObject> selectedDayBefore = new AtomicReference<>();
+        clickTag("mission-complete-102");
+        onView(withTagValue(is((Object) "mission-completion-dialog"))).inRoot(isDialog())
+                .check(matches(withTagValue(is((Object) "mission-completion-dialog"))));
+        scenario.onActivity(activity -> {
+            try {
+                java.lang.reflect.Field field = LiveActivity.class.getDeclaredField("missionCompletionDialog");
+                field.setAccessible(true);
+                opened.set((Dialog) field.get(activity));
+            } catch (ReflectiveOperationException failure) {
+                throw new AssertionError("LiveActivity must track its completion dialog for lifecycle cleanup", failure);
+            }
+            assertNotNull(opened.get());
+            assertTrue(opened.get().isShowing());
+            LiveState value = state(activity);
+            progressBefore.set(value.progress == null ? null : value.progress.deepCopy());
+            todayBefore.set(value.todayRecord == null ? null : value.todayRecord.deepCopy());
+            selectedDayBefore.set(value.dayRecord == null ? null : value.dayRecord.deepCopy());
+        });
+        assertEquals(0, responses.completes.get());
+
+        scenario.recreate();
+        awaitState(MissionCollectionUiTest::ready);
+        scenario.onActivity(activity -> {
+            assertFalse("The previous activity must not keep its confirmation window open", opened.get().isShowing());
+            LiveState value = state(activity);
+            assertEquals(0, value.missionCollection.completedCount);
+            assertFalse(value.missionCollection.dailyRewardAwarded);
+            for (MissionCollection.Item item : value.missionCollection.items) assertFalse(item.isCompleted());
+            assertEquals(progressBefore.get(), value.progress);
+            assertEquals(todayBefore.get(), value.todayRecord);
+            assertEquals(selectedDayBefore.get(), value.dayRecord);
+            assertRows(root(activity), 101, 102, 103, 104);
+            assertEquals(activity.getString(R.string.mission_progress, 0, 4), text(root(activity), "mission-progress"));
+            assertTrue(root(activity).findViewWithTag("mission-complete-102").isEnabled());
+        });
+        onView(withTagValue(is((Object) "mission-completion-dialog"))).check(doesNotExist());
         assertEquals(before, responses.current.get());
         assertEquals(0, responses.completes.get());
         assertEquals(0, responses.ensures.get());
@@ -220,7 +271,7 @@ public final class MissionCollectionUiTest {
         assertEquals(before, responses.current.get());
         assertEquals(0, responses.completes.get());
         clickTag("mission-complete-103");
-        onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
+        onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click());
         awaitState(value -> ready(value) && value.missionCollection.item(103).isCompleted());
         scenario.onActivity(activity -> {
             assertTrue(state(activity).missionCollection.item(103).isCompleted());
