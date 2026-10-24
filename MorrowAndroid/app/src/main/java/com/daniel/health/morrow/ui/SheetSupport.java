@@ -15,11 +15,12 @@ import com.google.android.material.bottomsheet.BottomSheetBehavior;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
 import static com.daniel.health.morrow.ui.DesignUi.*;
 
-/** Shared shell only: all visible sheet content is drawn from our own components. */
+/** Fixed modal shell: its content scrolls without dragging the popup itself. */
 final class SheetSupport {
     private SheetSupport() { }
     static BottomSheetDialog open(Context context, String title, String subtitle, View body) {
         BottomSheetDialog dialog = new BottomSheetDialog(context);
+        dialog.getBehavior().setDraggable(false);
         LinearLayout page = column(context);
         WindowInsetsCompat insets = context instanceof Activity
                 ? ViewCompat.getRootWindowInsets(((Activity) context).getWindow().getDecorView()) : null;
@@ -28,9 +29,6 @@ final class SheetSupport {
         // its full touch target above that area before measuring the expanded sheet height.
         page.setPadding(dp(context, 20), dp(context, 10), dp(context, 20), dp(context, 24) + navigationInset);
         page.setBackground(round(context, WHITE, 24, 0));
-        View grip = new View(context); grip.setBackground(round(context, LINE, 3, 0));
-        LinearLayout.LayoutParams gripParams = new LinearLayout.LayoutParams(dp(context, 32), dp(context, 4));
-        gripParams.gravity = Gravity.CENTER_HORIZONTAL; page.addView(grip, gripParams);
         LinearLayout header = row(context);
         TextView heading = text(context, title, 22, INK, true); ViewCompat.setAccessibilityHeading(heading, true);
         header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
@@ -42,6 +40,8 @@ final class SheetSupport {
         if (subtitle != null && !subtitle.isEmpty()) add(page, text(context, subtitle, 14, MUTED, false), 4);
         add(page, body, 18);
         ScrollView scroll = new ScrollView(context); scroll.setVerticalScrollBarEnabled(false); scroll.setFillViewport(false);
+        // This viewport owns vertical gestures; the sheet must not consume nested scroll/fling.
+        scroll.setNestedScrollingEnabled(false);
         scroll.addView(page); dialog.setContentView(scroll);
         dialog.setOnShowListener(ignored -> {
             FrameLayout sheet = dialog.findViewById(com.google.android.material.R.id.design_bottom_sheet);
