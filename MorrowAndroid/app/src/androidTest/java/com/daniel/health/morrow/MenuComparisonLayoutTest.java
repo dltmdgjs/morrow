@@ -90,7 +90,7 @@ public final class MenuComparisonLayoutTest {
                 assertEquals(NearbyRestaurantsActivity.Stage.RESULTS, state(activity).stage);
                 assertEquals(2, state(activity).result.places.size());
                 assertNull(state(activity).aiRequest);
-                assertNotNull(findTag(activity.getWindow().getDecorView(), "restaurant-menu-comparison-settings"));
+                assertNotNull(findTag(activity.getWindow().getDecorView(), "restaurant-meal-guidance-settings"));
                 assertNotNull(findTag(activity.getWindow().getDecorView(), "restaurant-refresh"));
                 surface[0].assertUnchanged(activity);
             });
@@ -114,7 +114,7 @@ public final class MenuComparisonLayoutTest {
                 assertNotNull(findTag(root, "menu-personalization-details"));
                 assertNotNull(findText(root, "열량 450.5 kcal"));
                 SurfaceSnapshot surface = new SurfaceSnapshot(activity);
-                View settings = findTag(root, "restaurant-menu-comparison-settings"); assertNotNull(settings);
+                View settings = findTag(root, "restaurant-meal-guidance-settings"); assertNotNull(settings);
                 View map = (View) SurfaceSnapshot.field(activity, "mapSection");
                 View cards = (View) SurfaceSnapshot.field(activity, "cardSection");
                 ViewGroup page = (ViewGroup) map.getParent();
@@ -124,7 +124,7 @@ public final class MenuComparisonLayoutTest {
             onView(withTagValue(is((Object) "menu-personalization-details"))).perform(scrollTo(), click());
             openFullMenuEvidence(); assertFullMenuEvidenceContains("공식 영양 근거 4");
             onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
-            onView(withTagValue(is((Object) "restaurant-menu-comparison-settings"))).perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withTagValue(is((Object) "restaurant-meal-guidance-settings"))).perform(scrollTo()).check(matches(isDisplayed()));
             assertNoLocationOrProviderRequest(host);
         }
     }
@@ -636,8 +636,8 @@ public final class MenuComparisonLayoutTest {
 
     @Test public void transmissionSettingsExplainOptionalAgreementWithoutGrantingAnything() {
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(fixture(false, true))) {
-            onView(withTagValue(is((Object) "restaurant-menu-comparison-settings"))).perform(scrollTo(), click());
-            onView(withText(containsString("메뉴 비교는 로그인한 뒤 사용할 수 있어요."))).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withTagValue(is((Object) "restaurant-meal-guidance-settings"))).perform(scrollTo(), click());
+            onView(withText(containsString("맞춤 추천은 로그인한 뒤 사용할 수 있어요."))).inRoot(isDialog()).check(matches(isDisplayed()));
             onView(withText(containsString("식당 검색은 계속 이용할 수 있어요."))).inRoot(isDialog()).check(matches(isDisplayed()));
             onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
             host.onActivity(activity -> {
@@ -810,6 +810,12 @@ public final class MenuComparisonLayoutTest {
                 "restaurant-menu-comparison-status", "restaurant-menu-comparison-enable", "restaurant-menu-comparison-cancel"})
             assertNull("Removed comparison controls must not return on result or AI updates: " + tag, findTag(root, tag));
         assertNull(findText(root, "내 기록으로 메뉴 비교"));
+        assertNull(findTag(root, "restaurant-menu-comparison-settings"));
+        assertNull(findText(root, "메뉴 비교 전송 설정"));
+        assertNull(findText(root, "식사 선택 안내 전송 설정"));
+        assertEquals("Only the existing automatic purpose has a settings entry", 1,
+                countTag(root, "restaurant-meal-guidance-settings"));
+        assertEquals(1, countText(root, "맞춤 식당·메뉴 추천"));
     }
     private static int countText(View root, String text) {
         int count = root instanceof TextView && text.contentEquals(((TextView) root).getText()) ? 1 : 0;
