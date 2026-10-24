@@ -34,7 +34,7 @@ public final class ChatAttemptAudit {
         for (String name : List.of("mainProviderCalls", "scopeClassifierCalls", "healthToolCalls",
                 "knowledgeToolCalls", "embeddingCalls", "vectorSearchCalls", "unsupportedClaims",
                 "unsupportedNumericClaims", "fakeEvidenceIds", "sourceMismatches", "sectionMismatches",
-                "validationRejects", "regenerations")) counts.put(name, new AtomicInteger());
+                "validationRejects", "regenerations", "recordAnalysisFallbacks")) counts.put(name, new AtomicInteger());
     }
     public void decision(ScopeDecision value) {
         decision = value;

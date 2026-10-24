@@ -90,6 +90,7 @@ public class ChatPresentationAssembler {
         private LocalDate nutritionDate;
         private Range graphRange;
         private boolean actualHealthRead;
+        private ChatPresentationResponse.RecordInsight recordInsight;
         private int searches;
 
         private Attempt(Long memberId, AiHealthContext context) {
@@ -119,6 +120,10 @@ public class ChatPresentationAssembler {
 
         public synchronized void showRecordAnalysisOptions(List<AnalysisOption> options) {
             analysisOptions = options == null ? List.of() : List.copyOf(options);
+        }
+
+        public synchronized void showRecordInsight(ChatPresentationResponse.RecordInsight insight) {
+            if (actualHealthRead && graphRange != null) recordInsight = insight;
         }
 
         /** Public catalog read. IDs offered here are the only IDs accepted by selectMeals. */
@@ -217,6 +222,10 @@ public class ChatPresentationAssembler {
             }
             if (!actualHealthRead && workouts.isEmpty()) return null;
             List<Block> blocks = new ArrayList<>();
+            if (recordInsight != null && graphRange != null) {
+                blocks.add(new Block("RECORD_INSIGHT", "기록 분석", graphRange.start.toString(), graphRange.end.toString(),
+                        null, null, List.of(), List.of(), List.of(), List.of(), recordInsight));
+            }
             if (nutritionDate != null && daily.containsKey(nutritionDate)) {
                 Point source = daily.get(nutritionDate);
                 blocks.add(new Block("NUTRIENT_PROGRESS", "기록된 섭취량", nutritionDate.toString(), nutritionDate.toString(),

@@ -11,6 +11,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 import androidx.lifecycle.ViewModelProvider;
+import androidx.core.view.ViewCompat;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -55,6 +56,7 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public final class RecordAnalysisChoicesUiTest {
     private static final String ENTRY = "식사와 운동 기록을 분석해줘.";
+    private static final String DUPLICATE_BODY = "중복 본문 검증용: 그래프 수치를 본문에서 반복하지 않아요.";
     private static final String[] PERIODS = {"TODAY", "WEEK", "MONTH"};
     private static final String[] STARTS = {"2026-10-09", "2026-10-05", "2026-10-01"};
     private CoachHomeFixture home;
@@ -67,6 +69,7 @@ public final class RecordAnalysisChoicesUiTest {
         Context target = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertEquals("com.daniel.health.morrow.e2e", target.getPackageName());
         assertEquals("http://10.0.2.2:18090/", BuildConfig.API_BASE_URL);
+        assertFalse(BuildConfig.MAPS_CONFIGURED); assertFalse(BuildConfig.GOOGLE_LOGIN_CONFIGURED);
         home = new CoachHomeFixture(); chat = new AnalysisFixture(home);
         server = new MockWebServer(); server.setDispatcher(chat); server.start(InetAddress.getByName("127.0.0.1"), 0);
         memory = new MissionCollectionMemoryGateway(server.url("/").newBuilder().host("127.0.0.1").build().toString());
@@ -205,6 +208,56 @@ public final class RecordAnalysisChoicesUiTest {
             capture(view, "chat-record-analysis-choices-synthetic.png");
         });
     }
+    @Test public void insightReplyHidesDuplicateBodyAndKeepsExpandedDetailsAcrossHistoryReload() throws Exception {
+        chat.selectedPresentation = insightPresentation(); chat.selectedBody = DUPLICATE_BODY;
+        openRoom();
+        scenario.onActivity(activity -> root(activity).findViewWithTag("chat-analysis-WEEK").performClick());
+        await(state -> !state.chatSending && state.messages.size() == 4);
+        scenario.onActivity(activity -> {
+            View page = root(activity);
+            assertFalse("The structured insight replaces duplicate body text", allText(page).contains(DUPLICATE_BODY));
+            assertTrue(allText(page).contains("저녁 식사와 운동을 함께 살펴봤어요."));
+            assertTrue(allText(page).contains("식사 2/5일 · 운동 1/5일"));
+            assertEquals(View.GONE, page.findViewWithTag("chat-insight-details").getVisibility());
+            assertEquals("접힘", ViewCompat.getStateDescription(page.findViewWithTag("chat-insight-details-toggle")));
+        });
+        onView(withTagValue(is((Object) "chat-insight-details-toggle"))).perform(scrollTo(), click());
+        scenario.onActivity(activity -> {
+            assertEquals(View.VISIBLE, root(activity).findViewWithTag("chat-insight-details").getVisibility());
+            assertEquals("펼쳐짐", ViewCompat.getStateDescription(root(activity).findViewWithTag("chat-insight-details-toggle")));
+        });
+        captureChatIfRequested("record-insight-live-chat-synthetic.png");
+        // Change only the server-stored fallback text to force a rebuilt answer view for the same
+        // assistant message. Expansion must survive through the owner's per-message state, not
+        // merely because a previously attached custom view happened to be reused.
+        JsonArray history = chat.history.get(201L);
+        synchronized (history) { history.get(3).getAsJsonObject().addProperty("content", DUPLICATE_BODY + " 갱신"); }
+        scenario.onActivity(activity -> state(activity).loadChat(false));
+        await(state -> !state.chatLoading && state.messages.size() == 4
+                && state.messages.get(3).get("content").getAsString().endsWith("갱신"));
+        scenario.onActivity(activity -> {
+            assertFalse(allText(root(activity)).contains(DUPLICATE_BODY));
+            assertEquals(View.VISIBLE, root(activity).findViewWithTag("chat-insight-details").getVisibility());
+            assertEquals("펼쳐짐", ViewCompat.getStateDescription(root(activity).findViewWithTag("chat-insight-details-toggle")));
+            assertNotNull(root(activity).findViewWithTag("chat-block-ENERGY_TREND"));
+        });
+        assertEquals(1, chat.posts.get()); assertEquals(0, home.roomCreates.get()); assertNoRecordWrites();
+    }
+    @Test public void malformedInsightReplyKeepsTheOriginalBodyAndOrdinaryGraphVisible() {
+        JsonObject malformed = insightPresentation();
+        malformed.getAsJsonArray("blocks").get(0).getAsJsonObject().getAsJsonObject("insight").addProperty("foodRecordedDays", -1);
+        chat.selectedPresentation = malformed; chat.selectedBody = DUPLICATE_BODY;
+        openRoom(); scenario.onActivity(activity -> root(activity).findViewWithTag("chat-analysis-WEEK").performClick());
+        await(state -> !state.chatSending && state.messages.size() == 4);
+        scenario.onActivity(activity -> {
+            assertTrue("Unusable optional data must never hide a readable reply", allText(root(activity)).contains(DUPLICATE_BODY));
+            assertNull(root(activity).findViewWithTag("chat-block-RECORD_INSIGHT"));
+            assertNull(root(activity).findViewWithTag("chat-insight-details-toggle"));
+            View graph = root(activity).findViewWithTag("chat-block-ENERGY_TREND");
+            assertNotNull(graph); assertEquals(View.VISIBLE, graph.getVisibility());
+        });
+        assertEquals(1, chat.posts.get()); assertNoRecordWrites();
+    }
     private void launchCoach() {
         scenario = ActivityScenario.launch(LiveActivity.class);
         await(state -> !state.loading && state.missionCollection != null && !state.missionBusy);
@@ -248,6 +301,13 @@ public final class RecordAnalysisChoicesUiTest {
             } catch (java.io.IOException error) { throw new AssertionError(error); }
         } finally { bitmap.recycle(); }
     }
+    private static void captureChatIfRequested(String name) throws Exception {
+        if (!"true".equals(InstrumentationRegistry.getArguments().getString("recordInsightScreenshots"))) return;
+        Bitmap bitmap = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot(); assertNotNull(bitmap);
+        try (FileOutputStream output = new FileOutputStream(new File(InstrumentationRegistry.getInstrumentation().getTargetContext().getCacheDir(), name))) {
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output));
+        } finally { bitmap.recycle(); }
+    }
     private static String prompt(String start, String end) { return start + "부터 " + end + "까지 식사와 운동 기록을 분석해줘."; }
     private static JsonObject presentation() {
         JsonObject value = new JsonObject(); value.addProperty("version", 1); JsonArray blocks = new JsonArray(); JsonObject block = new JsonObject();
@@ -258,6 +318,20 @@ public final class RecordAnalysisChoicesUiTest {
             option.addProperty("startDate", STARTS[index]); option.addProperty("endDate", "2026-10-09"); option.addProperty("prompt", prompt(STARTS[index], "2026-10-09")); options.add(option); }
         block.add("analysisOptions", options); blocks.add(block); value.add("blocks", blocks); return value;
     }
+    private static JsonObject insightPresentation() {
+        return JsonParser.parseString("{\"version\":1,\"blocks\":["
+                + "{\"type\":\"RECORD_INSIGHT\",\"title\":\"이번 주 기록\",\"startDate\":\"2026-10-05\",\"endDate\":\"2026-10-09\","
+                + "\"insight\":{\"headline\":\"저녁 식사와 운동을 함께 살펴봤어요.\","
+                + "\"meaning\":\"식사 기록은 이틀이어서 주간 섭취 부족을 단정하지 않았어요.\","
+                + "\"evidence\":[\"8일 저녁에는 달걀이 기록돼 있어요.\",\"8일에는 운동 65분이 기록돼 있어요.\"],"
+                + "\"nextStep\":\"다음 식사는 평소 먹던 메뉴와 목표를 함께 비교해 골라보세요.\","
+                + "\"totalDays\":5,\"foodRecordedDays\":2,\"exerciseRecordedDays\":1,"
+                + "\"detailNotes\":[\"기록한 식사만 합산했어요.\",\"미기록일을 실제 섭취나 운동 없음으로 보지 않았어요.\"]}},"
+                + "{\"type\":\"ENERGY_TREND\",\"title\":\"기록 비교\",\"startDate\":\"2026-10-05\",\"endDate\":\"2026-10-09\","
+                + "\"points\":[{\"date\":\"2026-10-07\",\"foodRecorded\":true,\"exerciseRecorded\":false,\"consumedCalories\":446},"
+                + "{\"date\":\"2026-10-08\",\"foodRecorded\":true,\"exerciseRecorded\":true,\"consumedCalories\":1085,\"burnedCalories\":443},"
+                + "{\"date\":\"2026-10-09\",\"foodRecorded\":false,\"exerciseRecorded\":false}]}]}").getAsJsonObject();
+    }
     private static final class AnalysisFixture extends Dispatcher {
         final CoachHomeFixture home;
         final AtomicInteger posts = new AtomicInteger(), unexpectedWrites = new AtomicInteger();
@@ -265,6 +339,8 @@ public final class RecordAnalysisChoicesUiTest {
         final Map<Long, JsonArray> history = new ConcurrentHashMap<>(); final AtomicBoolean hold = new AtomicBoolean();
         final CountDownLatch started = new CountDownLatch(1), released = new CountDownLatch(1);
         final JsonObject presentation = RecordAnalysisChoicesUiTest.presentation();
+        volatile JsonObject selectedPresentation;
+        volatile String selectedBody;
         AnalysisFixture(CoachHomeFixture home) { this.home = home; JsonArray initial = new JsonArray(); initial.add(message(11, "USER", ENTRY)); initial.add(assistant(12, presentation)); history.put(201L, initial); }
         @Override public MockResponse dispatch(RecordedRequest request) {
             String path = request.getPath().split("\\?")[0]; String method = request.getMethod();
@@ -278,7 +354,9 @@ public final class RecordAnalysisChoicesUiTest {
                     if (hold.get()) { started.countDown(); try { if (!released.await(30, TimeUnit.SECONDS)) return new MockResponse().setResponseCode(503); }
                         catch (InterruptedException error) { Thread.currentThread().interrupt(); return new MockResponse().setResponseCode(503); } }
                     JsonObject user = message(1000 + index * 2L, "USER", content);
-                    JsonObject answer = assistant(1001 + index * 2L, ENTRY.equals(content) ? presentation : nutrition());
+                    JsonObject answer = assistant(1001 + index * 2L, ENTRY.equals(content) ? presentation
+                            : selectedPresentation == null ? nutrition() : selectedPresentation);
+                    if (!ENTRY.equals(content) && selectedBody != null) answer.addProperty("content", selectedBody);
                     JsonArray rows = history.computeIfAbsent(room, unused -> new JsonArray()); synchronized (rows) { rows.add(user); rows.add(answer); }
                     JsonObject result = new JsonObject(); result.add("userMessage", user); result.add("assistantMessage", answer); return json(result);
                 }

@@ -41,10 +41,13 @@ import static org.mockito.Mockito.*;
 class SpringAiRecordAnalysisTransportTest {
     private static final String MODEL = "loopback-configured-record-analysis-model";
     private static final String KEY = "loopback-fixture-not-a-credential";
-    private static final String ANSWER = "2026-10-05~2026-10-10 기록에서 섭취 700 kcal와 운동 소모 120 kcal를 확인했어요.";
-    private static final String DATA = "{\"startDate\":\"2026-10-05\",\"endDate\":\"2026-10-10\","
+    private static final String ANSWER = "{\"headline\":\"운동한 날의 식사 선택부터 살펴볼게요.\","
+            + "\"meaning\":\"함께 남긴 식사와 운동이 다음 선택의 단서예요.\",\"evidenceIds\":[\"E1\"],"
+            + "\"nextStep\":\"다음 식사는 기록했던 두부 메뉴를 선택지에 넣어보세요.\"}";
+    private static final String DATA = "{\"record\":{\"startDate\":\"2026-10-05\",\"endDate\":\"2026-10-10\","
             + "\"totals\":{\"foodRecordCount\":2,\"exerciseRecordCount\":1,\"consumedCalories\":700,\"burnedCalories\":120},"
-            + "\"syntheticFact\":\"PRIVATE_RECORD_FACT\"}";
+            + "\"syntheticFact\":\"PRIVATE_RECORD_FACT\"},"
+            + "\"approvedEvidence\":[{\"id\":\"E1\",\"text\":\"저녁 식사에 두부가 기록됐어요.\"}],\"sparse\":true}";
     private final ObjectMapper json = new ObjectMapper();
     private final AtomicInteger requests = new AtomicInteger();
     private final AtomicReference<String> requestBody = new AtomicReference<>();
