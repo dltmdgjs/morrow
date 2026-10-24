@@ -124,7 +124,7 @@ public final class FoodEditorPreviewJourneyTest {
             View root = activity.getWindow().getDecorView();
             View back = required(root, "record-back");
             assertTrue("Back must be an icon button", back instanceof IconButton);
-            assertEquals("기록 화면 나가기", back.getContentDescription().toString());
+            assertEquals("기록 팝업 닫기", back.getContentDescription().toString());
             assertEquals(1, ((ViewGroup) back).getChildCount());
             assertTrue(((ViewGroup) back).getChildAt(0) instanceof IconView);
             assertNoRemovedCopy(root);

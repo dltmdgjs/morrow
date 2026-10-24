@@ -291,7 +291,9 @@ public final class UnifiedMealEntryJourneyTest {
             ((ViewGroup) activity.getWindow().getDecorView().findViewWithTag("record-entry-mode")).getChildAt(0).performClick();
         });
         assertEquals(1, selected("record-entry-mode")); assertEquals(1, writes.get());
-        clickTag("record-back"); await(() -> host.getState() == Lifecycle.State.DESTROYED, "Close should return an uncertainty result for record refresh");
+        // The close icon is in the fixed popup header, outside the scrolling form body.
+        onView(withTagValue(is((Object) "record-back"))).perform(click());
+        await(() -> host.getState() == Lifecycle.State.DESTROYED, "Close should return an uncertainty result for record refresh");
         assertEquals(Activity.RESULT_OK, host.getResult().getResultCode());
         Intent result = host.getResult().getResultData(); assertNotNull(result);
         assertTrue(result.getBooleanExtra("photoSaveUncertain", false)); assertEquals("2026-10-01", result.getStringExtra("photoRecordDate"));
