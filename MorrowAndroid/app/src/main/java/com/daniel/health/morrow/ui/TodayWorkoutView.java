@@ -1,13 +1,7 @@
 package com.daniel.health.morrow.ui;
 
 import android.content.Context;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.RectF;
 import android.view.Gravity;
-import android.view.View;
-import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.core.view.ViewCompat;
@@ -55,7 +49,7 @@ public final class TodayWorkoutView extends LinearLayout {
                         TextView reason = text(context, item.reason, 10, MUTED, false); reason.setMaxLines(2); add(words, reason, 4);
                     }
                     LayoutParams labels = new LayoutParams(0, -2, 1); labels.rightMargin = dp(context, 8); line.addView(words, labels);
-                    WorkoutCheck check = new WorkoutCheck(context, item.completed);
+                    CompletionCheck check = new CompletionCheck(context, item.completed);
                     check.setTag("workout-complete-" + item.id); check.setEnabled(!busy && !item.completed);
                     check.setAlpha(busy && !item.completed ? .45f : 1);
                     check.setContentDescription(item.name + ", " + item.durationMinutes + "분, " + (item.completed ? "완료" : "운동 완료 확인"));
@@ -72,18 +66,5 @@ public final class TodayWorkoutView extends LinearLayout {
         } else if (error != null && !error.isEmpty()) {
             ActionButton refresh = button(context, "계획 다시 확인", false, listener::onRefresh); refresh.setTag("workout-refresh"); refresh.setEnabled(!busy); add(this, refresh, 8);
         }
-    }
-    /** Draw a custom checkbox while exposing its real state to assistive technology. */
-    private static final class WorkoutCheck extends View {
-        private final boolean checked; private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG); private final Path tick = new Path();
-        private final RectF box = new RectF();
-        WorkoutCheck(Context context, boolean checked) { super(context); this.checked = checked; setClickable(true); setFocusable(true); }
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas); float size = dp(getContext(), 24), left = (getWidth() - size) / 2f, top = (getHeight() - size) / 2f;
-            box.set(left, top, left + size, top + size); paint.setStyle(Paint.Style.FILL); paint.setColor(checked ? BLUE : BG); canvas.drawRoundRect(box, dp(getContext(), 7), dp(getContext(), 7), paint);
-            if (!checked) { paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(dp(getContext(), 1.5f)); paint.setColor(LINE); canvas.drawRoundRect(box, dp(getContext(), 7), dp(getContext(), 7), paint); }
-            else { paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(dp(getContext(), 2)); paint.setStrokeCap(Paint.Cap.ROUND); paint.setStrokeJoin(Paint.Join.ROUND); paint.setColor(WHITE); tick.reset(); tick.moveTo(left + size * .27f, top + size * .5f); tick.lineTo(left + size * .44f, top + size * .67f); tick.lineTo(left + size * .75f, top + size * .33f); canvas.drawPath(tick, paint); }
-        }
-        @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) { super.onInitializeAccessibilityNodeInfo(info); info.setClassName("android.widget.CheckBox"); info.setCheckable(true); info.setChecked(checked); }
     }
 }

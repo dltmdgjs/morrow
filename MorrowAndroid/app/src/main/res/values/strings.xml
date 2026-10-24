@@ -19,9 +19,10 @@
     <string name="mission_complete">완료</string>
     <string name="mission_completing">처리 중</string>
     <string name="mission_done">완료됨</string>
+    <string name="mission_not_completed">미완료</string>
     <string name="mission_category_details">%1$s · 자세히 보기</string>
     <string name="mission_details_accessibility">%1$s, %2$s, 미션 상세</string>
-    <string name="mission_complete_accessibility">%1$s 미션 완료하기</string>
+    <string name="mission_complete_accessibility">%1$s 미션 완료 확인</string>
     <string name="mission_done_accessibility">%1$s 미션 완료됨</string>
     <string name="mission_category_activity">운동</string>
     <string name="mission_category_nutrition">식사</string>
