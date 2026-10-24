@@ -58,13 +58,13 @@ public final class TodayWorkoutView extends LinearLayout {
                     WorkoutCheck check = new WorkoutCheck(context, item.completed);
                     check.setTag("workout-complete-" + item.id); check.setEnabled(!busy && !item.completed);
                     check.setAlpha(busy && !item.completed ? .45f : 1);
-                    check.setContentDescription(item.name + ", " + item.durationMinutes + "분, " + (item.completed ? "완료" : "완료하고 운동 기록 저장"));
+                    check.setContentDescription(item.name + ", " + item.durationMinutes + "분, " + (item.completed ? "완료" : "운동 완료 확인"));
                     check.setOnClickListener(ignored -> { if (check.isEnabled()) listener.onComplete(plan, item); });
                     line.addView(check, new LayoutParams(dp(context, 48), dp(context, 48))); add(group, line, 4);
                 }
                 add(this, group, 10);
             }
-            add(this, text(context, "마친 운동을 체크하면 계획한 시간으로 기록됩니다. 기록 탭에서 수정할 수 있어요.", 10, MUTED, false), 10);
+            add(this, text(context, "완료를 확인하면 계획한 시간으로 기록돼요. 홈에서 수정할 수 있어요.", 10, MUTED, false), 10);
         }
         if (error != null && !error.isEmpty()) { TextView failure = text(context, error, 12, 0xff9B4033, false); failure.setTag("workout-error"); add(this, failure, 12); }
         if (weightRequired) {

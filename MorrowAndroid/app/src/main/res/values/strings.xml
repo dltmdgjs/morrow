@@ -30,6 +30,9 @@
     <string name="mission_confirm_title">미션을 완료했나요?</string>
     <string name="mission_confirm_action">완료했어요</string>
     <string name="mission_confirm_cancel">아직이에요</string>
+    <string name="workout_confirm_title">운동을 완료했나요?</string>
+    <string name="workout_confirm_message">%1$s · %2$d분\n\n계획 시간으로 운동 기록에 저장돼요.</string>
+    <string name="workout_confirm_close">운동 완료 확인 닫기</string>
     <string name="mission_details_reason">이 미션을 고른 이유\n%1$s</string>
     <string name="mission_close">닫기</string>
 </resources>
