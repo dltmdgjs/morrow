@@ -257,7 +257,14 @@ public final class LiveActivity extends AppCompatActivity {
         section(page,"식사 내역","전체 기록",()->tab(1));
         JsonArray foods=array(state.todayRecord,"foods");
         if(state.todayRecord!=null && foods.size()==0)empty(page,"아직 식사 기록이 없습니다.","식사 검색 또는 직접 입력으로 추가하세요.");
-        for(JsonElement e:foods){JsonObject food=e.getAsJsonObject();recordRow(page,"FOOD",food,str(food,"foodName"),mealLabel(str(food,"mealType"))+" · "+integer(num(food,"calories"))+" kcal",state.today);}
+        if(state.todayRecord!=null)mealRecords(page,foods,false,state.today);
+    }
+    private void mealRecords(LinearLayout page,JsonArray foods,boolean showEmpty,LocalDate date){
+        MealRecordsView meals=new MealRecordsView(this);
+        meals.update(foods,showEmpty,new MealRecordsView.Listener(){
+            public void onAdd(String mealType){openRecord("FOOD",date,null,mealType);}
+            public void onEdit(JsonObject record){openRecord("FOOD",date,record);}
+        });add(page,meals,8);
     }
     private void mission(LinearLayout page){
         MissionCollectionView view=new MissionCollectionView(this);
@@ -295,10 +302,18 @@ public final class LiveActivity extends AppCompatActivity {
         if(state.dayRecord==null)add(page,t("기록 확인 중",13,MUTED,false),20);
         else{
             JsonObject totals=object(state.dayRecord,"nutritionSummary");LinearLayout total=card(WHITE,16);LinearLayout row=row(this);row.addView(t("섭취 "+integer(num(totals,"totalCalories"))+" kcal",17,INK,true),weighted());row.addView(link("＋ 추가",()->recordChooser(state.selected)));total.addView(row);add(page,total,16);
-            if(foods.size()==0 && exercises.size()==0 && weight==null)empty(page,"이 날짜에는 기록이 없습니다.","식사·운동·체중을 추가할 수 있습니다.");
-            for(JsonElement e:foods){JsonObject v=e.getAsJsonObject();recordRow(page,"FOOD",v,str(v,"foodName"),mealLabel(str(v,"mealType"))+" · "+decimal(num(v,"amount"))+" "+str(v,"amountUnit","g")+" · "+integer(num(v,"calories"))+" kcal",state.selected);}
-            for(JsonElement e:exercises){JsonObject v=e.getAsJsonObject();recordRow(page,"EXERCISE",v,str(v,"exerciseName"),integer(num(v,"duration"))+"분 · "+integer(num(v,"caloriesBurned"))+" kcal",state.selected);}
-            if(weight!=null)recordRow(page,"WEIGHT",weight,"체중",decimal(num(weight,"weight"))+" kg",state.selected);
+            mealRecords(page,foods,true,state.selected);
+            LocalDate recordDate=state.selected;
+            LinearLayout activity=column(this);activity.setTag("records-exercise-section");
+            section(activity,"운동","＋ 추가",()->openRecord("EXERCISE",recordDate,null));
+            if(exercises.size()==0)add(activity,t("운동 기록이 없습니다.",12,MUTED,false),8);
+            for(JsonElement e:exercises){JsonObject v=e.getAsJsonObject();recordRow(activity,"EXERCISE",v,str(v,"exerciseName"),integer(num(v,"duration"))+"분 · "+integer(num(v,"caloriesBurned"))+" kcal",recordDate);}
+            page.addView(activity);
+            LinearLayout weights=column(this);weights.setTag("records-weight-section");
+            section(weights,"체중",weight==null?"＋ 추가":"수정",()->openRecord("WEIGHT",recordDate,weight));
+            if(weight==null)add(weights,t("체중 기록이 없습니다.",12,MUTED,false),8);
+            else recordRow(weights,"WEIGHT",weight,"체중",decimal(num(weight,"weight"))+" kg",recordDate);
+            page.addView(weights);
         }
         section(page,"통계","",()->{});
         add(page,segmented(this,new String[]{"최근 7일","최근 30일"},state.period==7?0:1,i->state.period(i==0?7:30)),8);
@@ -417,7 +432,8 @@ public final class LiveActivity extends AppCompatActivity {
     }
     private void leaveChat(){if(state.creatingRoom){Toast.makeText(this,"채팅 준비 중입니다. 잠시만 기다려주세요.",Toast.LENGTH_SHORT).show();return;}if(!state.draft.isEmpty() && !state.chatSending)ConfirmSheet.show(this,"코치로 돌아갈까요?","입력 중인 내용은 지워집니다.","이동","계속 작성",false,state::closeChat);else state.closeChat();}
     private void recordChooser(LocalDate date){ChoiceSheet.show(this,"기록 추가",date.format(DAY),new String[]{"식사","운동","체중"},-1,i->openRecord(new String[]{"FOOD","EXERCISE","WEIGHT"}[i],date,null));}
-    private void openRecord(String type,LocalDate date,JsonObject record){Intent i=new Intent(this,RecordActivity.class).putExtra("type",type).putExtra("date",date.toString());if(record!=null)i.putExtra("record",record.toString());state.prepareRecordEditor();editor.launch(i);}
+    private void openRecord(String type,LocalDate date,JsonObject record){openRecord(type,date,record,null);}
+    private void openRecord(String type,LocalDate date,JsonObject record,String mealType){Intent i=new Intent(this,RecordActivity.class).putExtra("type",type).putExtra("date",date.toString());if(record!=null)i.putExtra("record",record.toString());if(mealType!=null)i.putExtra("mealType",mealType);state.prepareRecordEditor();editor.launch(i);}
     private void prepareMealRecord(ChatPresentation.Meal meal){
         // This is navigation only. The editor resolves current catalog data and requires explicit save.
         state.prepareRecordEditor();
@@ -460,5 +476,4 @@ public final class LiveActivity extends AppCompatActivity {
     private TextView t(String value,float size,int color,boolean bold){return text(this,value,size,color,bold);}
     private int d(float value){return dp(this,value);}
     private LinearLayout.LayoutParams weighted(){return new LinearLayout.LayoutParams(0,-2,1);}
-    private static String mealLabel(String meal){switch(meal){case "BREAKFAST":return "아침";case "LUNCH":return "점심";case "DINNER":return "저녁";default:return "간식";}}
 }

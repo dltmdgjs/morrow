@@ -75,6 +75,8 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
         if(!state.initialized){
             state.kind=getIntent().getStringExtra("type");if(!Arrays.asList("FOOD","EXERCISE","WEIGHT").contains(state.kind)){finish();return;}
             try{state.date=LocalDate.parse(getIntent().getStringExtra("date"));}catch(Exception e){state.date=LocalDate.now();}
+            String initialMeal=getIntent().getStringExtra("mealType");
+            if("FOOD".equals(state.kind)&&Arrays.asList(meals).contains(initialMeal))state.meal=initialMeal;
             String savedRecord=getIntent().getStringExtra("record");
             if(savedRecord!=null){JsonObject record=JsonParser.parseString(savedRecord).getAsJsonObject();state.id=id(record);state.meal=str(record,"mealType","BREAKFAST");
                 if(state.kind.equals("WEIGHT"))state.weightOriginal=record.deepCopy();
