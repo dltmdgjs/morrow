@@ -5,6 +5,7 @@ import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.closeSoftKeyboard;
 import static androidx.test.espresso.action.ViewActions.replaceText;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.action.ViewActions.swipeDown;
 import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.RootMatchers.isPlatformPopup;
@@ -198,8 +199,15 @@ public final class CommunityLiveVerificationTest {
                 assertNotNull(feed); feed.fullScroll(View.FOCUS_DOWN);
             });
             await(() -> feedPostCount() > 20, "Scrolling the filtered feed must load an additional page");
+            await(() -> visibleTag("community-feed-scroll-top"), "A scrolled feed must show the floating up arrow");
+            capture("community-live-scroll-top");
+            tap("community-feed-scroll-top", false, false);
+            await(() -> feedY() == 0 && !visibleTag("community-feed-scroll-top"),
+                    "The floating up arrow must return to the top and disappear");
+            report.addProperty("dynamicFeedUpArrowReturnsToTopWithoutDroppingLoadedPages", true);
             int loadedBeforeDetail = feedPostCount();
             onView(tag("community-comments-" + exercisePostId)).perform(scrollTo());
+            assertCommentClearOfFloatingArrow(exercisePostId);
             int feedBeforeDetail = feedY();
             assertTrue("Back navigation must be verified from a genuinely scrolled feed", feedBeforeDetail > 0);
             tap("community-comments-" + exercisePostId, false, false);
@@ -615,6 +623,7 @@ public final class CommunityLiveVerificationTest {
             await(() -> feedReady("MEAL","FOLLOWING",true),"Following must load meals from followed authors");
             chooseFeedCategory("EXERCISE");
             await(() -> feedReady("EXERCISE","FOLLOWING",true),"Following must load exercises without resetting the category");
+            verifyPullRefreshWithSelectedFilters();
             capture("community-live-following-exercise-dropdown");
             chooseFeedView("ALL");chooseFeedCategory("ALL");
             await(() -> feedReady("ALL","ALL",true),"The normal feed must remain available after filtering");
@@ -632,6 +641,7 @@ public final class CommunityLiveVerificationTest {
             temporaryExercises.add(id(scoped(recipient, "POST", "exercises/from-master", json("date", start.toString(),
                     "exerciseMasterId", exerciseMasterId, "durationMinutes", 10))));
             segment("community-sections", 1, false);
+            onView(tag("community-challenges-refresh")).check(doesNotExist());
             tap("community-challenge-join-ACTIVE_THREE_DAYS", false, true);
             await(() -> bool(challenge(scoped(recipient, "GET", "community/challenges", null), "ACTIVE_THREE_DAYS"), "joined"), "Challenge participation was not saved");
             JsonObject joined = challenge(scoped(recipient, "GET", "community/challenges", null), "ACTIVE_THREE_DAYS");
@@ -801,6 +811,56 @@ public final class CommunityLiveVerificationTest {
             ScrollView feed = activity.findViewById(android.R.id.content).findViewWithTag("community-feed-scroll");
             assertNotNull(feed); value.set(feed.getScrollY());
         }); return value.get();
+    }
+    private boolean visibleTag(String tag) {
+        AtomicBoolean visible = new AtomicBoolean();
+        scenario.onActivity(activity -> {
+            View view = activity.findViewById(android.R.id.content).findViewWithTag(tag);
+            visible.set(view != null && view.isShown() && view.getAlpha() > .95f);
+        });
+        return visible.get();
+    }
+    private void assertCommentClearOfFloatingArrow(long postId) {
+        AtomicBoolean covered = new AtomicBoolean();
+        scenario.onActivity(activity -> {
+            View root = activity.findViewById(android.R.id.content);
+            View target = root.findViewWithTag("community-comments-" + postId);
+            View arrow = root.findViewWithTag("community-feed-scroll-top");
+            android.graphics.Rect control = new android.graphics.Rect(), floating = new android.graphics.Rect();
+            assertNotNull(target); assertTrue(target.getGlobalVisibleRect(control));
+            boolean shown = arrow != null && arrow.isShown() && arrow.getGlobalVisibleRect(floating);
+            JsonObject geometry = json("controlCenterX", control.centerX(), "controlCenterY", control.centerY(),
+                    "arrowShown", shown, "arrowLeft", floating.left, "arrowTop", floating.top,
+                    "arrowRight", floating.right, "arrowBottom", floating.bottom);
+            report.add("syntheticCommentRevealGeometry", geometry);
+            covered.set(shown && floating.contains(control.centerX(), control.centerY()));
+        });
+        if (covered.get()) capture("community-live-covered-comment");
+        assertFalse("Revealing a comment control must keep its tap target above the floating up arrow", covered.get());
+        report.addProperty("focusedCommentIsClearOfFloatingUpArrow", true);
+    }
+    private void verifyPullRefreshWithSelectedFilters() {
+        onView(tag("community-refresh")).check(doesNotExist());
+        JsonObject fresh = json("clientRequestId", UUID.randomUUID().toString(), "category", "EXERCISE",
+                "text", "아래로 당긴 뒤 새로 보이는 가상 운동 글입니다.");
+        long postId = id(scoped(source, "POST", "community/posts", fresh)); source.posts.add(postId);
+        onView(tag("community-post-" + postId)).check(doesNotExist());
+        scenario.onActivity(activity -> {
+            ScrollView feed = activity.findViewById(android.R.id.content).findViewWithTag("community-feed-scroll");
+            assertNotNull(feed); feed.scrollTo(0, 0);
+        });
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        // Dispatch a real finger swipe, not a refresh callback or the deleted toolbar button.
+        onView(tag("community-feed-scroll")).perform(swipeDown());
+        awaitTag("community-post-" + postId, false);
+        await(() -> feedReady("EXERCISE", "FOLLOWING", true),
+                "Pull refresh must keep the selected following view and exercise category");
+        await(() -> !visibleTag("community-feed-pull-indicator"),
+                "The pull indicator must stop after the new feed response");
+        assertEquals(0, feedY());
+        capture("community-live-pull-refreshed-feed");
+        report.addProperty("actualPullRefreshLoadsANewPostAndPreservesSelectedFilters", true);
+        report.addProperty("toolbarRefreshButtonRemovedAndPullIndicatorFinishes", true);
     }
     private int feedPostCount() {
         java.util.concurrent.atomic.AtomicInteger value = new java.util.concurrent.atomic.AtomicInteger();

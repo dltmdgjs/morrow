@@ -85,6 +85,7 @@ public final class CommunityScreen extends LinearLayout {
     private final Set<Long> imageLoading=new HashSet<>();
     private final ArrayDeque<Long> imageQueue=new ArrayDeque<>();
     private final ScrollView feedScroll;
+    private final CommunityScrollPane feedPane;
     private final LinearLayout feedItems;
     private final CommunityFeedFilter feedViewLabel;
     private final LinearLayout feedFilters;
@@ -114,9 +115,10 @@ public final class CommunityScreen extends LinearLayout {
         LinearLayout filters=column(activity);feedFilters=filters;filters.setPadding(d(20),d(4),d(20),d(4));
         LinearLayout tools=row(activity);feedViewLabel=new CommunityFeedFilter(activity,this::alive,this::selectFeedView);tools.addView(feedViewLabel,weight());
         categoryControl=CommunityFeedFilter.categories(activity,this::alive,this::selectCategory);categoryControl.setPadding(d(8),0,d(8),0);tools.addView(categoryControl,new LayoutParams(d(88),-2));
-        tools.addView(icon("refresh","피드 새로고침","community-refresh",this::refresh),new LayoutParams(d(48),d(48)));filters.addView(tools);addView(filters);
-        feedScroll=new ScrollView(activity);feedScroll.setTag("community-feed-scroll");feedScroll.setFillViewport(true);feedScroll.setVerticalScrollBarEnabled(false);
-        feedItems=column(activity);feedItems.setPadding(d(20),d(2),d(20),d(28));feedScroll.addView(feedItems);addView(feedScroll,new LayoutParams(-1,0,1));
+        filters.addView(tools);addView(filters);
+        feedPane=new CommunityScrollPane(activity,"community-feed",()->alive()&&visible&&!detailMode&&section==0,this::refresh);
+        feedScroll=feedPane.scroll();
+        feedItems=column(activity);feedItems.setPadding(d(20),d(2),d(20),d(80));feedScroll.addView(feedItems);addView(feedPane,new LayoutParams(-1,0,1));
         state=new CommunityState(gateway,this::renderFeed);
         social=new CommunitySocialView(activity,gateway,new CommunitySocialView.Host(){
             public boolean active(){return alive();}
@@ -125,11 +127,11 @@ public final class CommunityScreen extends LinearLayout {
             public void authorChanged(){if("FOLLOWING".equals(state.view))state.refresh();}
             public void blockAuthor(JsonObject author){block(author);}
         });social.setVisibility(GONE);addView(social,new LayoutParams(-1,0,1));
-        feedScroll.setOnScrollChangeListener((v,x,y,oldX,oldY)->{if(visible&&feedItems.getHeight()-y-feedScroll.getHeight()<d(240))state.loadMore();});
+        feedScroll.setOnScrollChangeListener((v,x,y,oldX,oldY)->{if(visible&&!detailMode&&section==0&&feedItems.getHeight()-y-feedScroll.getHeight()<d(240))state.loadMore();});
     }
 
     public void onVisible(boolean value){
-        if(released)return;visible=value;if(!value){feedViewLabel.dismiss();categoryControl.dismiss();}social.visible(value&&!detailMode&&section>0);
+        if(released)return;visible=value;feedPane.setActive(value&&!detailMode&&section==0);if(!value){feedViewLabel.dismiss();categoryControl.dismiss();}social.visible(value&&!detailMode&&section>0);
         if(value&&!alive())return;
         if(detailMode){if(value&&!loaded){loaded=true;state.reloadMe();openDetail(detailPostId);}if(value)pumpImages();return;}
         if(value&&!loaded){loaded=true;state.reloadMe();state.refresh();}
@@ -150,10 +152,10 @@ public final class CommunityScreen extends LinearLayout {
         CommunityScreen screen=new CommunityScreen(activity,health,choosePhoto,unauthorized,()->{},plansChanged);screen.detailMode=true;screen.detailPostId=postId;screen.detailBack=back;screen.postChanged=postChanged;screen.removeAllViews();screen.setTag("community-post-detail");return screen;
     }
     private void selectCategory(String category){if(alive()){feedViewLabel.dismiss();feedScroll.scrollTo(0,0);state.setFilter(category,state.view);}}
-    private void selectSection(int index){if(!alive()||section==index)return;feedViewLabel.dismiss();categoryControl.dismiss();section=index;feedFilters.setVisibility(index==0?VISIBLE:GONE);feedScroll.setVisibility(index==0?VISIBLE:GONE);social.setVisibility(index==0?GONE:VISIBLE);if(index>0)social.showPage(index==1?"CHALLENGES":"GROUPS");social.visible(visible&&index>0);}
+    private void selectSection(int index){if(!alive()||section==index)return;feedViewLabel.dismiss();categoryControl.dismiss();section=index;feedFilters.setVisibility(index==0?VISIBLE:GONE);feedPane.setVisibility(index==0?VISIBLE:GONE);feedPane.setActive(visible&&index==0);social.setVisibility(index==0?GONE:VISIBLE);if(index>0)social.showPage(index==1?"CHALLENGES":"GROUPS");social.visible(visible&&index>0);}
     public void release(){
         if(released)return;released=true;visible=false;photoEpoch++;imageEpoch++;
-        feedViewLabel.dismiss();categoryControl.dismiss();state.dispose();social.release();for(Call<?> call:calls)if(call!=null)call.cancel();calls.clear();
+        feedViewLabel.dismiss();categoryControl.dismiss();feedPane.release();state.dispose();social.release();for(Call<?> call:calls)if(call!=null)call.cancel();calls.clear();
         for(Modal modal:new ArrayList<>(dialogs))modal.dismiss();dialogs.clear();
         photos.shutdownNow();main.removeCallbacksAndMessages(null);imageCache.clear();imageWaiters.clear();imageQueue.clear();imageLoading.clear();
         draft=new Draft();feedItems.removeAllViews();
@@ -174,7 +176,7 @@ public final class CommunityScreen extends LinearLayout {
     private void toast(String value){if(!released)Toast.makeText(activity,value,Toast.LENGTH_LONG).show();}
 
     private void renderFeed(){
-        if(!alive()||detailMode)return;int y=feedScroll.getScrollY();feedItems.removeAllViews();
+        if(!alive()||detailMode)return;feedPane.setBusy(state.loading||state.loadingMore);int y=feedScroll.getScrollY();feedItems.removeAllViews();
         if("INTERESTS".equals(state.view)){state.setFilter(state.category,"ALL");return;}
         boolean derived="FOLLOWING".equals(state.view);
         feedViewLabel.setValue(state.view);categoryControl.setValue(state.category);
