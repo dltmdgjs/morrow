@@ -138,6 +138,8 @@ public final class CommunityState {
         if (feedCall != null) feedCall.cancel(); feedCall = null; loading = loadingMore = false;
         posts.removeIf(value -> id(value) == postId); changed.run();
     }
+    /** A detail 404 can be reversible when the user hid it rather than deleting it. */
+    public void restorePost(long postId) { if (active() && postId > 0) removedPosts.remove(postId); }
     public void removeAuthor(long authorId) {
         if (!active()) return;
         if (authorId <= 0) return;
@@ -146,7 +148,13 @@ public final class CommunityState {
         posts.removeIf(post -> authorId(post) == authorId); changed.run();
     }
     /** Call after a successful unblock, then refresh to obtain the now-visible server rows. */
-    public void restoreAuthor(long authorId) { if (active()) excludedAuthors.remove(authorId); }
+    public void restoreAuthor(long authorId) { if (active() && authorId > 0) excludedAuthors.remove(authorId); }
+    /** Refresh after restoring a private entry; retain every other current named-author block. */
+    public void replaceBlockedAuthors(Set<Long> authorIds) {
+        if (!active()) return;
+        excludedAuthors.clear();
+        if (authorIds != null) for (Long id : authorIds) if (id != null && id > 0) excludedAuthors.add(id);
+    }
     public void dispose() {
         disposed = true; generation++; profileGeneration++;
         if (feedCall != null) feedCall.cancel(); if (profileCall != null) profileCall.cancel();
@@ -186,7 +194,24 @@ public final class CommunityState {
         return new Page(rows, hasMore, hasMore ? next : null);
     }
     private static long id(JsonObject value) { long id = value.get("id").getAsBigDecimal().longValueExact(); if (id <= 0) throw new IllegalArgumentException("Invalid post id"); return id; }
-    private static long authorId(JsonObject value) { return value.has("author") && value.get("author").isJsonObject() ? id(value.getAsJsonObject("author")) : 0; }
+    private static long authorId(JsonObject value) {
+        if (!value.has("author") || value.get("author").isJsonNull()) return 0;
+        if (!value.get("author").isJsonObject()) throw new IllegalArgumentException("Invalid author metadata");
+        JsonObject author = value.getAsJsonObject("author");
+        if (author.has("anonymous")) {
+            if (!author.get("anonymous").isJsonPrimitive() || !author.getAsJsonPrimitive("anonymous").isBoolean())
+                throw new IllegalArgumentException("Invalid author anonymity");
+            if (author.get("anonymous").getAsBoolean()) {
+                if (!author.has("id") || !author.get("id").isJsonNull())
+                    throw new IllegalArgumentException("Anonymous author identity was not masked");
+                return 0; // Local sentinel only; never a public profile or blocking identifier.
+            }
+        }
+        if (!author.has("id") || !author.get("id").isJsonPrimitive()
+                || !author.getAsJsonPrimitive("id").isNumber())
+            throw new IllegalArgumentException("Invalid named author identity");
+        return id(author);
+    }
     private static String string(JsonObject value, String key) { return value.has(key) && value.get(key).isJsonPrimitive() ? value.get(key).getAsString() : ""; }
     private static boolean bool(JsonObject value, String key) { return value.has(key) && value.get(key).isJsonPrimitive() && value.getAsJsonPrimitive(key).isBoolean() && value.get(key).getAsBoolean(); }
     private static final class Page {

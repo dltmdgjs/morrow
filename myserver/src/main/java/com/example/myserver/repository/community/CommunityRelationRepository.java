@@ -10,4 +10,6 @@ public interface CommunityRelationRepository extends JpaRepository<CommunityRela
     long countByMemberIdAndKind(Long memberId,String kind);
     void deleteByMemberIdAndKindAndTargetId(Long memberId,String kind,Long targetId);
     List<CommunityRelation> findByMemberIdAndKindOrderByIdDesc(Long memberId,String kind);
+    List<CommunityRelation> findByMemberIdAndKindInOrderByIdDesc(Long memberId,List<String> kinds);
+    Optional<CommunityRelation> findByIdAndMemberId(Long id,Long memberId);
 }

@@ -31,6 +31,10 @@ interface CommunityApi {
     @POST("api/members/{member}/community/reports") Call<JsonObject> report(@Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope);
     @GET("api/members/{member}/community/blocks") Call<JsonObject> blocks(@Path("member") long member, @Tag SessionSnapshot scope);
     @PUT("api/members/{member}/community/blocks/{authorId}") Call<JsonObject> setBlocked(@Path("member") long member, @Path("authorId") long authorId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @PUT("api/members/{member}/community/posts/{postId}/hidden") Call<JsonObject> hidePost(@Path("member") long member, @Path("postId") long postId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @PUT("api/members/{member}/community/comments/{commentId}/anonymous-hidden") Call<JsonObject> hideAnonymousComments(@Path("member") long member, @Path("commentId") long commentId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/hidden") Call<JsonObject> hidden(@Path("member") long member, @Tag SessionSnapshot scope);
+    @DELETE("api/members/{member}/community/hidden/{entryId}") Call<Void> unhide(@Path("member") long member, @Path("entryId") long entryId, @Tag SessionSnapshot scope);
     @GET("api/members/{member}/community/posts/{postId}/image") Call<byte[]> image(@Path("member") long member, @Path("postId") long postId, @Tag SessionSnapshot scope);
     @GET("api/members/{member}/community/plans") Call<JsonObject> plans(@Path("member") long member, @Query("date") String date, @Tag SessionSnapshot scope);
     @POST("api/members/{member}/community/posts/{postId}/plan") Call<JsonObject> importPlan(@Path("member") long member, @Path("postId") long postId, @Body JsonObject body, @Tag SessionSnapshot scope);

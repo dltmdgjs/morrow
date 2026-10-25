@@ -54,6 +54,13 @@ public class CommunityController {
     @PostMapping("/reports") @ResponseStatus(HttpStatus.CREATED)
     public Report report(@PathVariable Long memberId,@Valid @RequestBody ReportRequest request){return community.report(memberId,request);}
     @GetMapping("/blocks") public Blocks blocks(@PathVariable Long memberId){return community.blocks(memberId);}
+    @PutMapping("/posts/{postId}/hidden")
+    public ActiveRequest hidePost(@PathVariable Long memberId,@PathVariable Long postId,@Valid @RequestBody ActiveRequest request){community.hidePost(memberId,postId,request);return request;}
+    @PutMapping("/comments/{commentId}/anonymous-hidden")
+    public ActiveRequest hideAnonymousComments(@PathVariable Long memberId,@PathVariable Long commentId,@Valid @RequestBody ActiveRequest request){community.hideAnonymousComments(memberId,commentId,request);return request;}
+    @GetMapping("/hidden") public Hidden hidden(@PathVariable Long memberId){return community.hidden(memberId);}
+    @DeleteMapping("/hidden/{entryId}") @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void removeHidden(@PathVariable Long memberId,@PathVariable Long entryId){community.removeHidden(memberId,entryId);}
     @PutMapping("/blocks/{authorId}") public Blocks block(@PathVariable Long memberId,@PathVariable Long authorId,@Valid @RequestBody BlockRequest request){return community.block(memberId,authorId,request);}
     @GetMapping("/reports") public Reports reports(@PathVariable Long memberId,@RequestParam(required=false)Long beforeId,@RequestParam(defaultValue="20")int size){return community.reports(memberId,beforeId,size);}
     @PostMapping("/reports/{reportId}/resolve") public Report resolve(@PathVariable Long memberId,@PathVariable Long reportId,@Valid @RequestBody ResolveRequest request){return community.resolve(memberId,reportId,request);}

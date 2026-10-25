@@ -223,6 +223,7 @@ class CommunitySocialIntegrationTest {
     }
     @Test void eitherDirectionOwnerBlockHidesOnlyGroupIdentityFromVisibleThirdAuthorPost()throws Exception{
         Member owner=member(),writer=member(),reader=member();long groupId=createGroup(owner,"공개 걷기 모임","CARDIO");
+        createPost(owner,"QUESTION","운영자가 이름을 공개한 소개");createPost(reader,"QUESTION","독자가 이름을 공개한 소개");
         long ownerAuthor=read(reader,"/groups/"+groupId).path("owner").path("id").asLong();
         write(writer,"PUT","/groups/"+groupId+"/membership",Map.of("active",true),200);
         JsonNode created=write(writer,"POST","/groups/"+groupId+"/posts",postBody("EXERCISE","다른 작성자의 모임 글"),201);long postId=created.path("id").asLong();
@@ -292,6 +293,7 @@ class CommunitySocialIntegrationTest {
     }
     @Test void blockingGroupOwnerHidesGroupAndGroupPostsStillHonorPostAuthorBlock()throws Exception{
         Member owner=member(),participant=member(),reader=member();long id=createGroup(owner,"함께 걷기","CARDIO");
+        createPost(owner,"QUESTION","운영자가 이름을 공개한 소개");
         write(participant,"PUT","/groups/"+id+"/membership",Map.of("active",true),200);var p=write(participant,"POST","/groups/"+id+"/posts",postBody("EXERCISE","걷기 공유"),201);
         long author=p.path("author").path("id").asLong();write(reader,"PUT","/blocks/"+author,Map.of("blocked",true),200);
         assertThat(read(reader,"/groups/"+id+"/posts").path("posts")).isEmpty();
@@ -316,7 +318,7 @@ class CommunitySocialIntegrationTest {
     private ExerciseMaster master(Member owner,ExerciseCategory category){return masters.saveAndFlush(new ExerciseMaster(970_000_000L+owner.getId(),"검증 근력","검증근력",category,new BigDecimal("4"),ExerciseInputType.DURATION,true));}
     private ExerciseRecord addExercise(Member owner,LocalDate date,int duration,ExerciseMaster master){return exercises.saveAndFlush(master==null?new ExerciseRecord(owner,date,"수동 스쿼트",duration,99):new ExerciseRecord(owner,date,master,duration,master.getMet(),new BigDecimal("60"),99));}
     private JsonNode createPost(Member owner,String category,String text)throws Exception{return write(owner,"POST","/posts",postBody(category,text),201);}
-    private static Map<String,Object> postBody(String category,String text){return Map.of("clientRequestId",key(),"category",category,"text",text);}
+    private static Map<String,Object> postBody(String category,String text){return Map.of("clientRequestId",key(),"category",category,"text",text,"anonymous",false);}
     private long createGroup(Member owner,String name,String topic)throws Exception{return write(owner,"POST","/groups",groupBody(key(),name,topic),201).path("id").asLong();}
     private static Map<String,Object> groupBody(String key,String name,String topic){return Map.of("clientRequestId",key,"name",name,"description","공개된 관심 모임","topic",topic);}
     private static List<Long> ids(JsonNode values){List<Long> result=new ArrayList<>();values.forEach(value->result.add(value.path("id").asLong()));return result;}

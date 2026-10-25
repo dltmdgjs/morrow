@@ -31,6 +31,9 @@ public class CommunityService {
     private final CommunityImageRepository images;private final CommunityReportRepository reports;
     private final CommunityWorkoutPlanRepository plans;private final CommunityImportRepository imports;
     private final CommunityGroupPostRepository groupPosts;
+    private final CommunityPostIdentityRepository postIdentities;
+    private final CommunityCommentIdentityRepository commentIdentities;
+    private final CommunityAnonymousAliasRepository aliases;
     private final FoodRecordRepository foodRows;private final ExerciseRecordRepository exerciseRows;
     private final MemberService members;private final GamificationService gamification;
     private final ExerciseRecordService exercises;
@@ -39,13 +42,15 @@ public class CommunityService {
     public CommunityService(CommunityProfileRepository profiles,CommunityPostRepository posts,
             CommunityCommentRepository comments,CommunityRelationRepository relations,CommunityImageRepository images,
             CommunityReportRepository reports,CommunityWorkoutPlanRepository plans,CommunityImportRepository imports,
-            CommunityGroupPostRepository groupPosts,
+            CommunityGroupPostRepository groupPosts,CommunityPostIdentityRepository postIdentities,
+            CommunityCommentIdentityRepository commentIdentities,CommunityAnonymousAliasRepository aliases,
             FoodRecordRepository foodRows,ExerciseRecordRepository exerciseRows,MemberService members,
             GamificationService gamification,ExerciseRecordService exercises,
             ExerciseMasterService exerciseMasters,ObjectMapper json,CommunityImageSanitizer sanitizer,Clock clock,
             @Value("${app.community.moderator-member-ids:}")String moderatorIds){
         this.profiles=profiles;this.posts=posts;this.comments=comments;this.relations=relations;this.images=images;
         this.reports=reports;this.plans=plans;this.imports=imports;this.groupPosts=groupPosts;this.foodRows=foodRows;this.exerciseRows=exerciseRows;
+        this.postIdentities=postIdentities;this.commentIdentities=commentIdentities;this.aliases=aliases;
         this.members=members;this.gamification=gamification;this.exercises=exercises;
         this.exerciseMasters=exerciseMasters;this.json=json;this.sanitizer=sanitizer;this.clock=clock;
         Set<Long> configured=new HashSet<>();
@@ -54,11 +59,11 @@ public class CommunityService {
             catch(NumberFormatException invalid){throw new IllegalArgumentException("커뮤니티 관리자 설정이 올바르지 않습니다.");}}
         moderators=Set.copyOf(configured);
     }
-    @Transactional(readOnly=true) public Me me(Long memberId){members.require(memberId);return new Me(profiles.findByMemberId(memberId).map(this::author).orElse(null),moderators.contains(memberId));}
+    @Transactional(readOnly=true) public Me me(Long memberId){var member=members.require(memberId);return new Me(profiles.findByMemberId(memberId).map(this::namedAuthor).orElse(null),moderators.contains(memberId),member.getName());}
     @Transactional public Me profile(Long memberId,ProfileRequest request){
         Member member=gamification.lockMember(memberId);String nickname=nickname(request.nickname()),key=nicknameKey(nickname);
         if(profiles.existsByNicknameKeyAndMemberIdNot(key,memberId))throw api(HttpStatus.CONFLICT,"이미 사용 중인 닉네임이에요.");
-        var profile=ensureProfile(member);profile.rename(nickname,key);profiles.flush();return new Me(author(profile),moderators.contains(memberId));
+        var profile=ensureProfile(member);profile.rename(nickname,key);profiles.flush();return new Me(namedAuthor(profile),moderators.contains(memberId),member.getName());
     }
     @Transactional(readOnly=true) public Posts feed(Long memberId,String category,String view,Long beforeId,int size){
         members.require(memberId);String kind=choice(category==null?"ALL":category,Set.of("ALL","MEAL","EXERCISE","QUESTION"));
@@ -79,10 +84,12 @@ public class CommunityService {
         var snapshot=snapshots(memberId,request.recordType(),request.recordId(),request.recordIds(),request.shareNutrition(),request.shareDuration(),category);
         if(text.isBlank()&&snapshot.isEmpty()&&photo==null)throw api(HttpStatus.BAD_REQUEST,"글이나 사진, 공유할 기록을 선택해 주세요.");
         var saved=posts.saveAndFlush(new CommunityPost(ensureProfile(member),category,text,encode(snapshot),photo!=null,key,fingerprint,clock.instant()));
+        postIdentities.saveAndFlush(new CommunityPostIdentity(saved.getId(),!Boolean.FALSE.equals(request.anonymous())));
         if(photo!=null)images.save(new CommunityImage(saved,photo));return post(saved,memberId);
     }
     @Transactional public Post edit(Long memberId,Long postId,EditPostRequest request,MultipartFile upload){
         gamification.lockMember(memberId);var post=ownPost(memberId,postId);if(!"ACTIVE".equals(post.getStatus()))throw missing();
+        unchangedMode(request.anonymous(),anonymous(post));
         if(request.expectedUpdatedAt()!=null&&!request.expectedUpdatedAt().equals(post.getUpdatedAt()))throw api(HttpStatus.CONFLICT,"다른 곳에서 수정된 글이에요. 최신 내용을 확인하고 다시 수정해 주세요.");
         String value=text(request.text(),2000,true);
         String category=request.category()==null?post.getCategory():choice(request.category(),Set.of("MEAL","EXERCISE","QUESTION"));
@@ -130,22 +137,29 @@ public class CommunityService {
     }
     @Transactional public Comment comment(Long memberId,Long postId,CreateCommentRequest request){
         Member member=gamification.lockMember(memberId);String key=key(request.clientRequestId()),value=text(request.text(),1000,false);
-        var post=visiblePost(memberId,postId,true);String fingerprint=fingerprint(List.of(postId,value),null);
+        var post=visiblePost(memberId,postId,true);
+        // Omitted mode retains the exact durable legacy hash for old-client retries.
+        String fingerprint=fingerprint(request.anonymous()==null?List.of(postId,value):List.of(postId,value,request.anonymous()),null);
         var replay=comments.findByAuthorMemberIdAndClientRequestId(memberId,key);
         if(replay.isPresent()){same(replay.get().getFingerprint(),fingerprint);if(!"ACTIVE".equals(replay.get().getStatus()))throw missing();return comment(replay.get(),memberId);}
         if(comments.countByAuthorMemberIdAndCreatedAtGreaterThanEqual(memberId,dayStart())>=100)throw api(HttpStatus.TOO_MANY_REQUESTS,"오늘 작성할 수 있는 댓글 수를 초과했어요.");
-        return comment(comments.saveAndFlush(new CommunityComment(post,ensureProfile(member),value,key,fingerprint,clock.instant())),memberId);
+        var author=ensureProfile(member);boolean anonymous=!Boolean.FALSE.equals(request.anonymous());
+        if(anonymous)ensureAlias(post,author);
+        var saved=comments.saveAndFlush(new CommunityComment(post,author,value,key,fingerprint,clock.instant()));
+        commentIdentities.saveAndFlush(new CommunityCommentIdentity(saved.getId(),anonymous));
+        return comment(saved,memberId);
     }
     @Transactional public Comment editComment(Long memberId,Long commentId,EditCommentRequest request){
         gamification.lockMember(memberId);var comment=ownComment(memberId,commentId);visiblePost(memberId,comment.getPost().getId(),true);
-        if(!"ACTIVE".equals(comment.getStatus()))throw missing();comment.edit(text(request.text(),1000,false));return comment(comment,memberId);
+        if(!"ACTIVE".equals(comment.getStatus()))throw missing();unchangedMode(request.anonymous(),anonymous(comment));
+        comment.edit(text(request.text(),1000,false));return comment(comment,memberId);
     }
     @Transactional public void deleteComment(Long memberId,Long commentId){gamification.lockMember(memberId);ownComment(memberId,commentId).delete();}
     @Transactional public Report report(Long memberId,ReportRequest request){
         Member member=gamification.lockMember(memberId);var post=visiblePost(memberId,request.postId(),true);
         CommunityComment comment=null;
         if(request.commentId()!=null){comment=comments.findById(request.commentId()).orElseThrow(CommunityService::missing);
-            if(!comment.getPost().getId().equals(post.getId())||!"ACTIVE".equals(comment.getStatus())||blocked(memberId,comment.getAuthor()))throw missing();}
+            if(!comment.getPost().getId().equals(post.getId())||!"ACTIVE".equals(comment.getStatus())||blocked(memberId,comment.getAuthor())||hiddenComment(memberId,comment))throw missing();}
         if((comment==null?post.getAuthor():comment.getAuthor()).getMember().getId().equals(memberId))throw api(HttpStatus.BAD_REQUEST,"내가 작성한 내용은 신고할 수 없어요.");
         String target=comment==null?"P:"+post.getId():"C:"+comment.getId();
         var prior=reports.findByReporterMemberIdAndTargetKey(memberId,target);if(prior.isPresent())return report(prior.get(),memberId);
@@ -154,8 +168,45 @@ public class CommunityService {
         return report(reports.saveAndFlush(new CommunityReport(ensureProfile(member),post,comment,reason,text(request.detail(),500,true),clock.instant())),memberId);
     }
     @Transactional(readOnly=true) public Blocks blocks(Long memberId){members.require(memberId);return blocksResponse(memberId);}
+    @Transactional public void hidePost(Long memberId,Long postId,ActiveRequest request){
+        Member member=gamification.lockMember(memberId);
+        var post=posts.lock(postId).orElseThrow(CommunityService::missing);
+        if(!"ACTIVE".equals(post.getStatus())||blocked(memberId,post.getAuthor())||!anonymous(post))throw missing();
+        if(post.getAuthor().getMember().getId().equals(memberId))throw api(HttpStatus.BAD_REQUEST,"내 글은 숨길 수 없어요.");
+        setHidden(member,"HIDE_POST",postId,request.active());
+    }
+    @Transactional public void hideAnonymousComments(Long memberId,Long commentId,ActiveRequest request){
+        Member member=gamification.lockMember(memberId);
+        var comment=comments.findById(commentId).orElseThrow(CommunityService::missing);
+        visiblePost(memberId,comment.getPost().getId(),true);
+        if(!"ACTIVE".equals(comment.getStatus())||blocked(memberId,comment.getAuthor())||!anonymous(comment))throw missing();
+        if(comment.getAuthor().getMember().getId().equals(memberId))throw api(HttpStatus.BAD_REQUEST,"내 댓글은 숨길 수 없어요.");
+        var alias=aliases.findByPostIdAndAuthorId(comment.getPost().getId(),comment.getAuthor().getId()).orElseThrow(CommunityService::missing);
+        setHidden(member,"HIDE_ANON",alias.getId(),request.active());
+    }
+    @Transactional(readOnly=true) public Hidden hidden(Long memberId){
+        members.require(memberId);
+        var entries=relations.findByMemberIdAndKindInOrderByIdDesc(memberId,List.of("BLOCK","HIDE_POST","HIDE_ANON")).stream().map(value->{
+            if("BLOCK".equals(value.getKind()))return new HiddenEntry(value.getId(),"AUTHOR",null,"차단한 사용자");
+            if("HIDE_POST".equals(value.getKind()))return new HiddenEntry(value.getId(),"POST",value.getTargetId(),"숨긴 익명 게시글");
+            return aliases.findById(value.getTargetId()).map(alias->new HiddenEntry(value.getId(),"ANONYMOUS_COMMENTS",alias.getPost().getId(),"익명"+alias.getAnonymousNumber()+" 댓글"))
+                    .orElseGet(()->new HiddenEntry(value.getId(),"ANONYMOUS_COMMENTS",null,"숨긴 익명 댓글"));
+        }).toList();
+        return new Hidden(entries);
+    }
+    @Transactional public void removeHidden(Long memberId,Long entryId){
+        gamification.lockMember(memberId);var entry=relations.findByIdAndMemberId(entryId,memberId).orElseThrow(CommunityService::missing);
+        if(!Set.of("BLOCK","HIDE_POST","HIDE_ANON").contains(entry.getKind()))throw missing();
+        relations.delete(entry);relations.flush();
+    }
+    private void setHidden(Member member,String kind,Long targetId,Boolean active){
+        var previous=relations.findByMemberIdAndKindAndTargetId(member.getId(),kind,targetId);
+        if(Boolean.TRUE.equals(active)&&previous.isEmpty())relations.saveAndFlush(new CommunityRelation(member,kind,targetId));
+        else if(Boolean.FALSE.equals(active)&&previous.isPresent()){relations.delete(previous.get());relations.flush();}
+    }
     @Transactional public Blocks block(Long memberId,Long authorId,BlockRequest request){
         Member member=gamification.lockMember(memberId);var target=profiles.findById(authorId).orElseThrow(CommunityService::missing);
+        if(!hasNamedPublication(target))throw missing();
         if(target.getMember().getId().equals(memberId))throw api(HttpStatus.BAD_REQUEST,"내 계정은 차단할 수 없어요.");
         var actor=ensureProfile(member);profiles.lockPair(actor.getId(),target.getId());
         var prior=relations.findByMemberIdAndKindAndTargetId(memberId,"BLOCK",authorId);
@@ -245,7 +296,7 @@ public class CommunityService {
     }
     private CommunityPost visiblePost(Long memberId,Long postId,boolean lock){
         if(postId==null||postId<=0)throw missing();var post=(lock?posts.lock(postId):posts.findById(postId)).orElseThrow(CommunityService::missing);
-        if(!"ACTIVE".equals(post.getStatus())||blocked(memberId,post.getAuthor()))throw missing();return post;
+        if(!"ACTIVE".equals(post.getStatus())||blocked(memberId,post.getAuthor())||relations.existsByMemberIdAndKindAndTargetId(memberId,"HIDE_POST",postId))throw missing();return post;
     }
     private CommunityPost ownPost(Long memberId,Long postId){var post=posts.lock(postId).orElseThrow(CommunityService::missing);if(!post.getAuthor().getMember().getId().equals(memberId))throw missing();return post;}
     private CommunityComment ownComment(Long memberId,Long commentId){var comment=comments.lock(commentId).orElseThrow(CommunityService::missing);if(!comment.getAuthor().getMember().getId().equals(memberId))throw missing();return comment;}
@@ -254,7 +305,31 @@ public class CommunityService {
         if(relations.existsByMemberIdAndKindAndTargetId(memberId,"BLOCK",author.getId()))return true;
         return profiles.findByMemberId(memberId).map(me->relations.existsByMemberIdAndKindAndTargetId(author.getMember().getId(),"BLOCK",me.getId())).orElse(false);
     }
-    private Author author(CommunityProfile value){return new Author(value.getId(),value.getNickname());}
+    private Author namedAuthor(CommunityProfile value){return new Author(value.getId(),value.getMember().getName(),false);}
+    boolean hasNamedPublication(CommunityProfile value){return posts.countNamedPublications(value.getId())>0||comments.countNamedPublications(value.getId())>0;}
+    Author publicAuthor(CommunityProfile value){return hasNamedPublication(value)?namedAuthor(value):new Author(null,"익명",true);}
+    Author groupOwner(CommunityProfile value){return hasNamedPublication(value)?namedAuthor(value):new Author(null,"익명 운영자",true);}
+    private boolean anonymous(CommunityPost value){return postIdentities.findById(value.getId()).map(CommunityPostIdentity::isAnonymous).orElse(true);}
+    private boolean anonymous(CommunityComment value){return commentIdentities.findById(value.getId()).map(CommunityCommentIdentity::isAnonymous).orElse(true);}
+    private Author postAuthor(CommunityPost value){return anonymous(value)?new Author(null,"익명",true):namedAuthor(value.getAuthor());}
+    private Author commentAuthor(CommunityComment value){
+        if(!anonymous(value))return namedAuthor(value.getAuthor());
+        String label=aliases.findByPostIdAndAuthorId(value.getPost().getId(),value.getAuthor().getId())
+                .map(alias->"익명"+alias.getAnonymousNumber()).orElse("익명");
+        return new Author(null,label,true);
+    }
+    private CommunityAnonymousAlias ensureAlias(CommunityPost post,CommunityProfile author){
+        // Caller holds the post's pessimistic write lock; deleted/hidden aliases are never reused.
+        return aliases.findByPostIdAndAuthorId(post.getId(),author.getId()).orElseGet(()->
+                aliases.saveAndFlush(new CommunityAnonymousAlias(post,author,Math.addExact(aliases.maximumNumber(post.getId()),1))));
+    }
+    private boolean hiddenComment(Long memberId,CommunityComment comment){
+        return anonymous(comment)&&aliases.findByPostIdAndAuthorId(comment.getPost().getId(),comment.getAuthor().getId())
+                .map(alias->relations.existsByMemberIdAndKindAndTargetId(memberId,"HIDE_ANON",alias.getId())).orElse(false);
+    }
+    private static void unchangedMode(Boolean requested,boolean existing){
+        if(requested!=null&&requested.booleanValue()!=existing)throw api(HttpStatus.CONFLICT,"작성 후에는 익명 여부를 바꿀 수 없어요.");
+    }
     /** Rows are already authorized by feed/socialFeed; batch optional origin metadata for this page. */
     List<Post> postPage(Long memberId,List<CommunityPost> values){
         Map<Long,GroupSummary> origins=groupSummaries(memberId,values.stream().map(CommunityPost::getId).toList());
@@ -271,11 +346,11 @@ public class CommunityService {
     }
     private Post post(CommunityPost value,Long memberId,GroupSummary group){
         List<RecordSnapshot> snapshots=decode(value.getRecordSnapshot());
-        return new Post(value.getId(),value.getCategory(),value.getText(),value.getCreatedAt(),value.getUpdatedAt(),author(value.getAuthor()),value.getAuthor().getMember().getId().equals(memberId),value.isImageAvailable(),snapshots.isEmpty()?null:snapshots.get(0),relations.countByKindAndTargetId("CHEER",value.getId()),comments.visibleCount(memberId,value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"CHEER",value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"SAVE",value.getId()),snapshots,group);
+        return new Post(value.getId(),value.getCategory(),value.getText(),value.getCreatedAt(),value.getUpdatedAt(),postAuthor(value),value.getAuthor().getMember().getId().equals(memberId),value.isImageAvailable(),snapshots.isEmpty()?null:snapshots.get(0),relations.countByKindAndTargetId("CHEER",value.getId()),comments.visibleCount(memberId,value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"CHEER",value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"SAVE",value.getId()),snapshots,group);
     }
-    private Comment comment(CommunityComment value,Long memberId){return new Comment(value.getId(),value.getText(),value.getCreatedAt(),author(value.getAuthor()),value.getAuthor().getMember().getId().equals(memberId));}
-    private Blocks blocksResponse(Long memberId){return new Blocks(relations.findByMemberIdAndKindOrderByIdDesc(memberId,"BLOCK").stream().map(value->profiles.findById(value.getTargetId()).map(this::author).orElse(null)).filter(Objects::nonNull).toList());}
-    private Report report(CommunityReport value,Long memberId){return new Report(value.getId(),value.getPost().getId(),value.getComment()==null?null:value.getComment().getId(),value.getReason(),value.getDetail(),value.getStatus(),value.getResolutionAction(),value.getCreatedAt(),author(value.getReporter()),post(value.getPost(),memberId),value.getComment()==null?null:comment(value.getComment(),memberId));}
+    private Comment comment(CommunityComment value,Long memberId){return new Comment(value.getId(),value.getText(),value.getCreatedAt(),commentAuthor(value),value.getAuthor().getMember().getId().equals(memberId));}
+    private Blocks blocksResponse(Long memberId){return new Blocks(relations.findByMemberIdAndKindOrderByIdDesc(memberId,"BLOCK").stream().map(value->profiles.findById(value.getTargetId()).filter(this::hasNamedPublication).map(this::namedAuthor).orElse(null)).filter(Objects::nonNull).toList());}
+    private Report report(CommunityReport value,Long memberId){return new Report(value.getId(),value.getPost().getId(),value.getComment()==null?null:value.getComment().getId(),value.getReason(),value.getDetail(),value.getStatus(),value.getResolutionAction(),value.getCreatedAt(),publicAuthor(value.getReporter()),post(value.getPost(),memberId),value.getComment()==null?null:comment(value.getComment(),memberId));}
     private Plans plansResponse(Long memberId,LocalDate date,com.example.myserver.dto.record.RecordFeedbackResponse feedback){return new Plans(date,plans.findByMemberIdAndDateOrderByIdAsc(memberId,date).stream().map(value->new Plan(value.getId(),value.getDate(),value.getName(),value.getDurationMinutes(),value.getExerciseMasterId(),value.isCompleted(),value.getExerciseRecordId(),value.getCaloriesBurned())).toList(),feedback);}
     private void requireModerator(Long memberId){members.require(memberId);if(!moderators.contains(memberId))throw api(HttpStatus.FORBIDDEN,"신고를 검토할 권한이 없어요.");}
     private LocalDate today(){return LocalDate.ofInstant(clock.instant(),ZoneId.of("Asia/Seoul"));}
@@ -311,6 +386,7 @@ public class CommunityService {
         identity.put("text",value.text());identity.put("recordType",value.recordType());identity.put("recordId",value.recordId());
         identity.put("shareNutrition",value.shareNutrition());identity.put("shareDuration",value.shareDuration());
         if(value.recordIds()!=null)identity.put("recordIds",value.recordIds());
+        if(value.anonymous()!=null)identity.put("anonymous",value.anonymous());
         return fingerprint(identity,bytes);
     }
     private String fingerprint(Object value,byte[] bytes){try{MessageDigest digest=MessageDigest.getInstance("SHA-256");digest.update(json.writeValueAsString(value).getBytes(StandardCharsets.UTF_8));if(bytes!=null)digest.update(bytes);return HexFormat.of().formatHex(digest.digest());}catch(Exception impossible){throw new IllegalStateException("요청을 확인하지 못했습니다.");}}

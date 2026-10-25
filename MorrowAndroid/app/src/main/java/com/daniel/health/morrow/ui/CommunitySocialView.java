@@ -81,11 +81,13 @@ final class CommunitySocialView extends LinearLayout {
     }
     void visible(boolean value){
         if(disposed)return;boolean changed=shown!=value;shown=value;scrollPane.setActive(value);updateBack();
-        if(!value){cancelReads();if(loadingMore){loadingMore=false;render();}return;}if(changed&&("CHALLENGES".equals(page)||loading||groupId==0&&groups.isEmpty()||groupId>0&&group==null))refresh();
+        if(!value){cancelReads();if(loadingMore){loadingMore=false;render();}return;}if(changed&&(dirty||"CHALLENGES".equals(page)||loading||groupId==0&&groups.isEmpty()||groupId>0&&group==null))refresh();
         if(value&&!returnedPosts.isEmpty()){List<Long> returned=new ArrayList<>(returnedPosts);returnedPosts.clear();for(long postId:returned)refreshPost(postId);}
     }
+    private boolean dirty;
+    void markDataDirty(){dirty=true;if(shown)refresh();}
     void refresh(){
-        if(!valid()||!shown)return;cancelReads();loading=true;loadingMore=false;error="";next=null;hasMore=false;
+        if(!valid()||!shown)return;dirty=false;cancelReads();loading=true;loadingMore=false;error="";next=null;hasMore=false;
         if("CHALLENGES".equals(page)){loadChallenges();return;}
         if(groupId>0){loadGroup();return;}loadGroups(false);
     }
@@ -173,7 +175,7 @@ final class CommunitySocialView extends LinearLayout {
         scrollPane.setBusy(loading||loadingMore);int y=scroll.getScrollY();body.removeAllViews();body.setTag("community-group-detail");LinearLayout heading=row(activity);heading.addView(icon("back","모임 목록으로","community-group-back",this::backToGroups));TextView title=t(group==null?"모임":str(group,"name"),20,INK,true);ViewCompat.setAccessibilityHeading(title,true);heading.addView(title,weight());if(group!=null&&bool(group,"mine"))heading.addView(icon("more","모임 관리","community-group-manage",this::groupManagement));body.addView(heading);
         if(group==null){renderError();if(loading)add(body,t("모임을 불러오고 있어요",13,MUTED,false),18);restore(y);return;}
         LinearLayout intro=card();LinearLayout labels=row(activity);labels.addView(pill(topic(str(group,"topic"))));TextView members=t(integer(num(group,"memberCount"))+"명",12,MUTED,false);members.setGravity(Gravity.END);labels.addView(members,weight());intro.addView(labels);if(!str(group,"description").isEmpty())add(intro,t(str(group,"description"),14,INK,false),12);
-        JsonObject owner=object(group,"owner");TextView ownerView=t("모임장 · "+str(owner,"nickname","사용자"),12,MUTED,false);ownerView.setMinimumHeight(d(40));click(ownerView,"모임장 프로필",()->showAuthor(id(owner)));add(intro,ownerView,6);
+        JsonObject owner=object(group,"owner");TextView ownerView=t("모임장 · "+str(owner,"nickname","사용자"),12,MUTED,false);ownerView.setMinimumHeight(d(40));if(!bool(owner,"anonymous")&&id(owner)>0)click(ownerView,"모임장 프로필",()->showAuthor(id(owner)));add(intro,ownerView,6);
         boolean closed=bool(group,"closed"),mine=bool(group,"mine"),joined=bool(group,"joined");
         if(closed)add(intro,t("종료된 모임이에요. 새 글 작성과 가입은 할 수 없어요.",12,MUTED,false),8);
         else{
