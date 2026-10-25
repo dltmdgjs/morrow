@@ -44,6 +44,20 @@ public final class CommunitySocialGatewayTest {
         RecordedRequest following = request("PUT", "authors/8/follow", cb -> gateway.follow(8, true, cb));
         assertEquals(json("{active:true}"), JsonParser.parseString(following.getBody().readUtf8()));
     }
+    @Test public void followingSupportsAllFourCategoriesAndPreservesTheLegacyWireContract() throws Exception {
+        for (String category : new String[]{"ALL", "MEAL", "EXERCISE", "QUESTION"}) {
+            String query = "ALL".equals(category) ? "beforeId=90&size=20" : "category=" + category + "&beforeId=90&size=20";
+            RecordedRequest sent = request("GET", "following?" + query, cb -> gateway.following(category, 90L, 20, cb));
+            assertEquals("ALL".equals(category) ? null : category, sent.getRequestUrl().queryParameter("category"));
+        }
+        RecordedRequest legacy = request("GET", "following?beforeId=90&size=20", cb -> gateway.following(90L, 20, cb));
+        assertNull("The existing overload must never add a category parameter", legacy.getRequestUrl().queryParameter("category"));
+    }
+    @Test public void unsupportedFollowingCategoriesFailWithoutMakingAnyHttpRequest() throws Exception {
+        for (String category : new String[]{null, "", "CARDIO", "INTERESTS", "../posts", "meal"})
+            invalid(cb -> gateway.following(category, null, 20, cb));
+        assertEquals(0, server.getRequestCount());
+    }
     @Test public void challengeParticipationSendsAnExplicitCodeMondayAndDesiredState() throws Exception {
         request("GET", "challenges", cb -> gateway.challenges(cb));
         RecordedRequest participation = request("PUT", "challenges/ACTIVE_THREE_DAYS/participation",
@@ -121,7 +135,7 @@ public final class CommunitySocialGatewayTest {
         Runnable callback = executor.take(); read.cancel(); callback.run(); assertEquals(0, deliveries.get());
         assertEquals("Only explicit create/read requests are allowed", 2, server.getRequestCount());
     }
-    @Test public void communityStateRoutesDerivedViewsToTheirOwnEndpointWithoutCategoryLeakage() throws Exception {
+    @Test public void communityStateKeepsLegacyInterestNormalizationButSendsTheFollowingCategory() throws Exception {
         AtomicReference<CommunityState> state = new AtomicReference<>(); AtomicReference<CountDownLatch> completed = new AtomicReference<>(new CountDownLatch(1));
         state.set(new CommunityState(gateway, () -> { if (!state.get().loading) completed.get().countDown(); }));
         server.enqueue(response("{posts:[],hasMore:false,nextBeforeId:null}"));
@@ -129,7 +143,7 @@ public final class CommunitySocialGatewayTest {
         assertEquals("/api/members/17/community/discover?size=20", take().getPath()); assertEquals("ALL", state.get().category);
         completed.set(new CountDownLatch(1)); server.enqueue(response("{posts:[],hasMore:false,nextBeforeId:null}"));
         state.get().setFilter("EXERCISE", "FOLLOWING"); assertTrue(completed.get().await(6, TimeUnit.SECONDS));
-        assertEquals("/api/members/17/community/following?size=20", take().getPath()); assertEquals("ALL", state.get().category);
+        assertEquals("/api/members/17/community/following?category=EXERCISE&size=20", take().getPath()); assertEquals("EXERCISE", state.get().category);
     }
     private RecordedRequest request(String method, String path, Operation operation) throws Exception {
         server.enqueue(response("{}")); Result result = new Result(); operation.run(result); result.success();

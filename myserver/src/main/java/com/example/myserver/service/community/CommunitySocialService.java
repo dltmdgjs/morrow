@@ -58,7 +58,11 @@ public class CommunitySocialService {
         return feed(memberId,beforeId,size,false,selected.isEmpty(),new ArrayList<>(categories),selected,null);
     }
     @Transactional(readOnly=true) public Posts following(Long memberId,Long beforeId,int size){
-        members.require(memberId);return feed(memberId,beforeId,size,true,true,List.of(),List.of(),null);
+        return following(memberId,"ALL",beforeId,size);
+    }
+    @Transactional(readOnly=true) public Posts following(Long memberId,String category,Long beforeId,int size){
+        members.require(memberId);String kind=choice(category==null?"ALL":category,Set.of("ALL","MEAL","EXERCISE","QUESTION"));
+        return feed(memberId,beforeId,size,true,kind.equals("ALL"),kind.equals("ALL")?List.of():List.of(kind),List.of(),null);
     }
     @Transactional(readOnly=true) public AuthorProfile author(Long memberId,Long authorId){members.require(memberId);return authorResponse(memberId,visibleAuthor(memberId,authorId));}
     @Transactional public AuthorProfile follow(Long memberId,Long authorId,ActiveRequest request){

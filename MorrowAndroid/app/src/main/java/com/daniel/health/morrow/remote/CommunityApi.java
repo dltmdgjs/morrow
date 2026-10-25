@@ -43,6 +43,9 @@ interface CommunityApi {
             @Query("beforeId") Long beforeId, @Query("size") int size, @Tag SessionSnapshot scope);
     @GET("api/members/{member}/community/following") Call<JsonObject> following(@Path("member") long member,
             @Query("beforeId") Long beforeId, @Query("size") int size, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/following") Call<JsonObject> followingByCategory(@Path("member") long member,
+            @Query("category") String category, @Query("beforeId") Long beforeId,
+            @Query("size") int size, @Tag SessionSnapshot scope);
     @GET("api/members/{member}/community/authors/{authorId}") Call<JsonObject> author(@Path("member") long member, @Path("authorId") long authorId, @Tag SessionSnapshot scope);
     @PUT("api/members/{member}/community/authors/{authorId}/follow") Call<JsonObject> follow(@Path("member") long member, @Path("authorId") long authorId, @Body JsonObject body, @Tag SessionSnapshot scope);
     @GET("api/members/{member}/community/challenges") Call<JsonObject> challenges(@Path("member") long member, @Tag SessionSnapshot scope);

@@ -20,7 +20,7 @@ public class CommunitySocialController {
     @GetMapping("/topics") public Topics topics(@PathVariable Long memberId){return social.topics(memberId);}
     @PutMapping("/topics") public Topics topics(@PathVariable Long memberId,@Valid @RequestBody TopicsRequest request){return social.topics(memberId,request);}
     @GetMapping("/discover") public Posts discover(@PathVariable Long memberId,@RequestParam(required=false)String topic,@RequestParam(required=false)Long beforeId,@RequestParam(defaultValue="20")int size){return social.discover(memberId,topic,beforeId,size);}
-    @GetMapping("/following") public Posts following(@PathVariable Long memberId,@RequestParam(required=false)Long beforeId,@RequestParam(defaultValue="20")int size){return social.following(memberId,beforeId,size);}
+    @GetMapping("/following") public Posts following(@PathVariable Long memberId,@RequestParam(defaultValue="ALL")String category,@RequestParam(required=false)Long beforeId,@RequestParam(defaultValue="20")int size){return social.following(memberId,category,beforeId,size);}
     @GetMapping("/authors/{authorId}") public AuthorProfile author(@PathVariable Long memberId,@PathVariable Long authorId){return social.author(memberId,authorId);}
     @PutMapping("/authors/{authorId}/follow") public AuthorProfile follow(@PathVariable Long memberId,@PathVariable Long authorId,@Valid @RequestBody ActiveRequest request){return social.follow(memberId,authorId,request);}
     @GetMapping("/challenges") public Challenges challenges(@PathVariable Long memberId){return social.challenges(memberId);}

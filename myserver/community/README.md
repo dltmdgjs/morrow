@@ -110,7 +110,7 @@
 | 경로 | 요청·응답 |
 |---|---|
 | `GET/PUT topics` | `{availableTopics:[{code,label}],selectedTopics:[code]}`; 저장 요청 `{topics:[code]}`, 중복 없는 최대 3개 |
-| `GET discover`, `GET following` | `beforeId`, `size`(1~50), 기존 `Posts` 응답. discover는 선택적 `topic` 또는 저장 관심 주제 사용 |
+| `GET discover`, `GET following` | `beforeId`, `size`(1~50), 기존 `Posts` 응답. following은 선택적 `category=ALL/MEAL/EXERCISE/QUESTION`(기본 ALL)로 DB에서 분류 필터 후 페이지를 구성. discover는 이전 앱 호환용 관심 주제 API로 유지 |
 | `GET authors/{authorId}`, `PUT authors/{authorId}/follow` | 변경 요청 `{active}`; 공개 작성자·팔로우 여부·글/팔로워/팔로잉 수. 타인 회원 ID·관심 주제·건강 정보 없음 |
 | `GET challenges`, `PUT challenges/{code}/participation` | 변경 요청 `{active,weekStart}`; `{weekStart,weekEnd,challenges:[...]}`. 현재 서울 주와 다르면 409 |
 | `GET/POST groups` | 목록 `view=ALL/MINE/RECOMMENDED`, 선택 `topic`, `beforeId`, `size`; 생성 `{clientRequestId,name,description,topic}` → 201 Group |
@@ -136,3 +136,17 @@
 - 사용자 승인 후 검증된 백업을 만들고 개발 DB에 새 표 5개만 추가했습니다. 개발 서버는 기존 설정을 보존하며 자동 스키마 변경·카탈로그 가져오기를 끈 채 재시작했고, 정상 앱은 데이터 삭제 없이 업데이트했습니다.
 - 적용 전후 기존 26개 표의 모든 자료와 앱 설정 파일 8개의 지문이 동일했습니다. 개발 DB에 가상 계정·글·건강 기록을 만들지 않았습니다. 기존 사용자의 건강 자료를 외부 AI로 보내지 않았습니다.
 - 검증이 끝난 가상 계정·미션·참여·모임·기록은 일회용 DB를 폐기해 정리했고, 별도 검증 서버도 종료했습니다. 새 개발 서버는 유지했습니다.
+
+### 후속 화면 정책: 개인 관심 주제 제거
+
+현재 Android는 개인 관심 주제 설정·관심 주제 피드·모임의 관심 주제 추천을 제공하지 않습니다. 기존 계정의 저장된 주제와 이전 앱의 API 호환성은 보존하며 삭제·초기화하지 않습니다. 모임 자체의 분류는 그대로 유지합니다.
+
+피드는 ‘전체 글/팔로잉 글/저장한 글/내 글’과 ‘전체/식사/운동/질문’을 한 줄의 두 드롭다운으로 선택합니다. 팔로잉의 `category`는 선택 항목이며 생략하면 이전과 같은 전체 조회입니다. 분류는 DB에서 페이지를 만들기 전에 적용하고, 이 화면 변경에는 DB 구조 변경이 없습니다.
+
+### 분류 드롭다운 검증·개발 환경 적용 — 2026-10-25
+
+- 서버 전체 2,143건 중 2,137건 통과, 기존 PostgreSQL 조건부 검사 6건 제외, 실패·오류 없음. `test bootJar --offline`로 검증했으며 커뮤니티 소셜 통합 검사는 24건입니다.
+- Android JVM 939건과 일반 앱·별도 E2E 앱·AndroidTest 빌드가 통과했습니다. 실제 에뮬레이터 드롭다운 검사 11건에서 네 분류, 선택 표시·꺾쇠, 버튼 아래 정렬, 바깥/뒤로 닫기, 숨김·분리 시 정리, 320dp/글씨 1.8배 배치를 확인했습니다.
+- 일회용 MySQL DB와 별도 앱의 가상 계정으로 실제 `CommunityLiveVerificationTest`를 통과했습니다. 관심 주제 UI 제거, 분류별 결과와 전체/저장/내 글/팔로잉 조합, 상세 화면 복귀 상태를 확인했고 기존 공유·편집·댓글·응원·저장·운동 계획·챌린지·모임·신고·차단 검사도 유지했습니다. 외부 AI는 호출하지 않았습니다.
+- 사용자 승인 후 개발 서버를 `ddl-auto=validate`와 자료 자동 가져오기 비활성 상태로 재시작하고, 일반 앱을 데이터 삭제 없이 업데이트했습니다. 기존 DB 31개 표의 자료·구조와 앱 설정 파일 8개의 지문이 적용 전후 동일했습니다. 실제 계정으로 가상 글·기록을 생성하지 않았습니다.
+- 가상 계정·게시글·미션·계획·건강 기록은 일회용 DB만 폐기해 정리했고 별도 검증 서버도 종료했습니다. 가상 화면 캡처는 로컬 검증 자료로만 보관하며 저장소에는 포함하지 않습니다.
