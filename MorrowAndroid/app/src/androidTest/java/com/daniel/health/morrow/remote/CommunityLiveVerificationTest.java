@@ -348,6 +348,8 @@ public final class CommunityLiveVerificationTest {
 
             phase("IMPORT_REPLAY_PRIVACY_REPORT_AND_BIDIRECTIONAL_BLOCK_API_ASSERTIONS");
             verifyImportsReportsAndBlocks(planId);
+            if ("true".equals(InstrumentationRegistry.getArguments().getString("communitySocialVerification")))
+                verifySocialFeaturesInActualUi();
             report.addProperty("allChecksPassedBeforeCleanup", true);
             passed = true;
         } finally {
@@ -555,6 +557,161 @@ public final class CommunityLiveVerificationTest {
                 .addFormDataPart("data", null, RequestBody.create(body.toString(), JSON))
                 .addFormDataPart("image", "synthetic.jpg", RequestBody.create(jpeg, MediaType.get("image/jpeg"))).build();
         return execute(actor, "POST", member(actor, "community/posts"), multipart, 201).getAsJsonObject();
+    }
+
+    /** Extension checks share only these disposable accounts, never normal-app health/session data. */
+    private void verifySocialFeaturesInActualUi() {
+        phase("ACTUAL_INTERESTS_FOLLOW_CHALLENGES_AND_PUBLIC_GROUPS");
+        List<Long> temporaryExercises = new ArrayList<>();
+        int existingExercises = records(recipient, "exercises").size();
+        try {
+            clickActivity("nav-community");
+            awaitTag("community-sections", false); segment("community-sections", 0, false);
+            tap("community-topics-open", false, false);
+            tap("community-topic-MEAL", true, true);
+            tap("community-topics-save", true, false);
+            await(() -> scoped(recipient, "GET", "community/topics", null).getAsJsonArray("selectedTopics")
+                    .asList().stream().anyMatch(value -> "MEAL".equals(value.getAsString())), "Interest topics were not saved");
+            JsonArray selected = scoped(recipient, "GET", "community/topics", null).getAsJsonArray("selectedTopics");
+            assertEquals(1, selected.size());
+            assertEquals(0, scoped(source, "GET", "community/topics", null).getAsJsonArray("selectedTopics").size());
+            JsonArray relevant = scoped(recipient, "GET", "community/discover?size=20", null).getAsJsonArray("posts");
+            assertFalse(relevant.isEmpty());
+            for (JsonElement item : relevant) assertEquals("MEAL", str(item.getAsJsonObject(), "category"));
+            report.addProperty("explicitInterestsPersistPerAccountAndFilterDiscovery", true);
+
+            awaitTag("community-post-" + exercisePostId, false);
+            scenario.onActivity(activity -> {
+                View post = activity.findViewById(android.R.id.content).findViewWithTag("community-post-" + exercisePostId);
+                assertNotNull(post);
+                View author = post.findViewWithTag("community-author-" + sourceAuthorId);
+                assertNotNull(author); assertTrue(author.performClick());
+            });
+            tap("community-author-follow", true, false);
+            await(() -> bool(scoped(recipient, "GET", "community/authors/" + sourceAuthorId, null), "following"), "UI follow was not saved");
+            scoped(recipient, "PUT", "community/authors/" + sourceAuthorId + "/follow", json("active", true));
+            assertEquals(1, scoped(recipient, "GET", "community/authors/" + sourceAuthorId, null).get("followerCount").getAsInt());
+            JsonArray following = scoped(recipient, "GET", "community/following?size=20", null).getAsJsonArray("posts");
+            assertFalse(following.isEmpty());
+            for (JsonElement item : following) assertEquals(sourceAuthorId, id(obj(item.getAsJsonObject(), "author")));
+            capture("community-live-author-follow");
+            onView(tag("community-social-close")).inRoot(isDialog()).perform(click());
+            report.addProperty("publicAuthorFollowAndFollowingFeedVerified", true);
+
+            JsonObject challenges = scoped(recipient, "GET", "community/challenges", null);
+            LocalDate start = LocalDate.parse(str(challenges, "weekStart"));
+            Set<LocalDate> activeDays = new LinkedHashSet<>(); activeDays.add(today);
+            for (LocalDate date : new LocalDate[]{start, start.plusDays(1)}) if (!date.isAfter(today)) {
+                long row = id(scoped(recipient, "POST", "exercises/from-master", json("date", date.toString(),
+                        "exerciseMasterId", exerciseMasterId, "durationMinutes", 10)));
+                temporaryExercises.add(row); activeDays.add(date);
+            }
+            // A repeated record on the same day must not add a second challenge day.
+            temporaryExercises.add(id(scoped(recipient, "POST", "exercises/from-master", json("date", start.toString(),
+                    "exerciseMasterId", exerciseMasterId, "durationMinutes", 10))));
+            segment("community-sections", 1, false);
+            tap("community-challenge-join-ACTIVE_THREE_DAYS", false, true);
+            await(() -> bool(challenge(scoped(recipient, "GET", "community/challenges", null), "ACTIVE_THREE_DAYS"), "joined"), "Challenge participation was not saved");
+            JsonObject joined = challenge(scoped(recipient, "GET", "community/challenges", null), "ACTIVE_THREE_DAYS");
+            assertEquals(Math.min(3, activeDays.size()), joined.get("completedDays").getAsInt());
+            assertTrue(bool(joined, "recordLinked"));
+            awaitTag("community-challenge-progress-ACTIVE_THREE_DAYS", false);
+            JsonObject otherProgress = challenge(scoped(source, "GET", "community/challenges", null), "ACTIVE_THREE_DAYS");
+            assertFalse(bool(otherProgress, "joined")); assertEquals(0, otherProgress.get("completedDays").getAsInt());
+            capture("community-live-weekly-challenges");
+            report.addProperty("weeklyChallengeUsesOwnDistinctRecordedDaysOnly", true);
+            report.addProperty("challengeProgressNotDisclosedToAnotherAccount", true);
+
+            JsonObject groupBody = json("clientRequestId", UUID.randomUUID().toString(),
+                    "name", "함께 걷기 " + UUID.randomUUID().toString().substring(0, 6),
+                    "description", "가상 계정의 공개 걷기 모임입니다.", "topic", "CARDIO");
+            JsonObject group = scoped(source, "POST", "community/groups", groupBody); long groupId = id(group);
+            assertEquals(groupId, id(scoped(source, "POST", "community/groups", groupBody)));
+            JsonObject groupPostBody = json("clientRequestId", UUID.randomUUID().toString(),
+                    "category", "EXERCISE", "text", "공개 모임에서 가볍게 걸어요.");
+            long initialGroupPost = id(scoped(source, "POST", "community/groups/" + groupId + "/posts", groupPostBody));
+            source.posts.add(initialGroupPost);
+            expect(recipient, "POST", member(recipient, "community/groups/" + groupId + "/posts"),
+                    json("clientRequestId", UUID.randomUUID().toString(), "category", "QUESTION", "text", "가입 전 작성 시도"), 403);
+            segment("community-sections", 2, false);
+            awaitTag("community-group-" + groupId, false);
+            tap("community-group-" + groupId, false, true);
+            awaitTag("community-group-detail", false);
+            tap("community-group-membership", false, false);
+            await(() -> bool(scoped(recipient, "GET", "community/groups/" + groupId, null), "joined"), "Group membership was not saved");
+            capture("community-live-public-group");
+            tap("community-group-compose", false, false);
+            type("community-compose-text", "기존 기록은 공개하지 않고 모임 글만 작성해요.");
+            tap("community-publish", true, false);
+            await(() -> scoped(recipient, "GET", "community/groups/" + groupId + "/posts?size=20", null)
+                    .getAsJsonArray("posts").size() == 2, "Group post was not published");
+            JsonObject ownGroupPost = scoped(recipient, "GET", "community/groups/" + groupId + "/posts?size=20", null)
+                    .getAsJsonArray("posts").get(0).getAsJsonObject();
+            recipient.posts.add(id(ownGroupPost));
+            assertEquals(id(ownGroupPost), id(detail(source, id(ownGroupPost))));
+            assertTrue(CommunityRecords.list(ownGroupPost).isEmpty());
+            capture("community-live-group-posts");
+            tap("community-group-back", false, false);
+            tap("community-group-create", false, false);
+            String ownGroupName = "함께 근력 " + UUID.randomUUID().toString().substring(0, 6);
+            type("community-group-name", ownGroupName);
+            type("community-group-description", "가상 계정의 근력 운동 모임입니다.");
+            tap("community-group-topic-STRENGTH", true, true);
+            tap("community-group-save", true, false);
+            await(() -> scoped(recipient, "GET", "community/groups?view=MINE&size=20", null).getAsJsonArray("groups")
+                    .asList().stream().anyMatch(value -> ownGroupName.equals(str(value.getAsJsonObject(), "name"))
+                            && bool(value.getAsJsonObject(), "mine")), "UI-created own group unavailable");
+            JsonObject mine = scoped(recipient, "GET", "community/groups?view=MINE&size=20", null).getAsJsonArray("groups")
+                    .asList().stream().map(JsonElement::getAsJsonObject)
+                    .filter(value -> ownGroupName.equals(str(value, "name"))).findFirst().orElseThrow(AssertionError::new);
+            awaitTag("community-group-detail", false); capture("community-live-created-group");
+            tap("community-group-back", false, false);
+            awaitTag("community-group-" + id(mine), false);
+            awaitTag("community-group-" + groupId, false);
+            report.addProperty("publicGroupJoinComposeAndCreateUiVerified", true);
+            report.addProperty("newGroupAndExistingListBothSurviveBackNavigation", true);
+
+            segment("community-groups-filter", 1, false);
+            awaitTag("community-group-" + groupId, false);
+            tap("community-group-" + groupId, false, true);
+            tap("community-group-membership", false, false);
+            onView(withText("나가기")).inRoot(isDialog()).perform(click());
+            await(() -> !bool(scoped(recipient, "GET", "community/groups/" + groupId, null), "joined"), "Group leave was not saved");
+            tap("community-group-back", false, false);
+            onView(tag("community-group-" + groupId)).check(doesNotExist());
+            tap("community-group-" + id(mine), false, true);
+            tap("community-group-manage", false, false);
+            tap("community-group-close", true, false);
+            onView(withText("종료")).inRoot(isDialog()).perform(click());
+            await(() -> bool(scoped(recipient, "GET", "community/groups/" + id(mine), null), "closed"), "Owned group close was not saved");
+            tap("community-group-back", false, false);
+            onView(tag("community-group-" + id(mine))).check(doesNotExist());
+            scoped(recipient, "PUT", "community/groups/" + groupId + "/membership", json("active", true));
+            report.addProperty("leavingAndClosingRemoveGroupsFromCachedMineList", true);
+
+            long recipientAuthorId = id(obj(scoped(recipient, "GET", "community/me", null), "author"));
+            scoped(source, "PUT", "community/authors/" + recipientAuthorId + "/follow", json("active", true));
+            scoped(recipient, "PUT", "community/blocks/" + sourceAuthorId, json("blocked", true));
+            assertEquals(0, scoped(recipient, "GET", "community/following?size=20", null).getAsJsonArray("posts").size());
+            expect(recipient, "GET", member(recipient, "community/groups/" + groupId), null, 404);
+            expect(source, "GET", member(source, "community/authors/" + recipientAuthorId), null, 404);
+            scoped(recipient, "PUT", "community/blocks/" + sourceAuthorId, json("blocked", false));
+            assertFalse(bool(scoped(recipient, "GET", "community/authors/" + sourceAuthorId, null), "following"));
+            assertFalse(bool(scoped(source, "GET", "community/authors/" + recipientAuthorId, null), "following"));
+            assertTrue(bool(scoped(recipient, "GET", "community/groups/" + groupId, null), "joined"));
+            assertEquals(existingExercises + temporaryExercises.stream().filter(row -> records(recipient, "exercises").asList()
+                    .stream().anyMatch(value -> id(value.getAsJsonObject()) == row)).count(), records(recipient, "exercises").size());
+            report.addProperty("blockingClearsBothFollowsWithoutDeletingHealthOrMembership", true);
+        } finally {
+            for (long row : temporaryExercises) call(recipient, "DELETE", member(recipient, "exercises/" + row), null, 204, 404);
+        }
+        assertEquals(existingExercises, records(recipient, "exercises").size());
+    }
+
+    private static JsonObject challenge(JsonObject response, String code) {
+        for (JsonElement item : response.getAsJsonArray("challenges"))
+            if (code.equals(str(item.getAsJsonObject(), "code"))) return item.getAsJsonObject();
+        throw new AssertionError("Missing curated challenge " + code);
     }
     private static byte[] generatedJpeg(int background) {
         Bitmap bitmap = Bitmap.createBitmap(600, 360, Bitmap.Config.ARGB_8888);

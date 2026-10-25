@@ -155,9 +155,15 @@ public class CommunityService {
     @Transactional public Blocks block(Long memberId,Long authorId,BlockRequest request){
         Member member=gamification.lockMember(memberId);var target=profiles.findById(authorId).orElseThrow(CommunityService::missing);
         if(target.getMember().getId().equals(memberId))throw api(HttpStatus.BAD_REQUEST,"내 계정은 차단할 수 없어요.");
+        var actor=ensureProfile(member);profiles.lockPair(actor.getId(),target.getId());
         var prior=relations.findByMemberIdAndKindAndTargetId(memberId,"BLOCK",authorId);
         if(Boolean.TRUE.equals(request.blocked())&&prior.isEmpty())relations.saveAndFlush(new CommunityRelation(member,"BLOCK",authorId));
         else if(Boolean.FALSE.equals(request.blocked())&&prior.isPresent()){relations.delete(prior.get());relations.flush();}
+        if(Boolean.TRUE.equals(request.blocked())){
+            relations.deleteByMemberIdAndKindAndTargetId(memberId,"FOLLOW",authorId);
+            relations.deleteByMemberIdAndKindAndTargetId(target.getMember().getId(),"FOLLOW",actor.getId());
+            relations.flush();
+        }
         return blocksResponse(memberId);
     }
     @Transactional(readOnly=true) public Reports reports(Long memberId,Long beforeId,int size){
@@ -200,7 +206,7 @@ public class CommunityService {
         }
         return plansResponse(memberId,request.date(),feedback);
     }
-    private CommunityProfile ensureProfile(Member member){return profiles.findByMemberId(member.getId()).orElseGet(()->{String nickname="새싹"+UUID.randomUUID().toString().replace("-","").substring(0,16);return profiles.saveAndFlush(new CommunityProfile(member,nickname,nicknameKey(nickname)));});}
+    CommunityProfile ensureProfile(Member member){return profiles.findByMemberId(member.getId()).orElseGet(()->{String nickname="새싹"+UUID.randomUUID().toString().replace("-","").substring(0,16);return profiles.saveAndFlush(new CommunityProfile(member,nickname,nicknameKey(nickname)));});}
     private List<RecordSnapshot> snapshots(Long memberId,String type,Long recordId,List<Long> recordIds,
             Boolean shareNutrition,Boolean shareDuration,String category){
         if(recordId!=null&&recordIds!=null)throw api(HttpStatus.BAD_REQUEST,"공유 기록 선택 방식은 하나만 사용해 주세요.");
@@ -241,7 +247,7 @@ public class CommunityService {
     }
     private CommunityPost ownPost(Long memberId,Long postId){var post=posts.lock(postId).orElseThrow(CommunityService::missing);if(!post.getAuthor().getMember().getId().equals(memberId))throw missing();return post;}
     private CommunityComment ownComment(Long memberId,Long commentId){var comment=comments.lock(commentId).orElseThrow(CommunityService::missing);if(!comment.getAuthor().getMember().getId().equals(memberId))throw missing();return comment;}
-    private boolean blocked(Long memberId,CommunityProfile author){
+    boolean blocked(Long memberId,CommunityProfile author){
         if(author.getMember().getId().equals(memberId))return false;
         if(relations.existsByMemberIdAndKindAndTargetId(memberId,"BLOCK",author.getId()))return true;
         return profiles.findByMemberId(memberId).map(me->relations.existsByMemberIdAndKindAndTargetId(author.getMember().getId(),"BLOCK",me.getId())).orElse(false);

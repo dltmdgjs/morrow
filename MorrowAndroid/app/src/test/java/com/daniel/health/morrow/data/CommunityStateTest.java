@@ -141,6 +141,42 @@ public final class CommunityStateTest {
         assertEquals("EXERCISE", state.category); assertTrue(state.hasMore); assertEquals(Long.valueOf(76), state.nextBeforeId);
         assertEquals(2, source.requests.size());
     }
+    @Test public void switchingInterestAndFollowingViewsNormalizesCategoryAndDropsLatePages() {
+        Fake source = new Fake(); CommunityState state = state(source);
+        state.setFilter("MEAL", "INTERESTS"); Request interests = source.requests.get(0);
+        assertEquals("ALL", interests.category); assertEquals("INTERESTS", interests.view);
+        state.setFilter("EXERCISE", "FOLLOWING"); Request following = source.requests.get(1);
+        assertTrue(interests.cancelled); assertEquals("ALL", state.category); assertEquals("FOLLOWING", state.view);
+        interests.callback.onSuccess(page(false, null, post(99, "MEAL", false, false)));
+        interests.callback.onError(new ApiError(503, "old", "old interests error"));
+        assertTrue(state.posts.isEmpty()); assertEquals("", state.error); assertTrue(state.loading);
+        following.callback.onSuccess(page(false, null, post(90, "EXERCISE", false, false)));
+        assertEquals(List.of(90L), ids(state)); assertFalse(state.loading);
+    }
+    @Test public void derivedFeedPagingPreservesItsSelectionAndUpdatesOnlyAlreadyLoadedRows() {
+        Fake source = new Fake(); CommunityState state = state(source); state.setFilter("ALL", "INTERESTS");
+        source.requests.get(0).callback.onSuccess(page(true, 90L, post(100, "MEAL", false, false), post(90, "EXERCISE", false, false)));
+        state.loadMore(); Request more = source.requests.get(1); assertEquals("INTERESTS", more.view); assertEquals(Long.valueOf(90), more.before);
+        more.callback.onSuccess(page(false, null, post(80, "QUESTION", false, false)));
+        JsonObject reacted = post(90, "EXERCISE", false, true); reacted.addProperty("cheered", true); state.upsert(reacted);
+        state.upsert(post(110, "EXERCISE", false, false));
+        assertEquals(List.of(100L, 90L, 80L), ids(state)); assertTrue(state.posts.get(1).get("cheered").getAsBoolean());
+        assertEquals(2, source.requests.size()); assertFalse(state.hasMore);
+    }
+    @Test public void returningToTheRecentFeedRestoresItsNormalInsertionAndFilterRules() {
+        Fake source = new Fake(); CommunityState state = state(source); state.setFilter("ALL", "FOLLOWING");
+        source.requests.get(0).callback.onSuccess(page(false, null)); state.upsert(post(90, "MEAL", true, false)); assertTrue(state.posts.isEmpty());
+        state.setFilter("MEAL", "ALL"); source.requests.get(1).callback.onSuccess(page(false, null));
+        state.upsert(post(90, "MEAL", true, false)); state.upsert(post(91, "QUESTION", true, false)); assertEquals(List.of(90L), ids(state));
+    }
+    @Test public void accountReplacementPurgesDerivedPagesAndNeverAdoptsTheNextLogin() {
+        Fake source = new Fake(); CommunityState state = state(source); state.setFilter("ALL", "FOLLOWING");
+        source.requests.get(0).callback.onSuccess(page(true, 90L, post(90, "EXERCISE", false, false)));
+        state.loadMore(); source.valid = false;
+        source.requests.get(1).callback.onSuccess(page(false, null, post(80, "MEAL", false, false)));
+        assertTrue(state.posts.isEmpty()); assertFalse(state.hasMore); assertNull(state.nextBeforeId);
+        source.valid = true; state.setFilter("ALL", "INTERESTS"); assertEquals(2, source.requests.size());
+    }
     private static CommunityState state(Fake source) { return new CommunityState(source, () -> {}); }
     private static List<Long> ids(CommunityState state) { List<Long> ids = new ArrayList<>(); for (JsonObject row : state.posts) ids.add(row.get("id").getAsLong()); return ids; }
     private static JsonObject post(long id, String category, boolean mine, boolean saved) {

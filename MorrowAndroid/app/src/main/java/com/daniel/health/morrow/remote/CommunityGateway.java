@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Type;
 import java.time.LocalDate;
+import java.time.DayOfWeek;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -30,6 +31,9 @@ public final class CommunityGateway {
     private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
     private static final Set<String> CATEGORIES = Set.of("ALL", "MEAL", "EXERCISE", "QUESTION");
     private static final Set<String> VIEWS = Set.of("ALL", "SAVED", "MINE");
+    private static final Set<String> TOPICS = Set.of("MEAL", "CARDIO", "STRENGTH", "FLEXIBILITY", "RECOVERY");
+    private static final Set<String> GROUP_VIEWS = Set.of("ALL", "MINE", "RECOMMENDED");
+    private static final Set<String> CHALLENGES = Set.of("ACTIVE_THREE_DAYS", "STRENGTH_TWO_DAYS");
     private final CommunityApi api;
     private final SessionStore sessions;
     private final Executor callbacks;
@@ -102,6 +106,56 @@ public final class CommunityGateway {
             return api.resolveReport(s.memberId, id(reportId), body, s);
         });
     }
+    public Call<?> topics(HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.topics(s.memberId, s)); }
+    public Call<?> updateTopics(JsonObject body, HealthGateway.Callback<JsonObject> cb) {
+        return send(cb, s -> {
+            JsonObject selected = copy(body);
+            if (!selected.has("topics") || !selected.get("topics").isJsonArray() || selected.getAsJsonArray("topics").size() > 3) throw invalid();
+            Set<String> distinct = new java.util.HashSet<>();
+            for (var value : selected.getAsJsonArray("topics")) {
+                if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()
+                        || !TOPICS.contains(value.getAsString()) || !distinct.add(value.getAsString())) throw invalid();
+            }
+            return api.updateTopics(s.memberId, selected, s);
+        });
+    }
+    public Call<?> discover(Long beforeId, int size, HealthGateway.Callback<JsonObject> cb) {
+        return send(cb, s -> { page(beforeId, size); return api.discover(s.memberId, beforeId, size, s); });
+    }
+    public Call<?> following(Long beforeId, int size, HealthGateway.Callback<JsonObject> cb) {
+        return send(cb, s -> { page(beforeId, size); return api.following(s.memberId, beforeId, size, s); });
+    }
+    public Call<?> author(long authorId, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.author(s.memberId, id(authorId), s)); }
+    public Call<?> follow(long authorId, boolean active, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.follow(s.memberId, id(authorId), flag("active", active), s)); }
+    public Call<?> challenges(HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.challenges(s.memberId, s)); }
+    public Call<?> participate(String code, LocalDate weekStart, boolean active, HealthGateway.Callback<JsonObject> cb) {
+        return send(cb, s -> {
+            if (!CHALLENGES.contains(code) || weekStart == null || weekStart.getDayOfWeek() != DayOfWeek.MONDAY) throw invalid();
+            JsonObject body = flag("active", active); body.addProperty("weekStart", weekStart.toString());
+            return api.participate(s.memberId, code, body, s);
+        });
+    }
+    public Call<?> groups(String view, String topic, Long beforeId, int size, HealthGateway.Callback<JsonObject> cb) {
+        return send(cb, s -> {
+            if (!GROUP_VIEWS.contains(view) || topic != null && !TOPICS.contains(topic)) throw invalid();
+            page(beforeId, size); return api.groups(s.memberId, view, topic, beforeId, size, s);
+        });
+    }
+    public Call<?> createGroup(JsonObject body, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.createGroup(s.memberId, groupBody(idempotent(body)), s)); }
+    public Call<?> group(long groupId, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.group(s.memberId, id(groupId), s)); }
+    public Call<?> editGroup(long groupId, JsonObject body, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.editGroup(s.memberId, id(groupId), groupBody(copy(body)), s)); }
+    public Call<?> groupMembership(long groupId, boolean active, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.groupMembership(s.memberId, id(groupId), flag("active", active), s)); }
+    public Call<?> closeGroup(long groupId, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.closeGroup(s.memberId, id(groupId), new JsonObject(), s)); }
+    public Call<?> groupPosts(long groupId, Long beforeId, int size, HealthGateway.Callback<JsonObject> cb) {
+        return send(cb, s -> { page(beforeId, size); return api.groupPosts(s.memberId, id(groupId), beforeId, size, s); });
+    }
+    public Call<?> createGroupPost(long groupId, JsonObject body, byte[] jpeg, HealthGateway.Callback<JsonObject> cb) {
+        return send(cb, s -> {
+            long target = id(groupId); JsonObject snapshot = idempotent(body); recordSelection(snapshot);
+            if (jpeg == null) return api.createGroupPost(s.memberId, target, snapshot, s);
+            return api.createGroupPhotoPost(s.memberId, target, RequestBody.create(snapshot.toString(), JSON), photo(jpeg), s);
+        });
+    }
 
     private <T> Call<?> send(HealthGateway.Callback<T> callback, Factory<T> factory) { return send(callback, factory, false); }
     private <T> Call<?> send(HealthGateway.Callback<T> callback, Factory<T> factory, boolean emptyAllowed) {
@@ -148,6 +202,16 @@ public final class CommunityGateway {
     private static void page(Long beforeId, int size) { if (beforeId != null) id(beforeId); if (size < 1 || size > 50) throw invalid(); }
     private static JsonObject copy(JsonObject value) { if (value == null) throw invalid(); return value.deepCopy(); }
     private static JsonObject flag(String name, boolean value) { JsonObject body = new JsonObject(); body.addProperty(name, value); return body; }
+    private static JsonObject groupBody(JsonObject body) {
+        String name = text(body, "name"), topic = text(body, "topic");
+        if (name.length() < 2 || name.length() > 40 || name.trim().isEmpty() || !TOPICS.contains(topic)) throw invalid();
+        if (body.has("description") && !body.get("description").isJsonNull() && text(body, "description").length() > 300) throw invalid();
+        return body;
+    }
+    private static String text(JsonObject body, String field) {
+        if (!body.has(field) || !body.get(field).isJsonPrimitive() || !body.getAsJsonPrimitive(field).isString()) throw invalid();
+        return body.get(field).getAsString();
+    }
     private static MultipartBody.Part photo(byte[] jpeg) {
         if (jpeg == null || jpeg.length < 3 || jpeg.length > MAX_PHOTO_BYTES || (jpeg[0] & 255) != 255
                 || (jpeg[1] & 255) != 216 || (jpeg[2] & 255) != 255) throw invalid();
