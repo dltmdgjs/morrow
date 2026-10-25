@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.text.LineBreaker;
 import android.text.Layout;
 import android.view.ContextThemeWrapper;
 import android.view.Gravity;
@@ -47,6 +48,7 @@ public final class RecordCelebrationLayoutTest {
             assertFalse(view.isSaveEnabled());
             assertFalse(view.isClickable());
             assertFalse(view.isCelebrating());
+            assertEquals(LineBreaker.BREAK_STRATEGY_HIGH_QUALITY, title(view).getBreakStrategy());
             assertEquals(View.GONE, view.findViewWithTag("record-feedback-sparks").getVisibility());
         });
     }
