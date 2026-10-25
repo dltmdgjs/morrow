@@ -31,6 +31,7 @@ import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.view.ViewCompat;
 import com.daniel.health.morrow.data.CommunitySharePreview;
+import com.daniel.health.morrow.data.CommunityExercisePlanSelection;
 import com.daniel.health.morrow.data.CommunityRecords;
 import com.daniel.health.morrow.data.CommunityState;
 import com.daniel.health.morrow.remote.ApiError;
@@ -347,27 +348,25 @@ public final class CommunityScreen extends LinearLayout {
     private void renderBlocks(Modal modal,LinearLayout list,JsonObject value){list.removeAllViews();JsonArray authors=array(value,"authors");if(authors.isEmpty())list.addView(t("차단한 사용자가 없어요.",13,MUTED,false));for(JsonElement item:authors){if(!item.isJsonObject())continue;JsonObject author=item.getAsJsonObject();LinearLayout row=row(activity);row.addView(t(str(author,"nickname","사용자"),14,INK,true),weight());row.addView(button(activity,"해제",false,()->confirm("차단을 해제할까요?","이 사용자의 글과 댓글을 다시 볼 수 있어요.","해제",false,()->track(gateway.setBlocked(id(author),false,callback(updated->{state.restoreAuthor(id(author));if(modal.showing())renderBlocks(modal,list,updated);state.refresh();}))))));add(list,row,6);}}
 
     private final class ImportUi{
-        final JsonObject post;final Modal modal;final Field query=field(activity,"","운동 검색",InputType.TYPE_CLASS_TEXT);
-        final LinearLayout results=column(activity),selection=column(activity);final ActionButton save,dateButton;final Field amount;
-        LocalDate date=today();String requestId=UUID.randomUUID().toString();JsonObject chosen;int revision;Call<?> searchCall;Runnable delayed;boolean writing;
-        ImportUi(JsonObject post){this.post=post.deepCopy();modal=new Modal("내 운동 계획에 담기");amount=field(activity,"활동 시간 (분)","30",InputType.TYPE_CLASS_NUMBER);amount.input.setTag("community-import-amount");
-            modal.body.addView(t("운동을 직접 선택해 계획에 담아요. 완료하기 전에는 운동 기록이 생기지 않아요.",12,MUTED,false));
-            dateButton=button(activity,date.toString(),false,()->{});dateButton.setTag("community-import-date");dateButton.setEnabled(false);add(modal.body,dateButton,10);
-            query.layout.setHint("운동 검색");query.input.setTag("community-import-search");query.input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(100)});add(modal.body,query.layout,12);
-            CappedScrollView resultScroll=new CappedScrollView(activity,d(220));resultScroll.setBackground(round(activity,BG,12,LINE));results.setPadding(d(10),d(6),d(10),d(6));resultScroll.addView(results);add(modal.body,resultScroll,8);add(modal.body,selection,12);
-            save=button(activity,"계획에 담기",true,this::save);save.setTag("community-import-confirm");save.setEnabled(false);modal.footer.addView(save);
-            watch(query.input,value->{chosen=null;selection.removeAllViews();save.setEnabled(false);requestId=UUID.randomUUID().toString();search(value);});watch(amount.input,value->requestId=UUID.randomUUID().toString());
-            modal.onDismiss=()->{revision++;if(delayed!=null)main.removeCallbacks(delayed);if(searchCall!=null)searchCall.cancel();};
+        final JsonObject post,record;final Modal modal;final Field amount;final ActionButton save;final LinearLayout status=column(activity);
+        LocalDate date=today();String requestId=UUID.randomUUID().toString();long masterId;int revision;Call<?> lookupCall;boolean writing,checking;
+        ImportUi(JsonObject post){this.post=post.deepCopy();record=object(this.post,"record");modal=new Modal("내 운동 계획에 담기");
+            TextView name=t(str(record,"name","운동"),18,INK,true);name.setTag("community-import-name");modal.body.addView(name);
+            amount=field(activity,"내가 할 시간 (분)","1~180분",InputType.TYPE_CLASS_NUMBER);amount.input.setTag("community-import-amount");amount.input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(3)});amount.input.setText(CommunityExercisePlanSelection.initialMinutes(record));add(modal.body,amount.layout,14);add(modal.body,status,8);
+            LinearLayout controls=row(activity);ActionButton cancel=button(activity,"취소",false,modal::dismiss);cancel.setTag("community-import-cancel");controls.addView(cancel,new LayoutParams(0,-2,1));save=button(activity,"담기",true,this::save);save.setTag("community-import-confirm");save.setEnabled(false);LayoutParams right=new LayoutParams(0,-2,1);right.leftMargin=d(8);controls.addView(save,right);modal.footer.addView(controls);
+            watch(amount.input,value->{requestId=UUID.randomUUID().toString();updateSave();});modal.onDismiss=()->{revision++;if(lookupCall!=null)lookupCall.cancel();};
         }
-        void show(){modal.show();query.input.setText(str(object(post,"record"),"name"));}
-        void search(String text){if(delayed!=null)main.removeCallbacks(delayed);if(searchCall!=null)searchCall.cancel();int epoch=++revision;results.removeAllViews();if(text.trim().isEmpty()){results.addView(t("검색어를 입력해 주세요.",12,MUTED,false));return;}results.addView(t("검색 중",12,MUTED,false));delayed=()->{HealthGateway.Callback<JsonArray> callback=callback(value->{if(!modal.showing()||epoch!=revision)return;results.removeAllViews();int displayed=0;for(JsonElement item:value){if(!item.isJsonObject())continue;JsonObject candidate=item.getAsJsonObject();if(!"DURATION".equals(str(candidate,"inputType")))continue;displayed++;ActionButton option=button(activity,str(candidate,"name"),false,()->select(candidate));option.setTag("community-catalog-"+id(candidate));add(results,option,2);}if(displayed==0)results.addView(t("검색 결과가 없어요. 운동 이름을 바꿔보세요.",12,MUTED,false));},failure->{if(modal.showing()&&epoch==revision){results.removeAllViews();results.addView(t(failure.message,12,MUTED,false));}});searchCall=health.searchExercises(text.trim(),callback);track(searchCall);};main.postDelayed(delayed,300);}
-        void select(JsonObject value){if(writing)return;chosen=value.deepCopy();selection.removeAllViews();selection.addView(t(str(chosen,"name"),16,BLUE,true));
-            amount.input.setText(known(object(post,"record"),"durationMinutes")?str(object(post,"record"),"durationMinutes"):"30");
-            if(amount.layout.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)amount.layout.getParent()).removeView(amount.layout);add(selection,amount.layout,12);save.setEnabled(true);requestId=UUID.randomUUID().toString();}
-        void save(){if(!modal.showing()||!alive()||writing||chosen==null)return;if(!date.equals(today())){date=today();dateButton.setText(date.toString());requestId=UUID.randomUUID().toString();modal.message("날짜가 바뀌었어요. 오늘 계획으로 다시 확인해 주세요.");return;}BigDecimal quantity;try{quantity=new BigDecimal(amount.value());if(quantity.signum()<=0||quantity.compareTo(BigDecimal.valueOf(180))>0||quantity.stripTrailingZeros().scale()>0)throw new NumberFormatException();}catch(RuntimeException invalid){amount.error("1~180분의 정수를 입력해 주세요.");return;}
-            writing=true;modal.lock(true);save.setEnabled(false);query.input.setEnabled(false);amount.input.setEnabled(false);JsonObject body=new JsonObject();body.addProperty("clientRequestId",requestId);body.addProperty("date",date.toString());
-            body.addProperty("exerciseMasterId",id(chosen));body.addProperty("durationMinutes",quantity.intValueExact());
-            HealthGateway.Callback<JsonObject> callback=callback(value->{writing=false;modal.dismiss();plansChanged.run();toast("오늘의 운동 계획에 담았어요. 코치에서 확인할 수 있어요.");},failure->{writing=false;modal.lock(false);save.setEnabled(true);query.input.setEnabled(true);amount.input.setEnabled(true);modal.message(failure.message);});track(gateway.importPlan(id(post),body,callback));}
+        void show(){modal.show();masterId=CommunityExercisePlanSelection.linkedMasterId(record);if(masterId>0)updateSave();else resolve();}
+        void updateSave(){save.setEnabled(!writing&&!checking&&masterId>0&&minutes()!=null);}
+        BigDecimal minutes(){try{BigDecimal value=new BigDecimal(amount.value());return value.signum()>0&&value.compareTo(BigDecimal.valueOf(180))<=0&&value.stripTrailingZeros().scale()<=0?value:null;}catch(RuntimeException invalid){return null;}}
+        void resolve(){if(!modal.showing()||!alive()||checking||writing)return;String name=CommunityExercisePlanSelection.lookupName(record);status.removeAllViews();if(name.isEmpty()){unavailable();return;}checking=true;masterId=0;updateSave();int epoch=++revision;status.addView(t("운동 정보를 확인하고 있어요.",12,MUTED,false));
+            lookupCall=health.searchExercises(name,callback(value->{if(!modal.showing()||epoch!=revision)return;checking=false;masterId=CommunityExercisePlanSelection.exactMasterId(name,value);status.removeAllViews();if(masterId<=0)unavailable();else updateSave();},failure->{if(!modal.showing()||epoch!=revision)return;checking=false;status.removeAllViews();status.addView(t("운동 정보를 확인하지 못했어요.",12,MUTED,false));ActionButton retry=button(activity,"다시 확인",false,this::resolve);retry.setTag("community-import-retry");add(status,retry,6);updateSave();}));track(lookupCall);
+        }
+        void unavailable(){masterId=0;status.removeAllViews();status.addView(t("연결된 운동 정보가 없어 아직 계획에 담을 수 없어요.",12,MUTED,false));updateSave();}
+        void save(){if(!modal.showing()||!alive()||writing||checking||masterId<=0)return;BigDecimal quantity=minutes();if(quantity==null){amount.error("1~180분의 정수를 입력해 주세요.");return;}if(!date.equals(today())){date=today();requestId=UUID.randomUUID().toString();modal.message("날짜가 바뀌었어요. 오늘 계획으로 다시 확인해 주세요.");return;}
+            writing=true;modal.lock(true);updateSave();JsonObject body=new JsonObject();body.addProperty("clientRequestId",requestId);body.addProperty("date",date.toString());body.addProperty("exerciseMasterId",masterId);body.addProperty("durationMinutes",quantity.intValueExact());
+            track(gateway.importPlan(id(post),body,callback(value->{writing=false;modal.dismiss();plansChanged.run();toast("오늘의 운동 계획에 담았어요. 코치에서 확인할 수 있어요.");},failure->{writing=false;modal.lock(false);updateSave();modal.message(failure.message);})));
+        }
     }
 
     private void reports(){
