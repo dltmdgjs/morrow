@@ -122,7 +122,7 @@ public final class CommunityScreen extends LinearLayout {
         state=new CommunityState(gateway,this::renderFeed);
         social=new CommunitySocialView(activity,gateway,new CommunitySocialView.Host(){
             public boolean active(){return alive();}
-            public View post(JsonObject value){return postCard(value,false);}
+            public View post(JsonObject value){return postCard(value,false,false);}
             public void compose(long groupId,String name){composeGroup(groupId,name);}
             public void authorChanged(){if("FOLLOWING".equals(state.view))state.refresh();}
             public void blockAuthor(JsonObject author){block(author);}
@@ -195,12 +195,17 @@ public final class CommunityScreen extends LinearLayout {
         feedScroll.post(()->{if(!released)feedScroll.scrollTo(0,y);});pumpImages();
     }
     private LinearLayout postCard(JsonObject post,boolean full){
+        return postCard(post,full,true);
+    }
+    private LinearLayout postCard(JsonObject post,boolean full,boolean showGroupOrigin){
         long postId=id(post);LinearLayout box=card();box.setTag("community-post-"+postId);
         if(!full)click(box,"게시글 보기",()->openDetail(postId));
+        CommunityGroupLabel groupLabel=new CommunityGroupLabel(activity,postId,object(post,"group"));
+        boolean hasGroup=showGroupOrigin&&groupLabel.getVisibility()!=GONE;if(hasGroup)box.addView(groupLabel);
         LinearLayout author=row(activity);JsonObject identity=object(post,"author");
         TextView name=t(str(identity,"nickname","사용자"),14,INK,true);name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);name.setTag("community-author-"+id(identity));name.setMinimumHeight(d(40));name.setGravity(Gravity.CENTER_VERTICAL);click(name,"작성자 프로필",()->social.showAuthor(id(identity)));author.addView(name,weight());
         author.addView(t(time(str(post,"createdAt")),10,MUTED,false));
-        author.addView(icon("more","게시글 메뉴","community-post-menu-"+postId,()->postMenu(post)),new LayoutParams(d(48),d(48)));box.addView(author);
+        author.addView(icon("more","게시글 메뉴","community-post-menu-"+postId,()->postMenu(post)),new LayoutParams(d(48),d(48)));if(hasGroup)add(box,author,6);else box.addView(author);
         LinearLayout labels=row(activity);labels.addView(pill(CommunitySharePreview.category(str(post,"category"))));
         if(object(post,"record")!=null){TextView linked=t("앱 기록 연결",10,MUTED,false);linked.setPadding(d(8),0,0,0);labels.addView(linked);}add(box,labels,2);
         if(bool(post,"imageAvailable")){

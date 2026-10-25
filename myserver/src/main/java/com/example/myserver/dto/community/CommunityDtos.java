@@ -32,9 +32,16 @@ public final class CommunityDtos {
     public record RecordSnapshot(String kind,String name,BigDecimal amount,String unit,Integer calories,
             BigDecimal carbohydrate,BigDecimal protein,BigDecimal fat,Integer durationMinutes,
             Long foodMasterId,Long exerciseMasterId,String nutritionSource){}
+    public record GroupSummary(Long id,String name){}
     public record Post(Long id,String category,String text,Instant createdAt,Instant updatedAt,
             Author author,boolean mine,boolean imageAvailable,RecordSnapshot record,
-            long cheerCount,long commentCount,boolean cheered,boolean saved,List<RecordSnapshot> records){}
+            long cheerCount,long commentCount,boolean cheered,boolean saved,List<RecordSnapshot> records,GroupSummary group){
+        public Post(Long id,String category,String text,Instant createdAt,Instant updatedAt,
+                Author author,boolean mine,boolean imageAvailable,RecordSnapshot record,
+                long cheerCount,long commentCount,boolean cheered,boolean saved,List<RecordSnapshot> records){
+            this(id,category,text,createdAt,updatedAt,author,mine,imageAvailable,record,cheerCount,commentCount,cheered,saved,records,null);
+        }
+    }
     public record Posts(List<Post> posts,boolean hasMore,Long nextBeforeId){}
     public record Comment(Long id,String text,Instant createdAt,Author author,boolean mine){}
     public record Comments(List<Comment> comments,boolean hasMore,Long nextBeforeId){}

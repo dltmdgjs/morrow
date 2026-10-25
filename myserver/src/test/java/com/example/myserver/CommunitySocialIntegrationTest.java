@@ -190,6 +190,74 @@ class CommunitySocialIntegrationTest {
         write(b,"PUT","/groups/"+id+"/membership",Map.of("active",false),200);write(b,"POST","/groups/"+id+"/posts",postBody("QUESTION","탈퇴 뒤 새 글"),403);
         assertThat(read(a,"/groups/"+id).path("memberCount").asLong()).isEqualTo(1);
     }
+    @Test void groupOriginIsAvailableOnFirstCreateReplayFeedsDetailEditAndReactions()throws Exception{
+        Member author=member(),reader=member();long health=exercises.count(),food=foods.count();
+        long groupId=createGroup(author,"아침 걷기 모임","CARDIO");
+        JsonNode regular=createPost(author,"QUESTION","일반 피드 글");assertThat(regular.path("group").isNull()).isTrue();
+        Map<String,Object> body=postBody("EXERCISE","모임에서 공유한 걷기");
+        JsonNode created=write(author,"POST","/groups/"+groupId+"/posts",body,201);long postId=created.path("id").asLong();
+        origin(created,groupId,"아침 걷기 모임");
+        JsonNode replay=write(author,"POST","/groups/"+groupId+"/posts",body,201);
+        assertThat(replay.path("id")).isEqualTo(created.path("id"));origin(replay,groupId,"아침 걷기 모임");
+        write(reader,"PUT","/authors/"+created.path("author").path("id").asLong()+"/follow",Map.of("active",true),200);
+        origin(write(reader,"PUT","/posts/"+postId+"/bookmark",Map.of("active",true),200),groupId,"아침 걷기 모임");
+        origin(write(reader,"PUT","/posts/"+postId+"/cheer",Map.of("active",true),200),groupId,"아침 걷기 모임");
+        origin(read(reader,"/posts/"+postId),groupId,"아침 걷기 모임");
+        for(String path:List.of("/posts?category=EXERCISE","/posts?view=SAVED","/following?category=EXERCISE","/groups/"+groupId+"/posts"))
+            origin(postIn(read(reader,path),postId),groupId,"아침 걷기 모임");
+        origin(postIn(read(author,"/posts?view=MINE"),postId),groupId,"아침 걷기 모임");
+        origin(write(author,"PATCH","/posts/"+postId,Map.of("text","모임 글 수정","recordAction","KEEP","imageAction","KEEP"),200),groupId,"아침 걷기 모임");
+        assertThat(read(reader,"/posts/"+regular.path("id").asLong()).path("group").isNull()).isTrue();
+        assertThat(exercises.count()).isEqualTo(health);assertThat(foods.count()).isEqualTo(food);
+    }
+    @Test void groupOriginUsesCurrentNameAndRemainsReadableAfterGroupCloses()throws Exception{
+        Member owner=member(),reader=member();long groupId=createGroup(owner,"이전 모임 이름","MEAL");
+        JsonNode created=write(owner,"POST","/groups/"+groupId+"/posts",postBody("MEAL","같이 먹는 식사"),201);long postId=created.path("id").asLong();
+        origin(created,groupId,"이전 모임 이름");
+        write(owner,"PATCH","/groups/"+groupId,Map.of("name","바뀐 모임 이름","description","현재 이름만 공개","topic","MEAL"),200);
+        origin(read(reader,"/posts/"+postId),groupId,"바뀐 모임 이름");
+        origin(postIn(read(reader,"/posts?category=MEAL"),postId),groupId,"바뀐 모임 이름");
+        write(owner,"POST","/groups/"+groupId+"/close",Map.of(),200);
+        origin(read(reader,"/posts/"+postId),groupId,"바뀐 모임 이름");
+        origin(postIn(read(reader,"/groups/"+groupId+"/posts"),postId),groupId,"바뀐 모임 이름");
+    }
+    @Test void eitherDirectionOwnerBlockHidesOnlyGroupIdentityFromVisibleThirdAuthorPost()throws Exception{
+        Member owner=member(),writer=member(),reader=member();long groupId=createGroup(owner,"공개 걷기 모임","CARDIO");
+        long ownerAuthor=read(reader,"/groups/"+groupId).path("owner").path("id").asLong();
+        write(writer,"PUT","/groups/"+groupId+"/membership",Map.of("active",true),200);
+        JsonNode created=write(writer,"POST","/groups/"+groupId+"/posts",postBody("EXERCISE","다른 작성자의 모임 글"),201);long postId=created.path("id").asLong();
+        write(reader,"PUT","/authors/"+created.path("author").path("id").asLong()+"/follow",Map.of("active",true),200);
+        origin(read(reader,"/posts/"+postId),groupId,"공개 걷기 모임");
+        write(reader,"PUT","/blocks/"+ownerAuthor,Map.of("blocked",true),200);
+        assertThat(read(reader,"/posts/"+postId).path("group").isNull()).isTrue();
+        assertThat(postIn(read(reader,"/following?category=EXERCISE"),postId).path("group").isNull()).isTrue();
+        assertThat(postIn(read(reader,"/posts?category=EXERCISE"),postId).path("group").isNull()).isTrue();
+        mvc.perform(get(base(reader)+"/groups/"+groupId).with(asMember(reader.getId()))).andExpect(status().isNotFound());
+        write(reader,"PUT","/blocks/"+ownerAuthor,Map.of("blocked",false),200);
+        origin(read(reader,"/posts/"+postId),groupId,"공개 걷기 모임");
+        long readerAuthor=read(reader,"/me").path("author").path("id").asLong();
+        write(owner,"PUT","/blocks/"+readerAuthor,Map.of("blocked",true),200);
+        assertThat(read(reader,"/posts/"+postId).path("group").isNull()).isTrue();
+        assertThat(postIn(read(reader,"/posts?category=EXERCISE"),postId).path("group").isNull()).isTrue();
+        origin(read(writer,"/posts/"+postId),groupId,"공개 걷기 모임");
+    }
+    @Test void groupOriginDoesNotChangePostPaginationOwnershipOrHiddenDeletionGuards()throws Exception{
+        Member owner=member(),reader=member();long groupId=createGroup(owner,"질문 모임","RECOVERY");
+        JsonNode first=write(owner,"POST","/groups/"+groupId+"/posts",postBody("QUESTION","첫 모임 질문"),201);
+        JsonNode middle=createPost(owner,"QUESTION","일반 질문");
+        JsonNode last=write(owner,"POST","/groups/"+groupId+"/posts",postBody("QUESTION","마지막 모임 질문"),201);
+        JsonNode page=read(owner,"/posts?view=MINE&category=QUESTION&size=2");
+        assertThat(ids(page.path("posts"))).containsExactly(last.path("id").asLong(),middle.path("id").asLong());
+        origin(page.path("posts").get(0),groupId,"질문 모임");assertThat(page.path("posts").get(1).path("group").isNull()).isTrue();
+        JsonNode next=read(owner,"/posts?view=MINE&category=QUESTION&size=2&beforeId="+page.path("nextBeforeId").asLong());
+        assertThat(ids(next.path("posts"))).containsExactly(first.path("id").asLong());origin(next.path("posts").get(0),groupId,"질문 모임");
+        mvc.perform(get(base(owner)+"/posts/"+first.path("id").asLong()).with(asMember(reader.getId()))).andExpect(status().isForbidden());
+        var hidden=posts.findById(first.path("id").asLong()).orElseThrow();hidden.hide(Instant.now());posts.saveAndFlush(hidden);
+        mvc.perform(delete(base(owner)+"/posts/"+last.path("id").asLong()).with(asMember(owner.getId()))).andExpect(status().isNoContent());
+        for(long id:List.of(first.path("id").asLong(),last.path("id").asLong()))
+            mvc.perform(get(base(reader)+"/posts/"+id).with(asMember(reader.getId()))).andExpect(status().isNotFound());
+        assertThat(read(reader,"/groups/"+groupId+"/posts").path("posts")).isEmpty();
+    }
     @Test void aPostRequestCannotBeReassignedAcrossGroupsOrFromRegularFeed()throws Exception{
         Member a=member();long one=createGroup(a,"모임 하나","MEAL"),two=createGroup(a,"모임 둘","MEAL");Map<String,Object> body=postBody("QUESTION","한 번만 작성");
         var saved=write(a,"POST","/groups/"+one+"/posts",body,201);write(a,"POST","/groups/"+two+"/posts",body,409);
@@ -252,6 +320,11 @@ class CommunitySocialIntegrationTest {
     private long createGroup(Member owner,String name,String topic)throws Exception{return write(owner,"POST","/groups",groupBody(key(),name,topic),201).path("id").asLong();}
     private static Map<String,Object> groupBody(String key,String name,String topic){return Map.of("clientRequestId",key,"name",name,"description","공개된 관심 모임","topic",topic);}
     private static List<Long> ids(JsonNode values){List<Long> result=new ArrayList<>();values.forEach(value->result.add(value.path("id").asLong()));return result;}
+    private static JsonNode postIn(JsonNode page,long id){for(JsonNode value:page.path("posts"))if(value.path("id").asLong()==id)return value;throw new AssertionError("No post "+id);}
+    private static void origin(JsonNode post,long id,String name){
+        JsonNode group=post.path("group");assertThat(group.path("id").asLong()).isEqualTo(id);assertThat(group.path("name").asText()).isEqualTo(name);
+        List<String> fields=new ArrayList<>();group.fieldNames().forEachRemaining(fields::add);assertThat(fields).containsExactlyInAnyOrder("id","name");
+    }
     private static JsonNode challenge(JsonNode response,String code){for(JsonNode value:response.path("challenges"))if(value.path("code").asText().equals(code))return value;throw new AssertionError("No challenge "+code);}
     private Member member(){return members.saveAndFlush(new Member("social-"+key()+"@example.invalid","encoded","가상 회원"));}
     private static String key(){return UUID.randomUUID().toString();}
