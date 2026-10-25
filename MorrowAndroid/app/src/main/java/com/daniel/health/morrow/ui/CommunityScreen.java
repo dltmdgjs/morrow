@@ -88,7 +88,7 @@ public final class CommunityScreen extends LinearLayout {
     private final ArrayDeque<Long> imageQueue=new ArrayDeque<>();
     private final ScrollView feedScroll;
     private final LinearLayout feedItems;
-    private final TextView feedViewLabel;
+    private final CommunityFeedFilter feedViewLabel;
     private final LinearLayout feedFilters;
     private final SegmentControl categoryControl;
     private final CommunitySocialView social;
@@ -116,7 +116,7 @@ public final class CommunityScreen extends LinearLayout {
         LinearLayout filters=column(activity);feedFilters=filters;filters.setPadding(d(20),d(4),d(20),d(4));
         SegmentControl category=segmented(activity,CATEGORY_LABELS,0,this::selectCategory);categoryControl=category;
         category.setTag("community-categories");filters.addView(category);
-        LinearLayout tools=row(activity);feedViewLabel=t("전체 글",12,BLUE,true);feedViewLabel.setMinHeight(d(48));feedViewLabel.setGravity(Gravity.CENTER_VERTICAL);feedViewLabel.setTag("community-view-filter");click(feedViewLabel,"피드 보기 방식 변경",this::viewFilter);tools.addView(feedViewLabel,weight());
+        LinearLayout tools=row(activity);feedViewLabel=new CommunityFeedFilter(activity,this::alive,this::selectFeedView);tools.addView(feedViewLabel,weight());
         TextView topics=t("관심 주제",11,MUTED,false);topics.setMinimumHeight(d(48));topics.setGravity(Gravity.CENTER);topics.setPadding(d(8),0,d(8),0);topics.setTag("community-topics-open");click(topics,"관심 주제 설정",this::topics);tools.addView(topics);
         tools.addView(icon("refresh","피드 새로고침","community-refresh",this::refresh),new LayoutParams(d(48),d(48)));filters.addView(tools);addView(filters);
         feedScroll=new ScrollView(activity);feedScroll.setTag("community-feed-scroll");feedScroll.setFillViewport(true);feedScroll.setVerticalScrollBarEnabled(false);
@@ -134,7 +134,7 @@ public final class CommunityScreen extends LinearLayout {
     }
 
     public void onVisible(boolean value){
-        if(released)return;visible=value;social.visible(value&&!detailMode&&section>0);
+        if(released)return;visible=value;if(!value)feedViewLabel.dismiss();social.visible(value&&!detailMode&&section>0);
         if(value&&!alive())return;
         if(detailMode){if(value&&!loaded){loaded=true;state.reloadMe();openDetail(detailPostId);}if(value)pumpImages();return;}
         if(value&&!loaded){loaded=true;state.reloadMe();state.refresh();}
@@ -155,11 +155,11 @@ public final class CommunityScreen extends LinearLayout {
         CommunityScreen screen=new CommunityScreen(activity,health,choosePhoto,unauthorized,()->{},plansChanged);screen.detailMode=true;screen.detailPostId=postId;screen.detailBack=back;screen.postChanged=postChanged;screen.removeAllViews();screen.setTag("community-post-detail");return screen;
     }
     private void selectCategory(int index){if(alive()){feedScroll.scrollTo(0,0);state.setFilter(CATEGORIES[index],state.view);}}
-    private void selectSection(int index){if(!alive()||section==index)return;section=index;feedFilters.setVisibility(index==0?VISIBLE:GONE);feedScroll.setVisibility(index==0?VISIBLE:GONE);social.setVisibility(index==0?GONE:VISIBLE);if(index>0)social.showPage(index==1?"CHALLENGES":"GROUPS");social.visible(visible&&index>0);}
+    private void selectSection(int index){if(!alive()||section==index)return;feedViewLabel.dismiss();section=index;feedFilters.setVisibility(index==0?VISIBLE:GONE);feedScroll.setVisibility(index==0?VISIBLE:GONE);social.setVisibility(index==0?GONE:VISIBLE);if(index>0)social.showPage(index==1?"CHALLENGES":"GROUPS");social.visible(visible&&index>0);}
     private void topics(){if(alive())social.showTopics();}
     public void release(){
         if(released)return;released=true;visible=false;photoEpoch++;imageEpoch++;
-        state.dispose();social.release();for(Call<?> call:calls)if(call!=null)call.cancel();calls.clear();
+        feedViewLabel.dismiss();state.dispose();social.release();for(Call<?> call:calls)if(call!=null)call.cancel();calls.clear();
         for(Modal modal:new ArrayList<>(dialogs))modal.dismiss();dialogs.clear();
         photos.shutdownNow();main.removeCallbacksAndMessages(null);imageCache.clear();imageWaiters.clear();imageQueue.clear();imageLoading.clear();
         draft=new Draft();feedItems.removeAllViews();
@@ -182,7 +182,7 @@ public final class CommunityScreen extends LinearLayout {
     private void renderFeed(){
         if(!alive()||detailMode)return;int y=feedScroll.getScrollY();feedItems.removeAllViews();
         boolean derived="INTERESTS".equals(state.view)||"FOLLOWING".equals(state.view);categoryControl.setVisibility(derived?GONE:VISIBLE);
-        feedViewLabel.setText("SAVED".equals(state.view)?"저장한 글":"MINE".equals(state.view)?"내 글":"INTERESTS".equals(state.view)?"관심 주제 글":"FOLLOWING".equals(state.view)?"팔로잉 글":"전체 글");
+        feedViewLabel.setValue(state.view);
         if(!state.error.isEmpty()){
             LinearLayout box=card();box.addView(t(state.error,13,MUTED,false));add(box,button(activity,"다시 불러오기",false,state::refresh),8);add(feedItems,box,0);
         }
@@ -254,7 +254,7 @@ public final class CommunityScreen extends LinearLayout {
         HealthGateway.Callback<JsonObject> result=callback(value->{pending.remove(key);state.upsert(value);social.updatedPost(value);postChanged.run();if(detail!=null&&detail.postId==postId)detail.update(value);},failure->{pending.remove(key);renderFeed();error(failure);});
         track(cheer?gateway.cheer(postId,!bool(post,"cheered"),result):gateway.bookmark(postId,!bool(post,"saved"),result));
     }
-    private void viewFilter(){choose("게시글 보기",new String[]{"전체 글","관심 주제 글","팔로잉 글","저장한 글","내 글"},index->{feedScroll.scrollTo(0,0);String next=new String[]{"ALL","INTERESTS","FOLLOWING","SAVED","MINE"}[index];state.setFilter(state.category,next);for(int i=0;i<CATEGORIES.length;i++)if(CATEGORIES[i].equals(state.category))categoryControl.setSelectedIndex(i);});}
+    private void selectFeedView(String next){if(!alive())return;feedScroll.scrollTo(0,0);state.setFilter(state.category,next);for(int i=0;i<CATEGORIES.length;i++)if(CATEGORIES[i].equals(state.category))categoryControl.setSelectedIndex(i);}
     private void settings(){
         List<String> labels=new ArrayList<>(List.of("닉네임 설정","관심 주제 설정","차단한 사용자"));if(bool(state.me,"canModerate"))labels.add("신고 관리");
         choose("커뮤니티 설정",labels.toArray(new String[0]),index->{if(index==0)profile();else if(index==1)topics();else if(index==2)blocks();else reports();});
