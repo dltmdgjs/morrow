@@ -129,6 +129,9 @@ public final class HealthGateway {
 
     public String getBaseUrl() { return baseUrl.toString(); }
 
+    /** Shares the existing scoped transport, never credentials or private profile fields. */
+    public CommunityGateway community() { return new CommunityGateway(baseUrl, authenticatedClient, store, callbacks); }
+
     public boolean hasSession() {
         SessionSnapshot current = store.current();
         return current != null && current.refreshExpiresAt > System.currentTimeMillis();

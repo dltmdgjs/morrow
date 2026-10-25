@@ -1,0 +1,39 @@
+package com.daniel.health.morrow.remote;
+
+import com.google.gson.JsonObject;
+import okhttp3.MultipartBody;
+import okhttp3.RequestBody;
+import retrofit2.Call;
+import retrofit2.http.*;
+
+/** Authenticated community paths. No caller-supplied URL or private member identifier. */
+interface CommunityApi {
+    @GET("api/members/{member}/community/me") Call<JsonObject> me(@Path("member") long member, @Tag SessionSnapshot scope);
+    @PUT("api/members/{member}/community/profile") Call<JsonObject> profile(@Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/posts") Call<JsonObject> feed(@Path("member") long member,
+            @Query("category") String category, @Query("view") String view, @Query("beforeId") Long beforeId,
+            @Query("size") int size, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/posts/{postId}") Call<JsonObject> detail(@Path("member") long member, @Path("postId") long postId, @Tag SessionSnapshot scope);
+    @POST("api/members/{member}/community/posts") Call<JsonObject> createPost(@Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @Multipart @POST("api/members/{member}/community/posts") Call<JsonObject> createPhotoPost(@Path("member") long member,
+            @Part("data") RequestBody data, @Part MultipartBody.Part image, @Tag SessionSnapshot scope);
+    @PATCH("api/members/{member}/community/posts/{postId}") Call<JsonObject> editPost(@Path("member") long member, @Path("postId") long postId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @DELETE("api/members/{member}/community/posts/{postId}") Call<Void> deletePost(@Path("member") long member, @Path("postId") long postId, @Tag SessionSnapshot scope);
+    @PUT("api/members/{member}/community/posts/{postId}/cheer") Call<JsonObject> cheer(@Path("member") long member, @Path("postId") long postId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @PUT("api/members/{member}/community/posts/{postId}/bookmark") Call<JsonObject> bookmark(@Path("member") long member, @Path("postId") long postId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/posts/{postId}/comments") Call<JsonObject> comments(@Path("member") long member, @Path("postId") long postId,
+            @Query("beforeId") Long beforeId, @Query("size") int size, @Tag SessionSnapshot scope);
+    @POST("api/members/{member}/community/posts/{postId}/comments") Call<JsonObject> addComment(@Path("member") long member, @Path("postId") long postId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @PATCH("api/members/{member}/community/comments/{commentId}") Call<JsonObject> editComment(@Path("member") long member, @Path("commentId") long commentId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @DELETE("api/members/{member}/community/comments/{commentId}") Call<Void> deleteComment(@Path("member") long member, @Path("commentId") long commentId, @Tag SessionSnapshot scope);
+    @POST("api/members/{member}/community/reports") Call<JsonObject> report(@Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/blocks") Call<JsonObject> blocks(@Path("member") long member, @Tag SessionSnapshot scope);
+    @PUT("api/members/{member}/community/blocks/{authorId}") Call<JsonObject> setBlocked(@Path("member") long member, @Path("authorId") long authorId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/posts/{postId}/image") Call<byte[]> image(@Path("member") long member, @Path("postId") long postId, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/plans") Call<JsonObject> plans(@Path("member") long member, @Query("date") String date, @Tag SessionSnapshot scope);
+    @POST("api/members/{member}/community/posts/{postId}/plan") Call<JsonObject> importPlan(@Path("member") long member, @Path("postId") long postId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @POST("api/members/{member}/community/plans/{planId}/complete") Call<JsonObject> completePlan(@Path("member") long member, @Path("planId") long planId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @POST("api/members/{member}/community/posts/{postId}/meal") Call<JsonObject> importMeal(@Path("member") long member, @Path("postId") long postId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/reports") Call<JsonObject> reports(@Path("member") long member, @Query("beforeId") Long beforeId, @Query("size") int size, @Tag SessionSnapshot scope);
+    @POST("api/members/{member}/community/reports/{reportId}/resolve") Call<JsonObject> resolveReport(@Path("member") long member, @Path("reportId") long reportId, @Body JsonObject body, @Tag SessionSnapshot scope);
+}

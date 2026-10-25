@@ -25,7 +25,8 @@ public final class LiveState extends ViewModel {
     public final CalendarRecordState calendar=calendarState(),recentCalendar=calendarState();
     public LocalDate today,selected;
     public int tab=0,period=7;
-    public final int[] scroll=new int[3];
+    // Keep coach index 2 stable for saved state and existing chat navigation; community is index 3.
+    public final int[] scroll=new int[4];
     public JsonObject member,todayRecord,dayRecord,statistics,summary,mission,progress;
     public MissionCollection missionCollection;
     public WorkoutPlans workoutPlans;

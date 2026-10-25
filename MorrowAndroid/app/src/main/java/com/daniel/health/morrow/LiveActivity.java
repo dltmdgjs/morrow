@@ -26,6 +26,7 @@ import com.daniel.health.morrow.data.ChatScrollPolicy;
 import com.daniel.health.morrow.data.ChatPresentation;
 import com.daniel.health.morrow.data.ExerciseGuides;
 import com.daniel.health.morrow.data.RecordSaveEvent;
+import com.daniel.health.morrow.data.CommunityWorkoutState;
 import com.daniel.health.morrow.remote.*;
 import com.daniel.health.morrow.ui.*;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
@@ -41,6 +42,8 @@ public final class LiveActivity extends AppCompatActivity {
     private LiveState state;
     private HealthGateway api;
     private RecordFeedbackPresenter recordFeedback;
+    private CommunityScreen communityScreen;
+    private CommunityWorkoutState communityWorkouts;
     private LinearLayout root,nav;
     private FrameLayout host;
     private ScrollView scroll;
@@ -63,6 +66,9 @@ public final class LiveActivity extends AppCompatActivity {
     private boolean started,networkRegistered;
     private ConnectivityManager connectivity;
     private static final DateTimeFormatter DAY=DateTimeFormatter.ofPattern("M월 d일 EEEE",Locale.KOREAN);
+    private final ActivityResultLauncher<String> communityPhoto=registerForActivityResult(new ActivityResultContracts.GetContent(),uri->{
+        if(uri!=null && communityScreen!=null && api!=null && api.hasSession())communityScreen.setPhoto(uri);
+    });
     private final ActivityResultLauncher<Intent> editor=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
         // Do not skip this refresh when a pre-edit GET is still loading.
         if(result.getResultCode()==RESULT_OK && state!=null && state.currentRecordEditor()){
@@ -81,6 +87,7 @@ public final class LiveActivity extends AppCompatActivity {
         if(result.getResultCode()==RESULT_OK && state!=null && state.currentRecordEditor()){
             Intent data=result.getData();boolean uncertain=data!=null && data.getBooleanExtra("recordSaveUncertain",false);
             if(!uncertain)state.workoutWeightRecorded();
+            if(!uncertain && communityWorkouts!=null)communityWorkouts.weightRecorded();
             RecordSaveEvent event=!uncertain && data!=null?RecordSaveEvent.fromJson(data.getStringExtra(RecordSaveEvent.RESULT_EXTRA)):null;
             if(event!=null)state.recordChanged(event);else state.recordChanged(!uncertain);
         }
@@ -113,10 +120,13 @@ public final class LiveActivity extends AppCompatActivity {
     @Override protected void onStart(){super.onStart();if(connectivity!=null)try{connectivity.registerDefaultNetworkCallback(network);networkRegistered=true;}catch(RuntimeException ignored){}}
     @Override protected void onResume(){
         super.onResume();if(state==null)return;state.setVisible(true);
+        if(communityScreen!=null)communityScreen.onVisible(state.tab==3);
+        if(state.tab==2 && !state.chatOpen)communityPlans().visible(true);
+        else if(communityWorkouts!=null)communityWorkouts.visible(false);
         if(started && !state.loading)state.reload();started=true;
     }
-    @Override protected void onStop(){dismissWorkoutCompletion();dismissMissionCompletion();if(recordFeedback!=null)recordFeedback.onStop();dismissChatRooms();if(recordCalendar!=null){recordCalendar.dismiss();recordCalendar=null;}if(state!=null)state.setVisible(false);if(networkRegistered){try{connectivity.unregisterNetworkCallback(network);}catch(RuntimeException ignored){}networkRegistered=false;}super.onStop();}
-    @Override protected void onDestroy(){dismissWorkoutCompletion();dismissMissionCompletion();coachAnswers.clear();super.onDestroy();}
+    @Override protected void onStop(){if(communityScreen!=null)communityScreen.onVisible(false);if(communityWorkouts!=null)communityWorkouts.visible(false);dismissWorkoutCompletion();dismissMissionCompletion();if(recordFeedback!=null)recordFeedback.onStop();dismissChatRooms();if(recordCalendar!=null){recordCalendar.dismiss();recordCalendar=null;}if(state!=null)state.setVisible(false);if(networkRegistered){try{connectivity.unregisterNetworkCallback(network);}catch(RuntimeException ignored){}networkRegistered=false;}super.onStop();}
+    @Override protected void onDestroy(){if(communityScreen!=null)communityScreen.release();if(communityWorkouts!=null)communityWorkouts.dispose();dismissWorkoutCompletion();dismissMissionCompletion();coachAnswers.clear();super.onDestroy();}
     @Override public void onConfigurationChanged(@androidx.annotation.NonNull Configuration configuration){
         super.onConfigurationChanged(configuration);
         if(recordFeedback!=null)recordFeedback.onStop();
@@ -124,10 +134,12 @@ public final class LiveActivity extends AppCompatActivity {
         // composer/answer cards while the same native video is playing in its fullscreen window.
         if(root!=null){ViewCompat.requestApplyInsets(root);root.requestLayout();}
     }
-    private void auth(){dismissWorkoutCompletion();dismissMissionCompletion();dismissChatRooms();startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();}
-    private void tab(int value){if(scroll!=null)state.scroll[state.tab]=pageSnapshot().y;state.tab=value;renderedTab=-1;render();}
+    private void auth(){if(communityScreen!=null){communityScreen.release();communityScreen=null;}if(communityWorkouts!=null){communityWorkouts.dispose();communityWorkouts=null;}dismissWorkoutCompletion();dismissMissionCompletion();dismissChatRooms();startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();}
+    private void tab(int value){if(scroll!=null)state.scroll[state.tab]=pageSnapshot().y;state.tab=value;renderedTab=-1;if(value==2 && !state.chatOpen)communityPlans().visible(true);else if(communityWorkouts!=null)communityWorkouts.visible(false);render();}
     private void render(){
         if(isFinishing() || state==null)return;
+        if(state.tab==3){renderCommunity();return;}
+        if(communityScreen!=null)communityScreen.onVisible(false);
         boolean focused=composer!=null && composer.hasFocus();
         int selection=composer==null?0:composer.getSelectionStart();
         boolean chat=state.tab==2 && state.chatOpen;
@@ -171,19 +183,23 @@ public final class LiveActivity extends AppCompatActivity {
         RecordSaveEvent saved=state.takeRecordFeedback();if(saved!=null && recordFeedback!=null)recordFeedback.show(saved);
     }
     private static final class PageViewport {
-        final int y;final Integer workoutOffset;
-        PageViewport(int y,Integer workoutOffset){this.y=y;this.workoutOffset=workoutOffset;}
+        final int y;final Integer workoutOffset;final String workoutTag;
+        PageViewport(int y,Integer workoutOffset){this(y,workoutOffset,"today-workout");}
+        PageViewport(int y,Integer workoutOffset,String workoutTag){this.y=y;this.workoutOffset=workoutOffset;this.workoutTag=workoutTag;}
     }
     private PageViewport pageSnapshot(){
         // Several state emissions can rebuild the page before its first layout. Never replace
         // the intended position with the new ScrollView's temporary zero in that interval.
         if(scroll==pageRestoreView && pageRestorePosition!=null)return pageRestorePosition;
-        int y=scroll.getScrollY();Integer offset=null;
+        int y=scroll.getScrollY();Integer offset=null;String tag="today-workout";
         View workout=renderedTab==2 && !state.chatOpen?scroll.findViewWithTag("today-workout"):null;
+        if(renderedTab==2 && !state.chatOpen && (workout==null || contentTop(workout,scroll)+workout.getHeight()<=y)){
+            View shared=scroll.findViewWithTag("community-workout");if(shared!=null){workout=shared;tag="community-workout";}
+        }
         if(workout!=null){int top=contentTop(workout,scroll);
             if(top<y+scroll.getHeight() && top+workout.getHeight()>y)offset=top-y;
         }
-        return new PageViewport(y,offset);
+        return new PageViewport(y,offset,tag);
     }
     private void restorePageScroll(ScrollView viewport,PageViewport position){
         pageRestoreView=viewport;pageRestorePosition=position;final int tab=state.tab;
@@ -194,7 +210,7 @@ public final class LiveActivity extends AppCompatActivity {
                 int y=position.y;
                 // Loading/reward text above the checklist can change height during a save.
                 // Keep the workout card in the same viewport position rather than just pixels.
-                View workout=position.workoutOffset==null?null:viewport.findViewWithTag("today-workout");
+                View workout=position.workoutOffset==null?null:viewport.findViewWithTag(position.workoutTag);
                 if(workout!=null)y=contentTop(workout,viewport)-position.workoutOffset;
                 viewport.scrollTo(0,Math.max(0,y));state.scroll[tab]=viewport.getScrollY();
                 pageRestoreView=null;pageRestorePosition=null;
@@ -391,6 +407,17 @@ public final class LiveActivity extends AppCompatActivity {
         todayWorkout(page);
     }
     private void todayWorkout(LinearLayout page){
+        boolean shared=communityWorkouts!=null && !communityWorkouts.items.isEmpty();
+        boolean onlyShared=shared && state.workoutPlans!=null && state.workoutPlans.plans.isEmpty();
+        if(!onlyShared)legacyTodayWorkout(page);
+        if(communityWorkouts!=null && (shared || !communityWorkouts.error.isEmpty())){
+            CommunityWorkoutView view=new CommunityWorkoutView(this,communityWorkouts,onlyShared,item->{
+                if(communityWorkouts.busy || item.completed)return;dismissWorkoutCompletion();
+                workoutCompletionDialog=WorkoutCompletionDialog.show(this,item.name,item.minutes,()->communityWorkouts.complete(item.id));
+            },this::communityRecordWeight);add(page,view,16);
+        }
+    }
+    private void legacyTodayWorkout(LinearLayout page){
         TodayWorkoutView workout=new TodayWorkoutView(this);
         workout.update(state.workoutPlans,state.workoutBusy,state.workoutBusyItemId,state.workoutError,state.workoutWeightRequired,new TodayWorkoutView.Listener(){
             public void onComplete(WorkoutPlans.Plan plan,WorkoutPlans.Item item){
@@ -518,9 +545,31 @@ public final class LiveActivity extends AppCompatActivity {
     private void navigation(){
         nav.removeAllViews();nav.setPadding(d(5),d(6),d(5),d(6));nav.setBackground(round(this,0xfAFFFFFF,24,LINE));nav.setElevation(d(5));
         LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,-2);layout.setMargins(d(20),d(3),d(20),d(10));nav.setLayoutParams(layout);
-        String[] names={"홈","통계","코치"},icons={"sun","trend","chat"};
-        for(int i=0;i<3;i++){final int index=i;boolean active=state.tab==i;LinearLayout item=column(this);item.setTag(new String[]{"nav-today","nav-statistics","nav-coach"}[i]);item.setGravity(Gravity.CENTER);item.setPadding(d(4),d(5),d(4),d(5));item.setBackground(round(this,active?SOFT:Color.TRANSPARENT,18,0));item.addView(new IconView(this,icons[i],active?BLUE:MUTED),new LinearLayout.LayoutParams(d(21),d(21)));TextView label=t(names[i],11,active?BLUE:MUTED,active);label.setGravity(Gravity.CENTER);add(item,label,5);item.setSelected(active);click(item,names[i]+(active?", 선택됨":" 탭"),()->tab(index));nav.addView(item,weighted());}
+        String[] names={"홈","통계","커뮤니티","코치"},icons={"sun","trend","community","chat"},tags={"nav-today","nav-statistics","nav-community","nav-coach"};int[] tabs={0,1,3,2};
+        for(int i=0;i<4;i++){final int index=tabs[i];boolean active=state.tab==index;LinearLayout item=column(this);item.setTag(tags[i]);item.setGravity(Gravity.CENTER);item.setPadding(d(4),d(5),d(4),d(5));item.setBackground(round(this,active?SOFT:Color.TRANSPARENT,18,0));item.addView(new IconView(this,icons[i],active?BLUE:MUTED),new LinearLayout.LayoutParams(d(21),d(21)));TextView label=t(names[i],11,active?BLUE:MUTED,active);label.setGravity(Gravity.CENTER);add(item,label,5);item.setSelected(active);click(item,names[i]+(active?", 선택됨":" 탭"),()->tab(index));nav.addView(item,weighted());}
     }
+    private void renderCommunity(){
+        retainCoachAnswers(false);chatScrollPolicy.reset();dismissChatRooms();composer=null;chatScroll=null;
+        if(communityScreen==null)communityScreen=new CommunityScreen(this,api,()->communityPhoto.launch("image/*"),this::auth,
+                ()->{state.recordChanged();},()->communityPlans().invalidate());
+        if(communityScreen.getParent()!=host){if(communityScreen.getParent() instanceof ViewGroup)((ViewGroup)communityScreen.getParent()).removeView(communityScreen);host.removeAllViews();host.addView(communityScreen,new FrameLayout.LayoutParams(-1,-1));}
+        renderedTab=3;renderedHomeDate=null;scroll=null;pageRestoreView=null;pageRestorePosition=null;
+        nav.setVisibility(View.VISIBLE);navigation();communityScreen.onVisible(true);
+    }
+    private CommunityWorkoutState communityPlans(){
+        if(communityWorkouts==null){CommunityGateway source=api.community();
+            communityWorkouts=new CommunityWorkoutState(new CommunityWorkoutState.Source(){
+                public CommunityWorkoutState.Cancel load(LocalDate date,CommunityWorkoutState.Callback callback){retrofit2.Call<?> call=source.plans(date,communityPlanCallback(callback));return call==null?null:call::cancel;}
+                public CommunityWorkoutState.Cancel complete(long id,LocalDate date,CommunityWorkoutState.Callback callback){retrofit2.Call<?> call=source.completePlan(id,date,communityPlanCallback(callback));return call==null?null:call::cancel;}
+            },()->{if(communityWorkouts!=null && communityWorkouts.unauthorized)auth();else render();},
+                completion->state.recordChanged(RecordSaveEvent.confirmed("EXERCISE","CREATED",completion.date,completion.feedback)),
+                api.sessionValidity(),()->LocalDate.now(java.time.ZoneId.of("Asia/Seoul")));
+        }return communityWorkouts;
+    }
+    private HealthGateway.Callback<JsonObject> communityPlanCallback(CommunityWorkoutState.Callback callback){return new HealthGateway.Callback<JsonObject>(){
+        public void onSuccess(JsonObject value){callback.success(value);}public void onError(ApiError error){callback.failure(error);}
+    };}
+    private void communityRecordWeight(){Intent weight=new Intent(this,RecordActivity.class).putExtra("type","WEIGHT").putExtra("date",state.today.toString());JsonObject existing=object(state.todayRecord,"weight");if(existing!=null)weight.putExtra("record",existing.toString());state.prepareRecordEditor();workoutWeightEditor.launch(weight);}
     private void metric(LinearLayout parent,String label,String value,String sub,String icon,Runnable action,boolean margin){String tag="activity".equals(icon)?"home-exercise":"home-weight";LinearLayout box=card(WHITE,16);box.setTag(tag+"-summary");LinearLayout top=row(this);top.addView(t(label,12,MUTED,false),weighted());top.addView(new IconView(this,icon,BLUE),new LinearLayout.LayoutParams(d(17),d(17)));box.addView(top);TextView primary=t(value,21,INK,true);primary.setTag(tag+"-value");add(box,primary,12);TextView detail=t(sub,11,MUTED,false);detail.setTag(tag+"-detail");add(box,detail,7);click(box,label+" 기록 수정",action);LinearLayout.LayoutParams p=weighted();p.leftMargin=margin?d(10):0;parent.addView(box,p);}
     private void recordRow(LinearLayout page,String type,JsonObject record,String title,String subtitle,LocalDate date){LinearLayout box=card(WHITE,16);box.setTag("record-exercise-"+id(record));LinearLayout row=row(this);row.addView(new IconView(this,"activity",BLUE),new LinearLayout.LayoutParams(d(21),d(21)));LinearLayout text=column(this);TextView heading=t(title,15,INK,true);heading.setMaxLines(2);text.addView(heading);if(!subtitle.isEmpty())add(text,t(subtitle,12,MUTED,false),5);LinearLayout.LayoutParams p=weighted();p.leftMargin=d(13);row.addView(text,p);row.addView(new IconView(this,"arrow",MUTED),new LinearLayout.LayoutParams(d(17),d(17)));box.addView(row);click(box,title+", "+subtitle+", 수정 또는 삭제",()->openRecord(type,date,record));add(page,box,8);}
     private void empty(LinearLayout page,String title,String sub){LinearLayout box=card(WHITE,18);box.addView(t(title,14,INK,true));add(box,t(sub,12,MUTED,false),7);add(page,box,12);}
