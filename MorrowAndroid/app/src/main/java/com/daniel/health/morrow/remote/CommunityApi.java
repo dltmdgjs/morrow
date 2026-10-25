@@ -18,6 +18,8 @@ interface CommunityApi {
     @Multipart @POST("api/members/{member}/community/posts") Call<JsonObject> createPhotoPost(@Path("member") long member,
             @Part("data") RequestBody data, @Part MultipartBody.Part image, @Tag SessionSnapshot scope);
     @PATCH("api/members/{member}/community/posts/{postId}") Call<JsonObject> editPost(@Path("member") long member, @Path("postId") long postId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @Multipart @PATCH("api/members/{member}/community/posts/{postId}") Call<JsonObject> editPhotoPost(@Path("member") long member,
+            @Path("postId") long postId, @Part("data") RequestBody data, @Part MultipartBody.Part image, @Tag SessionSnapshot scope);
     @DELETE("api/members/{member}/community/posts/{postId}") Call<Void> deletePost(@Path("member") long member, @Path("postId") long postId, @Tag SessionSnapshot scope);
     @PUT("api/members/{member}/community/posts/{postId}/cheer") Call<JsonObject> cheer(@Path("member") long member, @Path("postId") long postId, @Body JsonObject body, @Tag SessionSnapshot scope);
     @PUT("api/members/{member}/community/posts/{postId}/bookmark") Call<JsonObject> bookmark(@Path("member") long member, @Path("postId") long postId, @Body JsonObject body, @Tag SessionSnapshot scope);
@@ -33,7 +35,6 @@ interface CommunityApi {
     @GET("api/members/{member}/community/plans") Call<JsonObject> plans(@Path("member") long member, @Query("date") String date, @Tag SessionSnapshot scope);
     @POST("api/members/{member}/community/posts/{postId}/plan") Call<JsonObject> importPlan(@Path("member") long member, @Path("postId") long postId, @Body JsonObject body, @Tag SessionSnapshot scope);
     @POST("api/members/{member}/community/plans/{planId}/complete") Call<JsonObject> completePlan(@Path("member") long member, @Path("planId") long planId, @Body JsonObject body, @Tag SessionSnapshot scope);
-    @POST("api/members/{member}/community/posts/{postId}/meal") Call<JsonObject> importMeal(@Path("member") long member, @Path("postId") long postId, @Body JsonObject body, @Tag SessionSnapshot scope);
     @GET("api/members/{member}/community/reports") Call<JsonObject> reports(@Path("member") long member, @Query("beforeId") Long beforeId, @Query("size") int size, @Tag SessionSnapshot scope);
     @POST("api/members/{member}/community/reports/{reportId}/resolve") Call<JsonObject> resolveReport(@Path("member") long member, @Path("reportId") long reportId, @Body JsonObject body, @Tag SessionSnapshot scope);
 }

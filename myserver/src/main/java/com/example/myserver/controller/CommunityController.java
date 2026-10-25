@@ -1,7 +1,6 @@
 package com.example.myserver.controller;
 
 import com.example.myserver.dto.community.CommunityDtos.*;
-import com.example.myserver.dto.food.FoodRecordResponse;
 import com.example.myserver.service.community.CommunityService;
 import jakarta.validation.Valid;
 import java.time.LocalDate;
@@ -31,8 +30,13 @@ public class CommunityController {
     @PostMapping(value="/posts",consumes=MediaType.MULTIPART_FORM_DATA_VALUE) @ResponseStatus(HttpStatus.CREATED)
     public Post createPhoto(@PathVariable Long memberId,@Valid @RequestPart("data")CreatePostRequest request,
             @RequestPart(value="image",required=false)MultipartFile image){return community.create(memberId,request,image);}
-    @PatchMapping("/posts/{postId}") public Post edit(@PathVariable Long memberId,@PathVariable Long postId,
-            @Valid @RequestBody EditPostRequest request){return community.edit(memberId,postId,request);}
+    @PatchMapping(value="/posts/{postId}",consumes=MediaType.APPLICATION_JSON_VALUE)
+    public Post edit(@PathVariable Long memberId,@PathVariable Long postId,
+            @Valid @RequestBody EditPostRequest request){return community.edit(memberId,postId,request,null);}
+    @PatchMapping(value="/posts/{postId}",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Post editPhoto(@PathVariable Long memberId,@PathVariable Long postId,
+            @Valid @RequestPart("data")EditPostRequest request,
+            @RequestPart(value="image",required=false)MultipartFile image){return community.edit(memberId,postId,request,image);}
     @DeleteMapping("/posts/{postId}") @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable Long memberId,@PathVariable Long postId){community.delete(memberId,postId);}
     @GetMapping("/posts/{postId}/image") public ResponseEntity<byte[]> image(@PathVariable Long memberId,@PathVariable Long postId){
@@ -57,8 +61,6 @@ public class CommunityController {
     @PostMapping("/posts/{postId}/plan") @ResponseStatus(HttpStatus.CREATED)
     public Plans importPlan(@PathVariable Long memberId,@PathVariable Long postId,@Valid @RequestBody PlanImportRequest request){return community.importPlan(memberId,postId,request);}
     @PostMapping("/plans/{planId}/complete") public Plans completePlan(@PathVariable Long memberId,@PathVariable Long planId,@Valid @RequestBody CompletePlanRequest request){return community.completePlan(memberId,planId,request);}
-    @PostMapping("/posts/{postId}/meal") @ResponseStatus(HttpStatus.CREATED)
-    public FoodRecordResponse importMeal(@PathVariable Long memberId,@PathVariable Long postId,@Valid @RequestBody MealImportRequest request){return community.importMeal(memberId,postId,request);}
     @ExceptionHandler(MissingServletRequestPartException.class)
     public ResponseEntity<ErrorResponse> missingPart(MissingServletRequestPartException ignored){
         return ResponseEntity.badRequest().body(new ErrorResponse(400,"게시글 정보와 사진을 다시 확인해 주세요.",Map.of(),LocalDateTime.now()));

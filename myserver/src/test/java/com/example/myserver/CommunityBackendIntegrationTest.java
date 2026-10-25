@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.util.Map;
+import java.util.List;
 import java.util.UUID;
 import java.time.LocalDate;
 import java.time.Clock;
@@ -103,19 +104,19 @@ class CommunityBackendIntegrationTest {
         mvc.perform(get(base(reader)+"/reports").with(asMember(reader.getId()))).andExpect(status().isForbidden());
         mvc.perform(post(base(reader)+"/reports/"+r.path("id").asLong()+"/resolve").with(asMember(reader.getId())).contentType(MediaType.APPLICATION_JSON).content("{\"action\":\"HIDE_POST\"}")).andExpect(status().isForbidden());
     }
-    @Test void mealImportUsesTheExplicitRecipientsCatalogChoiceAndReplaysWithoutCopyingAuthorCalories()throws Exception{
+    @Test void removedMealImportCannotCreateRecordsOrDeleteHistoricalReceipts()throws Exception{
         Member owner=member("공유자"),reader=member("독자");
         var source=foods.saveAndFlush(new FoodRecord(owner,today(),MealType.LUNCH,"직접 입력 식사",new BigDecimal("100"),9999,new BigDecimal("100"),new BigDecimal("100"),new BigDecimal("100")));
         var post=create(owner,Map.of("clientRequestId",key(),"category","MEAL","text","식사 공유","recordType","FOOD","recordId",source.getId(),"shareNutrition",true));
         var master=foodMasters.saveAndFlush(new FoodMaster("community-"+key(),1L,"선택한 기준 식품","선택한기준식품",new BigDecimal("100"),FoodUnit.G,new BigDecimal("150"),new BigDecimal("100"),new BigDecimal("10"),new BigDecimal("5"),new BigDecimal("2"),null,null,null));
         String requestId=key();Map<String,Object> input=Map.of("clientRequestId",requestId,"date",today().toString(),"mealType","LUNCH","foodMasterId",master.getId(),"amount",150);
-        String path="/posts/"+post.path("id").asLong()+"/meal";JsonNode first=write(reader,"POST",path,input,201);
-        assertThat(first.path("calories").asInt()).isEqualTo(150);assertThat(first.path("protein").decimalValue()).isEqualByComparingTo("7.5");
-        assertThat(first.path("foodMasterId").asLong()).isEqualTo(master.getId());
-        assertThat(write(reader,"POST",path,input,201).path("id")).isEqualTo(first.path("id"));
-        assertThat(foods.countByMemberIdAndDateBetween(reader.getId(),today(),today())).isEqualTo(1);
+        var historical=foods.saveAndFlush(new FoodRecord(reader,today(),MealType.LUNCH,"이전 가져오기 기록",BigDecimal.TEN,100,BigDecimal.ONE,BigDecimal.ONE,BigDecimal.ONE));
+        receipts.saveAndFlush(new com.example.myserver.domain.community.CommunityImport(reader,requestId,"0".repeat(64),"MEAL",historical.getId()));
+        String path="/posts/"+post.path("id").asLong()+"/meal";
         mvc.perform(post(base(reader)+path).with(asMember(reader.getId())).contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(Map.of("clientRequestId",requestId,"date",today().toString(),"mealType","LUNCH","foodMasterId",master.getId(),"amount",200)))).andExpect(status().isConflict());
+                .content(json.writeValueAsString(input))).andExpect(status().isNotFound());
+        assertThat(foods.countByMemberIdAndDateBetween(reader.getId(),today(),today())).isEqualTo(1);
+        assertThat(foods.findById(historical.getId())).isPresent();assertThat(receipts.findByMemberIdAndClientRequestId(reader.getId(),requestId)).isPresent();
         assertThat(foods.findById(source.getId()).orElseThrow().getCalories()).isEqualTo(9999);
     }
     @Test void savedPlanSurvivesSourceDeletionAndBlockingAndOnlyCompletionCreatesOneRecipientWeightedExercise()throws Exception{
@@ -180,6 +181,118 @@ class CommunityBackendIntegrationTest {
         mvc.perform(delete(base(owner)+"/posts/"+p.path("id").asLong()).with(asMember(owner.getId()))).andExpect(status().isNoContent());
         mvc.perform(get(base(owner)+suffix).with(asMember(owner.getId()))).andExpect(status().isNotFound());
     }
+    @Test void multipleExercisesAreOrderedSnapshotsWithLegacyFirstAndDurationOptIn()throws Exception{
+        Member owner=member("공유자"),reader=member("독자");
+        ExerciseRecord first=exercise(owner,"걷기",20),second=exercise(owner,"스쿼트",10);
+        var post=create(owner,Map.of("clientRequestId",key(),"category","EXERCISE","text","함께 한 운동","recordType","EXERCISE","recordIds",List.of(second.getId(),first.getId()),"shareDuration",true));
+        assertThat(post.path("records")).hasSize(2);assertThat(post.path("record")).isEqualTo(post.path("records").get(0));
+        assertThat(post.path("records").get(0).path("name").asText()).isEqualTo("스쿼트");
+        assertThat(post.path("records").get(1).path("durationMinutes").asInt()).isEqualTo(20);
+        assertThat(postRows.findById(post.path("id").asLong()).orElseThrow().getRecordSnapshot()).startsWith("[");
+        for(JsonNode row:post.path("records")){assertThat(row.path("calories").isNull()).isTrue();assertThat(row.toString()).doesNotContain("recordId","date","bodyWeight");}
+        exercises.deleteById(first.getId());
+        assertThat(read(reader,"/posts/"+post.path("id").asLong()).path("records")).hasSize(2);
+        var privateDuration=create(owner,Map.of("clientRequestId",key(),"category","EXERCISE","text","시간은 비공개","recordType","EXERCISE","recordIds",List.of(second.getId())));
+        assertThat(privateDuration.path("records").get(0).path("durationMinutes").isNull()).isTrue();
+        assertThat(postRows.findById(privateDuration.path("id").asLong()).orElseThrow().getRecordSnapshot()).startsWith("{");
+    }
+    @Test void exerciseSelectionRejectsDuplicatesLimitConflictingSelectorsAndAnyForeignRecordAtomically()throws Exception{
+        Member owner=member("공유자"),other=member("타인");ExerciseRecord own=exercise(owner,"걷기",20),foreign=exercise(other,"타인의 운동",15);
+        List<Map<String,Object>> invalid=List.of(
+                Map.of("recordType","EXERCISE","recordIds",List.of(own.getId(),own.getId())),
+                Map.of("recordType","EXERCISE","recordIds",java.util.stream.LongStream.rangeClosed(1,11).boxed().toList()),
+                Map.of("recordType","EXERCISE","recordId",own.getId(),"recordIds",List.of(own.getId())),
+                Map.of("recordType","EXERCISE","recordIds",List.of()));
+        for(var selection:invalid){var input=new java.util.HashMap<String,Object>(selection);input.put("clientRequestId",key());input.put("category","EXERCISE");input.put("text","유효하지 않은 선택");
+            mvc.perform(post(base(owner)+"/posts").with(asMember(owner.getId())).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(input))).andExpect(status().isBadRequest());}
+        mvc.perform(post(base(owner)+"/posts").with(asMember(owner.getId())).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("clientRequestId",key(),"category","EXERCISE","text","유효하지 않은 선택","recordType","EXERCISE","recordIds",List.of(own.getId(),foreign.getId()))))).andExpect(status().isNotFound());
+        assertThat(read(owner,"/posts?view=MINE").path("posts")).isEmpty();
+        assertThat(exercises.findById(own.getId())).isPresent();assertThat(exercises.findById(foreign.getId())).isPresent();
+        var ten=new java.util.ArrayList<Long>();for(int i=0;i<10;i++)ten.add(exercise(owner,"운동 "+i,10).getId());
+        assertThat(create(owner,Map.of("clientRequestId",key(),"category","EXERCISE","text","열 가지 운동","recordType","EXERCISE","recordIds",ten)).path("records")).hasSize(10);
+        FoodRecord firstFood=food(owner,"첫 식사"),secondFood=food(owner,"두 번째 식사");
+        mvc.perform(post(base(owner)+"/posts").with(asMember(owner.getId())).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("clientRequestId",key(),"category","MEAL","text","여러 식사","recordType","FOOD","recordIds",List.of(firstFood.getId(),secondFood.getId()))))).andExpect(status().isBadRequest());
+    }
+    @Test void legacyObjectAndCreateFingerprintStayCompatibleAndKeepWorksAfterOriginalDeletion()throws Exception{
+        Member owner=member("공유자");var source=exercise(owner,"이전 운동",15);String requestId=key();
+        Map<String,Object> input=Map.of("clientRequestId",requestId,"category","EXERCISE","text","기존 공유","recordType","EXERCISE","recordId",source.getId(),"shareDuration",true);
+        JsonNode created=create(owner,input);long id=created.path("id").asLong();
+        String legacy=postRows.findById(id).orElseThrow().getRecordSnapshot();assertThat(legacy).startsWith("{");
+        var originalShape=new java.util.LinkedHashMap<String,Object>();originalShape.put("clientRequestId",requestId);originalShape.put("category","EXERCISE");originalShape.put("text","기존 공유");originalShape.put("recordType","EXERCISE");originalShape.put("recordId",source.getId());originalShape.put("shareNutrition",null);originalShape.put("shareDuration",true);
+        String oldFingerprint=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(originalShape)));
+        assertThat(postRows.findById(id).orElseThrow().getFingerprint()).isEqualTo(oldFingerprint);
+        assertThat(create(owner,input).path("id").asLong()).isEqualTo(id);
+        exercises.deleteById(source.getId());
+        JsonNode edited=edit(owner,id,Map.of("text","본문만 수정"),200);
+        assertThat(edited.path("records")).hasSize(1);assertThat(edited.path("record").path("name").asText()).isEqualTo("이전 운동");
+        assertThat(postRows.findById(id).orElseThrow().getRecordSnapshot()).isEqualTo(legacy);
+        assertThat(edited.path("updatedAt")).isNotEqualTo(created.path("updatedAt"));
+        edit(owner,id,Map.of("text","오래된 수정","expectedUpdatedAt",created.path("updatedAt").asText()),409);
+        assertThat(read(owner,"/posts/"+id).path("text").asText()).isEqualTo("본문만 수정");
+    }
+    @Test void fullEditCanReplaceFoodWithExercisesRemoveSnapshotsAndRejectInvalidOrForeignSelectionWithoutPartialWrites()throws Exception{
+        Member owner=member("공유자"),other=member("타인");var food=food(owner,"기존 식사");
+        ExerciseRecord foreign=exercise(other,"타인의 운동",10),one=exercise(owner,"걷기",20),two=exercise(owner,"스트레칭",10);
+        JsonNode created=create(owner,Map.of("clientRequestId",key(),"category","MEAL","text","식사 공유","recordType","FOOD","recordId",food.getId(),"shareNutrition",true));long id=created.path("id").asLong();
+        edit(owner,id,Map.of("text","잘못된 분류","category","QUESTION"),400);
+        edit(owner,id,Map.of("text","미반영될 본문","category","EXERCISE","recordAction","REPLACE","recordType","EXERCISE","recordIds",List.of(one.getId(),foreign.getId()),"shareDuration",true),404);
+        assertThat(read(owner,"/posts/"+id).path("text").asText()).isEqualTo("식사 공유");assertThat(read(owner,"/posts/"+id).path("category").asText()).isEqualTo("MEAL");
+        JsonNode changed=edit(owner,id,Map.of("text","오늘 한 운동","category","EXERCISE","recordAction","REPLACE","recordType","EXERCISE","recordIds",List.of(one.getId(),two.getId()),"shareDuration",false,"expectedUpdatedAt",created.path("updatedAt").asText()),200);
+        assertThat(changed.path("records")).hasSize(2);assertThat(changed.path("records").get(0).path("durationMinutes").isNull()).isTrue();
+        JsonNode removed=edit(owner,id,Map.of("text","질문으로 바꿨어요","category","QUESTION","recordAction","REMOVE"),200);
+        assertThat(removed.path("records")).isEmpty();assertThat(removed.path("record").isNull()).isTrue();
+        JsonNode replacedFood=edit(owner,id,Map.of("text","식사 다시 공유","category","MEAL","recordAction","REPLACE","recordType","FOOD","recordIds",List.of(food.getId()),"shareNutrition",false),200);
+        assertThat(replacedFood.path("record").path("calories").isNull()).isTrue();
+        edit(owner,id,Map.of("text","","recordAction","REMOVE"),400);
+        assertThat(read(owner,"/posts/"+id).path("record").path("name").asText()).isEqualTo("기존 식사");
+        edit(other,id,Map.of("text","타인 수정"),404);
+        assertThat(foods.findById(food.getId())).isPresent();assertThat(exercises.findById(one.getId())).isPresent();
+    }
+    @Test void photoEditingAddsReplacesAndRemovesOnlyPublicPhotoAndInvalidEditsAreAtomic()throws Exception{
+        Member owner=member("공유자");var source=exercise(owner,"사진과 교체할 운동",20);
+        JsonNode created=create(owner,Map.of("clientRequestId",key(),"category","QUESTION","text","사진 전"));long id=created.path("id").asLong();
+        JsonNode added=editPhoto(owner,id,Map.of("text","사진 추가","imageAction","REPLACE","expectedUpdatedAt",created.path("updatedAt").asText()),picture(4),200);
+        assertThat(added.path("imageAvailable").asBoolean()).isTrue();byte[] initial=image(owner,id);
+        editPhoto(owner,id,Map.of("text","잘못된 유지"),picture(8),400);
+        editPhoto(owner,id,Map.of("text","잘못된 삭제","imageAction","REMOVE"),picture(8),400);
+        editPhoto(owner,id,Map.of("text","잘못된 교체","imageAction","REPLACE"),"not-an-image".getBytes(java.nio.charset.StandardCharsets.UTF_8),400);
+        editPhoto(owner,id,Map.of("text","기록도 미반영","category","EXERCISE","recordAction","REPLACE","recordType","EXERCISE","recordIds",List.of(source.getId()),"imageAction","REPLACE"),"bad photo".getBytes(java.nio.charset.StandardCharsets.UTF_8),400);
+        edit(owner,id,Map.of("text","사진 없음","imageAction","REPLACE"),400);
+        editPhoto(owner,id,Map.of("text","동시 기록 오류","category","EXERCISE","recordAction","REPLACE","recordType","EXERCISE","recordIds",List.of(Long.MAX_VALUE),"imageAction","REPLACE"),picture(8),404);
+        editPhoto(owner,id,Map.of("text","오래된 사진 수정","imageAction","REPLACE","expectedUpdatedAt",created.path("updatedAt").asText()),picture(8),409);
+        assertThat(read(owner,"/posts/"+id).path("text").asText()).isEqualTo("사진 추가");assertThat(image(owner,id)).isEqualTo(initial);
+        assertThat(read(owner,"/posts/"+id).path("record").isNull()).isTrue();
+        JsonNode replaced=editPhoto(owner,id,Map.of("text","사진 교체","category","EXERCISE","recordAction","REPLACE","recordType","EXERCISE","recordIds",List.of(source.getId()),"shareDuration",true,"imageAction","REPLACE","expectedUpdatedAt",added.path("updatedAt").asText()),picture(8),200);
+        assertThat(replaced.path("imageAvailable").asBoolean()).isTrue();assertThat(ImageIO.read(new java.io.ByteArrayInputStream(image(owner,id))).getWidth()).isEqualTo(8);
+        assertThat(replaced.path("records").get(0).path("durationMinutes").asInt()).isEqualTo(20);
+        JsonNode removed=edit(owner,id,Map.of("text","사진 삭제","imageAction","REMOVE"),200);assertThat(removed.path("imageAvailable").asBoolean()).isFalse();
+        mvc.perform(get(base(owner)+"/posts/"+id+"/image").with(asMember(owner.getId()))).andExpect(status().isNotFound());
+        assertThat(imageRows.findByPostId(id)).isEmpty();
+        assertThat(exercises.findById(source.getId())).isPresent();
+    }
+    @Test void planImportAcceptsMultiExerciseSnapshotWithoutCreatingHealthRecords()throws Exception{
+        Member owner=member("공유자"),reader=member("독자");ExerciseRecord one=exercise(owner,"걷기",20),two=exercise(owner,"스쿼트",10);
+        var shared=create(owner,Map.of("clientRequestId",key(),"category","EXERCISE","text","복합 운동","recordType","EXERCISE","recordIds",List.of(one.getId(),two.getId()),"shareDuration",true));
+        long masterId=95_000_000L+reader.getId();exerciseMasters.saveAndFlush(new ExerciseMaster(masterId,"선택한 운동","선택한운동",ExerciseCategory.CARDIO,new BigDecimal("4"),ExerciseInputType.DURATION,true));
+        JsonNode imported=write(reader,"POST","/posts/"+shared.path("id").asLong()+"/plan",Map.of("clientRequestId",key(),"date",today().toString(),"exerciseMasterId",masterId,"durationMinutes",25),201);
+        assertThat(imported.path("plans")).hasSize(1);assertThat(imported.path("plans").get(0).path("exerciseMasterId").asLong()).isEqualTo(masterId);
+        assertThat(exercises.countByMemberIdAndDateBetween(reader.getId(),today(),today())).isZero();
+    }
+    @Autowired com.example.myserver.repository.community.CommunityPostRepository postRows;
+    @Autowired com.example.myserver.repository.community.CommunityImageRepository imageRows;
+    @Autowired com.example.myserver.repository.community.CommunityImportRepository receipts;
+    private ExerciseRecord exercise(Member owner,String name,int minutes){return exercises.saveAndFlush(new ExerciseRecord(owner,today(),name,minutes,123));}
+    private FoodRecord food(Member owner,String name){return foods.saveAndFlush(new FoodRecord(owner,today(),MealType.LUNCH,name,BigDecimal.TEN,100,BigDecimal.ONE,BigDecimal.ONE,BigDecimal.ONE));}
+    private JsonNode edit(Member owner,long id,Object body,int expected)throws Exception{return json.readTree(mvc.perform(patch(base(owner)+"/posts/"+id).with(asMember(owner.getId())).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(body))).andExpect(status().is(expected)).andReturn().getResponse().getContentAsString());}
+    private JsonNode editPhoto(Member owner,long id,Object body,byte[] image,int expected)throws Exception{
+        var data=new MockMultipartFile("data","data.json","application/json",json.writeValueAsBytes(body));
+        var photo=new MockMultipartFile("image","private.png","image/png",image);
+        return json.readTree(mvc.perform(multipart(org.springframework.http.HttpMethod.PATCH,base(owner)+"/posts/"+id).file(data).file(photo).with(asMember(owner.getId()))).andExpect(status().is(expected)).andReturn().getResponse().getContentAsString());
+    }
+    private byte[] image(Member owner,long id)throws Exception{return mvc.perform(get(base(owner)+"/posts/"+id+"/image").with(asMember(owner.getId()))).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();}
+    private static byte[] picture(int width)throws Exception{var output=new ByteArrayOutputStream();ImageIO.write(new BufferedImage(width,4,BufferedImage.TYPE_INT_RGB),"png",output);return output.toByteArray();}
     private LocalDate today(){return LocalDate.ofInstant(clock.instant(),ZoneId.of("Asia/Seoul"));}
     private Member member(String name){return members.saveAndFlush(new Member("community-"+key()+"@example.invalid","encoded",name));}
     private static String key(){return UUID.randomUUID().toString();}

@@ -58,15 +58,20 @@ public final class CommunityGateway {
     public Call<?> createPost(JsonObject body, byte[] jpeg, HealthGateway.Callback<JsonObject> cb) {
         return send(cb, s -> {
             JsonObject snapshot = idempotent(body);
+            recordSelection(snapshot);
             if (jpeg == null) return api.createPost(s.memberId, snapshot, s);
-            if (jpeg.length < 3 || jpeg.length > MAX_PHOTO_BYTES || (jpeg[0] & 255) != 255
-                    || (jpeg[1] & 255) != 216 || (jpeg[2] & 255) != 255) throw invalid();
             return api.createPhotoPost(s.memberId, RequestBody.create(snapshot.toString(), JSON),
-                    MultipartBody.Part.createFormData("image", "community.jpg",
-                            RequestBody.create(jpeg.clone(), MediaType.get("image/jpeg"))), s);
+                    photo(jpeg), s);
         });
     }
-    public Call<?> editPost(long postId, JsonObject body, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.editPost(s.memberId, id(postId), copy(body), s)); }
+    public Call<?> editPost(long postId, JsonObject body, HealthGateway.Callback<JsonObject> cb) { return editPost(postId, body, null, cb); }
+    public Call<?> editPost(long postId, JsonObject body, byte[] jpeg, HealthGateway.Callback<JsonObject> cb) {
+        return send(cb, s -> {
+            long target = id(postId); JsonObject snapshot = copy(body); recordSelection(snapshot);
+            if (jpeg == null) return api.editPost(s.memberId, target, snapshot, s);
+            return api.editPhotoPost(s.memberId, target, RequestBody.create(snapshot.toString(), JSON), photo(jpeg), s);
+        });
+    }
     public Call<?> deletePost(long postId, HealthGateway.Callback<Void> cb) { return send(cb, s -> api.deletePost(s.memberId, id(postId), s), true); }
     public Call<?> cheer(long postId, boolean active, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.cheer(s.memberId, id(postId), flag("active", active), s)); }
     public Call<?> bookmark(long postId, boolean active, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.bookmark(s.memberId, id(postId), flag("active", active), s)); }
@@ -87,7 +92,6 @@ public final class CommunityGateway {
         return completePlan(planId, body, cb);
     }
     public Call<?> completePlan(long planId, JsonObject body, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.completePlan(s.memberId, id(planId), copy(body), s)); }
-    public Call<?> importMeal(long postId, JsonObject body, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.importMeal(s.memberId, id(postId), idempotent(body), s)); }
     public Call<?> reports(Long beforeId, int size, HealthGateway.Callback<JsonObject> cb) {
         return send(cb, s -> { page(beforeId, size); return api.reports(s.memberId, beforeId, size, s); });
     }
@@ -144,6 +148,27 @@ public final class CommunityGateway {
     private static void page(Long beforeId, int size) { if (beforeId != null) id(beforeId); if (size < 1 || size > 50) throw invalid(); }
     private static JsonObject copy(JsonObject value) { if (value == null) throw invalid(); return value.deepCopy(); }
     private static JsonObject flag(String name, boolean value) { JsonObject body = new JsonObject(); body.addProperty(name, value); return body; }
+    private static MultipartBody.Part photo(byte[] jpeg) {
+        if (jpeg == null || jpeg.length < 3 || jpeg.length > MAX_PHOTO_BYTES || (jpeg[0] & 255) != 255
+                || (jpeg[1] & 255) != 216 || (jpeg[2] & 255) != 255) throw invalid();
+        return MultipartBody.Part.createFormData("image", "community.jpg",
+                RequestBody.create(jpeg.clone(), MediaType.get("image/jpeg")));
+    }
+    private static void recordSelection(JsonObject body) {
+        boolean legacy = body.has("recordId") && !body.get("recordId").isJsonNull();
+        boolean multiple = body.has("recordIds") && !body.get("recordIds").isJsonNull();
+        if (!multiple) return;
+        if (legacy || !body.get("recordIds").isJsonArray()) throw invalid();
+        var selected = body.getAsJsonArray("recordIds");
+        int maximum = body.has("recordType") && "FOOD".equals(body.get("recordType").getAsString()) ? 1 : 10;
+        if (selected.isEmpty() || selected.size() > maximum) throw invalid();
+        java.util.HashSet<Long> distinct = new java.util.HashSet<>();
+        for (var value : selected) {
+            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) throw invalid();
+            long selectedId = value.getAsBigDecimal().longValueExact();
+            if (selectedId <= 0 || !distinct.add(selectedId)) throw invalid();
+        }
+    }
     private static JsonObject idempotent(JsonObject body) {
         JsonObject value = copy(body);
         if (!value.has("clientRequestId") || !value.get("clientRequestId").isJsonPrimitive()

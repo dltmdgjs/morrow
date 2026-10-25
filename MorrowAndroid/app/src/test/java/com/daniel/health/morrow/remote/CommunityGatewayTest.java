@@ -1,6 +1,7 @@
 package com.daniel.health.morrow.remote;
 
 import static org.junit.Assert.*;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.net.InetAddress;
@@ -75,20 +76,74 @@ public final class CommunityGatewayTest {
         server.enqueue(new MockResponse().setResponseCode(204)); Result<Void> comment = new Result<>(); community.deleteComment(6, comment); comment.success();
         assertEquals("/api/members/17/community/comments/6", take().getPath());
     }
-    @Test public void personalImportsUseSeparateExplicitEndpointsAndNeverAutoComplete() throws Exception {
-        JsonObject meal = writeBody(); meal.addProperty("date", "2026-10-25"); meal.addProperty("mealType", "LUNCH");
-        meal.addProperty("amount", 200); meal.addProperty("foodMasterId", 11);
-        server.enqueue(json("{\"id\":71}")); Result<JsonObject> mealResult = new Result<>(); community.importMeal(4, meal, mealResult); mealResult.success();
-        RecordedRequest mealRequest = take(); assertEquals("/api/members/17/community/posts/4/meal", mealRequest.getPath());
-        assertEquals(meal, JsonParser.parseString(mealRequest.getBody().readUtf8()));
+    @Test public void exercisePlanImportRequiresAnExplicitCatalogAndNeverAutoCompletes() throws Exception {
         JsonObject plan = writeBody(); plan.addProperty("date", "2026-10-25"); plan.addProperty("exerciseMasterId", 12); plan.addProperty("durationMinutes", 20);
         server.enqueue(json("{\"plans\":[]}")); Result<JsonObject> planResult = new Result<>(); community.importPlan(4, plan, planResult); planResult.success();
-        assertEquals("/api/members/17/community/posts/4/plan", take().getPath());
-        assertEquals(2, server.getRequestCount());
+        RecordedRequest planRequest = take();
+        assertEquals("/api/members/17/community/posts/4/plan", planRequest.getPath());
+        assertEquals(plan, JsonParser.parseString(planRequest.getBody().readUtf8()));
+        assertEquals(1, server.getRequestCount());
         server.enqueue(json("{\"plans\":[]}")); Result<JsonObject> complete = new Result<>(); community.completePlan(7, LocalDate.of(2026, 10, 25), complete); complete.success();
         RecordedRequest request = take(); assertEquals("/api/members/17/community/plans/7/complete", request.getPath());
         JsonObject body = JsonParser.parseString(request.getBody().readUtf8()).getAsJsonObject();
         assertEquals(1, body.size()); assertEquals("2026-10-25", body.get("date").getAsString());
+    }
+    @Test public void clientExposesNoCommunityMealImportBoundary() {
+        for (java.lang.reflect.Method method : CommunityGateway.class.getDeclaredMethods()) assertNotEquals("importMeal", method.getName());
+        for (java.lang.reflect.Method method : CommunityApi.class.getDeclaredMethods()) assertNotEquals("importMeal", method.getName());
+        assertEquals(0, server.getRequestCount());
+    }
+    @Test public void multipleSelectedExercisesUseRecordIdsWithoutDuplicatingTheLegacyField() throws Exception {
+        JsonObject body = writeBody(); body.addProperty("category", "EXERCISE"); body.addProperty("recordType", "EXERCISE");
+        JsonArray ids = new JsonArray(); ids.add(21); ids.add(22); body.add("recordIds", ids);
+        body.addProperty("shareDuration", true);
+        server.enqueue(json("{\"id\":31,\"records\":[]}")); Result<JsonObject> result = new Result<>();
+        community.createPost(body, null, result); result.success();
+        JsonObject sent = JsonParser.parseString(take().getBody().readUtf8()).getAsJsonObject();
+        assertEquals(body, sent); assertFalse(sent.has("recordId"));
+    }
+    @Test public void fullPostEditKeepsTheCallersActionsAndExpectedVersionInJson() throws Exception {
+        JsonObject body = new JsonObject(); body.addProperty("text", "수정한 운동 기록"); body.addProperty("category", "EXERCISE");
+        body.addProperty("recordAction", "REPLACE"); body.addProperty("recordType", "EXERCISE");
+        body.add("recordIds", JsonParser.parseString("[21,22]")); body.addProperty("shareDuration", true);
+        body.addProperty("imageAction", "REMOVE"); body.addProperty("expectedUpdatedAt", "2026-10-25T03:20:11Z");
+        server.enqueue(json("{\"id\":31}")); Result<JsonObject> result = new Result<>();
+        community.editPost(31, body, null, result); result.success();
+        RecordedRequest sent = take(); assertEquals("PATCH", sent.getMethod());
+        assertEquals("/api/members/17/community/posts/31", sent.getPath());
+        assertTrue(sent.getHeader("Content-Type").startsWith("application/json"));
+        assertEquals(body, JsonParser.parseString(sent.getBody().readUtf8()));
+    }
+    @Test public void fullPhotoEditUsesMultipartPatchAtTheSameAuthenticatedPostPath() throws Exception {
+        JsonObject body = new JsonObject(); body.addProperty("text", "사진과 기록을 수정했어요.");
+        body.addProperty("recordAction", "REMOVE"); body.addProperty("imageAction", "REPLACE");
+        body.addProperty("expectedUpdatedAt", "2026-10-25T03:20:11Z");
+        server.enqueue(json("{\"id\":31}")); Result<JsonObject> result = new Result<>();
+        community.editPost(31, body, PhotoBytesConverterTest.fixture("image/jpeg"), result); result.success();
+        RecordedRequest request = take(); assertEquals("PATCH", request.getMethod());
+        assertEquals("/api/members/17/community/posts/31", request.getPath());
+        assertEquals("Bearer community-access", request.getHeader("Authorization"));
+        assertTrue(request.getHeader("Content-Type").startsWith("multipart/form-data;"));
+        String multipart = request.getBody().readUtf8(); assertTrue(multipart.contains(body.toString()));
+        assertTrue(multipart.contains("name=\"data\"")); assertTrue(multipart.contains("filename=\"community.jpg\""));
+        assertFalse(multipart.contains("community-access")); assertFalse(multipart.contains("community-refresh"));
+    }
+    @Test public void ambiguousOversizedDuplicateAndFoodMultiRecordSelectionsNeverReachNetwork() throws Exception {
+        for (String selection : new String[]{"[]", "[1,1]", "[0]", "[-2]", "[1.5]", "['1']", "[1,2,3,4,5,6,7,8,9,10,11]"}) {
+            JsonObject body = writeBody(); body.addProperty("recordType", "EXERCISE"); body.add("recordIds", JsonParser.parseString(selection));
+            Result<JsonObject> result = new Result<>(); community.createPost(body, null, result); assertEquals(400, result.failure().status);
+        }
+        JsonObject both = writeBody(); both.addProperty("recordId", 5); both.add("recordIds", JsonParser.parseString("[5]"));
+        Result<JsonObject> ambiguous = new Result<>(); community.createPost(both, null, ambiguous); assertEquals(400, ambiguous.failure().status);
+        JsonObject foods = new JsonObject(); foods.addProperty("recordType", "FOOD"); foods.add("recordIds", JsonParser.parseString("[5,6]"));
+        Result<JsonObject> foodEdit = new Result<>(); community.editPost(4, foods, foodEdit); assertEquals(400, foodEdit.failure().status);
+        Result<JsonObject> badPhoto = new Result<>(); community.editPost(4, new JsonObject(), new byte[CommunityGateway.MAX_PHOTO_BYTES + 1], badPhoto);
+        assertEquals(400, badPhoto.failure().status); assertEquals(0, server.getRequestCount());
+    }
+    @Test public void unavailablePhotoEditIsNotAutomaticallyRetried() throws Exception {
+        server.enqueue(new MockResponse().setResponseCode(503)); Result<JsonObject> result = new Result<>();
+        community.editPost(9, new JsonObject(), PhotoBytesConverterTest.fixture("image/jpeg"), result);
+        assertEquals(503, result.failure().status); assertEquals(1, server.getRequestCount()); assertEquals("PATCH", take().getMethod());
     }
     @Test public void moderationAndReadEndpointsRemainAuthenticated() throws Exception {
         expect("GET", "me", cb -> community.me(cb));

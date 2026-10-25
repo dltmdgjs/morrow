@@ -1,6 +1,5 @@
 package com.example.myserver.dto.community;
 
-import com.example.myserver.domain.food.MealType;
 import com.example.myserver.dto.record.RecordFeedbackResponse;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
@@ -15,8 +14,11 @@ public final class CommunityDtos {
     public record Me(Author author,boolean canModerate){}
     public record ProfileRequest(@NotBlank @Size(min=2,max=24) String nickname){}
     public record CreatePostRequest(@NotBlank String clientRequestId,@NotBlank String category,
-            @Size(max=2000) String text,String recordType,Long recordId,Boolean shareNutrition,Boolean shareDuration){}
-    public record EditPostRequest(@NotNull @Size(max=2000) String text){}
+            @Size(max=2000) String text,String recordType,@Positive Long recordId,Boolean shareNutrition,
+            Boolean shareDuration,@Size(max=10) List<@NotNull @Positive Long> recordIds){}
+    public record EditPostRequest(@NotNull @Size(max=2000) String text,String category,String recordAction,
+            String recordType,@Positive Long recordId,@Size(max=10) List<@NotNull @Positive Long> recordIds,
+            Boolean shareNutrition,Boolean shareDuration,String imageAction,Instant expectedUpdatedAt){}
     public record ActiveRequest(@NotNull Boolean active){}
     public record BlockRequest(@NotNull Boolean blocked){}
     public record CreateCommentRequest(@NotBlank String clientRequestId,@NotBlank @Size(max=1000) String text){}
@@ -24,9 +26,6 @@ public final class CommunityDtos {
     public record ReportRequest(@NotNull @Positive Long postId,@Positive Long commentId,
             @NotBlank String reason,@Size(max=500) String detail){}
     public record ResolveRequest(@NotBlank String action){}
-    public record MealImportRequest(@NotBlank String clientRequestId,@NotNull LocalDate date,
-            @NotNull MealType mealType,@NotNull @Positive Long foodMasterId,
-            @NotNull @DecimalMin(value="0",inclusive=false) @Digits(integer=6,fraction=2) BigDecimal amount){}
     public record PlanImportRequest(@NotBlank String clientRequestId,@NotNull LocalDate date,
             @NotNull @Positive Long exerciseMasterId,@NotNull @Min(1) @Max(180) Integer durationMinutes){}
     public record CompletePlanRequest(@NotNull LocalDate date){}
@@ -35,7 +34,7 @@ public final class CommunityDtos {
             Long foodMasterId,Long exerciseMasterId,String nutritionSource){}
     public record Post(Long id,String category,String text,Instant createdAt,Instant updatedAt,
             Author author,boolean mine,boolean imageAvailable,RecordSnapshot record,
-            long cheerCount,long commentCount,boolean cheered,boolean saved){}
+            long cheerCount,long commentCount,boolean cheered,boolean saved,List<RecordSnapshot> records){}
     public record Posts(List<Post> posts,boolean hasMore,Long nextBeforeId){}
     public record Comment(Long id,String text,Instant createdAt,Author author,boolean mine){}
     public record Comments(List<Comment> comments,boolean hasMore,Long nextBeforeId){}
