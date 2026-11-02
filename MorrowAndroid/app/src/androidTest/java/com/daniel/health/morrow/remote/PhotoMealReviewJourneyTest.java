@@ -495,6 +495,11 @@ public final class PhotoMealReviewJourneyTest {
             try {
                 BottomSheetDialog dialog = searchDialog(activity);
                 EditText query = (EditText) dialog.getWindow().getDecorView().findViewWithTag("photo-search-query");
+                assertFalse("Photo search content must not drag its surrounding popup", dialog.getBehavior().isDraggable());
+                android.view.ViewParent parent = query.getParent();
+                while (parent != null && !(parent instanceof android.widget.ScrollView)) parent = parent.getParent();
+                assertNotNull("Photo search must retain its own scroll viewport", parent);
+                assertFalse(((android.widget.ScrollView) parent).isNestedScrollingEnabled());
                 assertSame("Results must not recreate the input or move it into another dialog", originalInput.get(), query);
                 query.setText(""); assertNull(dialog.getWindow().getDecorView().findViewWithTag("photo-search-result-0"));
                 query.setText("Synthetic soup"); dialog.dismiss();

@@ -547,7 +547,9 @@ public final class PhotoMealFragment extends Fragment {
         add(body, results, 12);
         add(body, text(ctx(), "영양정보가 확인된 음식을 선택해주세요.", 12, MUTED, false), 10);
         ScrollView wrapper = new ScrollView(ctx()); wrapper.addView(body); wrapper.setVerticalScrollBarEnabled(false);
+        wrapper.setNestedScrollingEnabled(false);
         BottomSheetDialog dialog = new BottomSheetDialog(ctx()); dialog.setContentView(wrapper);
+        dialog.getBehavior().setDraggable(false);
         searchDialog = dialog; searchingItem = item;
         photoSearch = new CatalogSearch((task, delay) -> {
             state.main.postDelayed(task, delay); return () -> state.main.removeCallbacks(task);
