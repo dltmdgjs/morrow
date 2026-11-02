@@ -44,10 +44,13 @@ public final class LiveActivity extends AppCompatActivity {
     private LinearLayout root,nav;
     private FrameLayout host;
     private ScrollView scroll;
+    private ScrollView pageRestoreView;
+    private PageViewport pageRestorePosition;
     private EditText composer;
     private BottomSheetDialog recordCalendar;
     private BottomSheetDialog chatRoomsDialog;
     private Dialog missionCompletionDialog;
+    private Dialog workoutCompletionDialog;
     private ChatRoomsSheet chatRoomsView;
     private int renderedTab=-1;
     private LocalDate renderedHomeDate;
@@ -111,8 +114,8 @@ public final class LiveActivity extends AppCompatActivity {
         super.onResume();if(state==null)return;state.setVisible(true);
         if(started && !state.loading)state.reload();started=true;
     }
-    @Override protected void onStop(){dismissMissionCompletion();if(recordFeedback!=null)recordFeedback.onStop();dismissChatRooms();if(recordCalendar!=null){recordCalendar.dismiss();recordCalendar=null;}if(state!=null)state.setVisible(false);if(networkRegistered){try{connectivity.unregisterNetworkCallback(network);}catch(RuntimeException ignored){}networkRegistered=false;}super.onStop();}
-    @Override protected void onDestroy(){dismissMissionCompletion();coachAnswers.clear();super.onDestroy();}
+    @Override protected void onStop(){dismissWorkoutCompletion();dismissMissionCompletion();if(recordFeedback!=null)recordFeedback.onStop();dismissChatRooms();if(recordCalendar!=null){recordCalendar.dismiss();recordCalendar=null;}if(state!=null)state.setVisible(false);if(networkRegistered){try{connectivity.unregisterNetworkCallback(network);}catch(RuntimeException ignored){}networkRegistered=false;}super.onStop();}
+    @Override protected void onDestroy(){dismissWorkoutCompletion();dismissMissionCompletion();coachAnswers.clear();super.onDestroy();}
     @Override public void onConfigurationChanged(@androidx.annotation.NonNull Configuration configuration){
         super.onConfigurationChanged(configuration);
         if(recordFeedback!=null)recordFeedback.onStop();
@@ -120,8 +123,8 @@ public final class LiveActivity extends AppCompatActivity {
         // composer/answer cards while the same native video is playing in its fullscreen window.
         if(root!=null){ViewCompat.requestApplyInsets(root);root.requestLayout();}
     }
-    private void auth(){dismissMissionCompletion();dismissChatRooms();startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();}
-    private void tab(int value){if(scroll!=null)state.scroll[state.tab]=scroll.getScrollY();state.tab=value;renderedTab=-1;render();}
+    private void auth(){dismissWorkoutCompletion();dismissMissionCompletion();dismissChatRooms();startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();}
+    private void tab(int value){if(scroll!=null)state.scroll[state.tab]=pageSnapshot().y;state.tab=value;renderedTab=-1;render();}
     private void render(){
         if(isFinishing() || state==null)return;
         boolean focused=composer!=null && composer.hasFocus();
@@ -131,7 +134,8 @@ public final class LiveActivity extends AppCompatActivity {
         EditText reusableComposer=chat?composer:null;
         ChatViewport previous=chat && chatScroll!=null && chatScroll.session==state.chatSession()?chatScroll.snapshot():null;
         boolean sameHomeDate=state.tab!=0 || Objects.equals(renderedHomeDate,state.selected);
-        if(scroll!=null && renderedTab==state.tab && sameHomeDate && (!chat || previous!=null))state.scroll[state.tab]=previous==null?scroll.getScrollY():previous.y;
+        PageViewport pagePrevious=!chat && scroll!=null && renderedTab==state.tab && sameHomeDate?pageSnapshot():null;
+        if(scroll!=null && renderedTab==state.tab && sameHomeDate && (!chat || previous!=null))state.scroll[state.tab]=previous==null?pagePrevious.y:previous.y;
         ChatScrollPolicy.Action chatAction=ChatScrollPolicy.Action.KEEP;
         if(chat){
             long newestUser=0,newestAssistant=0,first=0;
@@ -142,6 +146,7 @@ public final class LiveActivity extends AppCompatActivity {
             chatAction=chatScrollPolicy.update(state.chatSession(),newestUser,newestAssistant,first,state.chatSending || state.pendingUserId!=null);
         }else chatScrollPolicy.reset();
         renderedTab=state.tab;renderedHomeDate=state.tab==0?state.selected:null;composer=null;chatScroll=null;
+        pageRestoreView=null;pageRestorePosition=null;
         host.removeAllViews();LinearLayout shell=column(this);host.addView(shell,new FrameLayout.LayoutParams(-1,-1));
         if(chat)chatHeader(shell);
         scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
@@ -160,10 +165,45 @@ public final class LiveActivity extends AppCompatActivity {
         nav.setVisibility(chat?View.GONE:View.VISIBLE);if(!chat)navigation();
         if(state.tab!=2 || state.chatOpen)dismissChatRooms();
         else if(chatRoomsDialog!=null && chatRoomsDialog.isShowing())updateChatRooms();
-        ScrollView current=scroll;int y=state.scroll[state.tab];
-        if(!chat)current.post(()->{if(scroll==current)current.scrollTo(0,y);});
+        if(!chat)restorePageScroll(scroll,pagePrevious==null?new PageViewport(state.scroll[state.tab],null):pagePrevious);
         if(focused && composer!=null){composer.requestFocus();composer.setSelection(Math.max(0,Math.min(selection,composer.length())));}
         RecordSaveEvent saved=state.takeRecordFeedback();if(saved!=null && recordFeedback!=null)recordFeedback.show(saved);
+    }
+    private static final class PageViewport {
+        final int y;final Integer workoutOffset;
+        PageViewport(int y,Integer workoutOffset){this.y=y;this.workoutOffset=workoutOffset;}
+    }
+    private PageViewport pageSnapshot(){
+        // Several state emissions can rebuild the page before its first layout. Never replace
+        // the intended position with the new ScrollView's temporary zero in that interval.
+        if(scroll==pageRestoreView && pageRestorePosition!=null)return pageRestorePosition;
+        int y=scroll.getScrollY();Integer offset=null;
+        View workout=renderedTab==2 && !state.chatOpen?scroll.findViewWithTag("today-workout"):null;
+        if(workout!=null){int top=contentTop(workout,scroll);
+            if(top<y+scroll.getHeight() && top+workout.getHeight()>y)offset=top-y;
+        }
+        return new PageViewport(y,offset);
+    }
+    private void restorePageScroll(ScrollView viewport,PageViewport position){
+        pageRestoreView=viewport;pageRestorePosition=position;final int tab=state.tab;
+        viewport.addOnLayoutChangeListener(new View.OnLayoutChangeListener(){
+            @Override public void onLayoutChange(View view,int l,int t,int r,int b,int oldL,int oldT,int oldR,int oldB){
+                viewport.removeOnLayoutChangeListener(this);
+                if(scroll!=viewport || pageRestoreView!=viewport)return;
+                int y=position.y;
+                // Loading/reward text above the checklist can change height during a save.
+                // Keep the workout card in the same viewport position rather than just pixels.
+                View workout=position.workoutOffset==null?null:viewport.findViewWithTag("today-workout");
+                if(workout!=null)y=contentTop(workout,viewport)-position.workoutOffset;
+                viewport.scrollTo(0,Math.max(0,y));state.scroll[tab]=viewport.getScrollY();
+                pageRestoreView=null;pageRestorePosition=null;
+            }
+        });
+    }
+    private static int contentTop(View child,ScrollView viewport){
+        int top=0;View current=child;
+        while(current!=viewport){top+=current.getTop();ViewParent parent=current.getParent();if(!(parent instanceof View))break;current=(View)parent;}
+        return top;
     }
     private static final class ChatViewport {
         final int y,offset;final String anchor,answerQuestion;final boolean atBottom;
@@ -352,12 +392,18 @@ public final class LiveActivity extends AppCompatActivity {
     private void todayWorkout(LinearLayout page){
         TodayWorkoutView workout=new TodayWorkoutView(this);
         workout.update(state.workoutPlans,state.workoutBusy,state.workoutBusyItemId,state.workoutError,state.workoutWeightRequired,new TodayWorkoutView.Listener(){
-            public void onComplete(WorkoutPlans.Plan plan,WorkoutPlans.Item item){state.completeWorkoutPlanItem(plan.id,item.id);}
+            public void onComplete(WorkoutPlans.Plan plan,WorkoutPlans.Item item){
+                if(state.workoutBusy || item.completed)return;
+                dismissWorkoutCompletion();
+                workoutCompletionDialog=WorkoutCompletionDialog.show(LiveActivity.this,item.name,item.durationMinutes,
+                        ()->state.completeWorkoutPlanItem(plan.id,item.id));
+            }
             public void onRefresh(){state.loadWorkoutPlans();}
             public void onRecordWeight(){Intent weight=new Intent(LiveActivity.this,RecordActivity.class).putExtra("type","WEIGHT").putExtra("date",state.today.toString());JsonObject existing=object(state.todayRecord,"weight");if(existing!=null)weight.putExtra("record",existing.toString());state.prepareRecordEditor();workoutWeightEditor.launch(weight);}
             public void onRecommend(){if(state.chatSending || state.chatLoading || state.pendingUserId!=null || state.creatingRoom)return;state.newChat();sendChat("오늘 기록과 건강 목표를 참고해서 할 수 있는 운동을 추천해줘.");}
         });add(page,workout,16);
     }
+    private void dismissWorkoutCompletion(){Dialog opened=workoutCompletionDialog;workoutCompletionDialog=null;if(opened!=null)opened.dismiss();}
     private void showChatRooms(){
         if(state==null || state.tab!=2 || state.chatOpen || state.creatingRoom)return;
         if(chatRoomsDialog!=null && chatRoomsDialog.isShowing())return;

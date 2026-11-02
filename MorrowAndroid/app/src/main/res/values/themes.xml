@@ -11,7 +11,7 @@
         <item name="android:windowBackground">@color/background</item>
         <item name="android:colorAccent">@color/primary</item>
     </style>
-    <style name="Theme.Morrow.MissionCompletion" parent="Theme.Morrow">
+    <style name="Theme.Morrow.Completion" parent="Theme.Morrow">
         <item name="android:windowIsFloating">false</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>

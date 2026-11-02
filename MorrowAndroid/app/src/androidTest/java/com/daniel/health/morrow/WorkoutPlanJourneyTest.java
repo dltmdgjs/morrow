@@ -4,13 +4,19 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Rect;
 import android.os.SystemClock;
 import android.text.Layout;
 import android.view.ContextThemeWrapper;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.lifecycle.Lifecycle;
@@ -49,6 +55,10 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
+import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
+import static androidx.test.espresso.matcher.RootMatchers.isDialog;
+import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.hamcrest.Matchers.is;
@@ -124,6 +134,7 @@ public final class WorkoutPlanJourneyTest {
                 && state.todayRecord != null && state.todayRecord.getAsJsonObject("exerciseSummary").get("totalCaloriesBurned").getAsInt() == 112
                 && state.recentCalendar.summary != null && state.recentCalendar.summary.day(workouts.day).hasExercise);
         assertEquals(1, workouts.completes.get()); assertTrue(workouts.dailyGets.get() > dailyReads); assertTrue(workouts.calendarGets.get() > calendarReads);
+        assertEquals("/api/members/17/workout-plans/61/items/611/complete", workouts.lastCompletePath.get());
         assertEquals(1, workouts.lastComplete.get().size()); assertEquals(workouts.day.toString(), workouts.lastComplete.get().get("date").getAsString());
         scenario.onActivity(activity -> {
             WorkoutPlans.Item item = state(activity).workoutPlans.plans.get(0).items.get(0);
@@ -139,12 +150,14 @@ public final class WorkoutPlanJourneyTest {
 
     @Test public void inFlightCompletionBlocksDoubleTapAndOtherItemsUntilServerConfirms() {
         workouts.seedPlan(); workouts.hold.set(true); launchCoach();
-        scenario.onActivity(activity -> {
-            View first = root(activity).findViewWithTag("workout-complete-611"); first.performClick(); first.performClick();
-            root(activity).findViewWithTag("workout-complete-612").performClick();
+        openCompletion(611);
+        onView(withId(android.R.id.button1)).inRoot(isDialog()).check((view, error) -> {
+            if (error != null) throw error;
+            view.performClick(); view.performClick();
         });
         await(state -> state.workoutBusy && workouts.started.getCount() == 0);
         scenario.onActivity(activity -> {
+            root(activity).findViewWithTag("workout-complete-612").performClick();
             assertFalse(state(activity).workoutPlans.plans.get(0).items.get(0).completed);
             assertEquals(611, state(activity).workoutBusyItemId);
             assertFalse(root(activity).findViewWithTag("workout-complete-611").isEnabled());
@@ -153,6 +166,95 @@ public final class WorkoutPlanJourneyTest {
         assertEquals(1, workouts.completes.get()); workouts.release();
         await(state -> !state.workoutBusy && state.workoutPlans.plans.get(0).items.get(0).completed);
         assertEquals(1, workouts.completes.get()); assertNoOtherWrites();
+    }
+
+    @Test public void completionPromptExplainsAutomaticRecordingAndEveryDismissRouteWritesNothing() throws Exception {
+        workouts.seedPlan(); launchCoach();
+        JsonObject before = workouts.current.get().deepCopy();
+        for (int route = 0; route < 4; route++) {
+            openCompletion(611);
+            AtomicReference<View> surface = new AtomicReference<>();
+            onView(withTagValue(is((Object) "workout-completion-dialog"))).inRoot(isDialog()).check((view, error) -> {
+                if (error != null) throw error;
+                surface.set(view);
+                String words = allText(view);
+                assertTrue(words.contains("운동을 완료했나요?"));
+                assertTrue(words.contains("가볍게 걷기")); assertTrue(words.contains("25분"));
+                assertTrue(words.contains("계획 시간으로 운동 기록에 저장돼요."));
+                Rect popup = visible(view), frame = new Rect(); view.getWindowVisibleDisplayFrame(frame);
+                assertTrue(frame.contains(popup));
+                assertEquals("Completion prompt is centered vertically rather than a bottom sheet", frame.exactCenterY(), popup.exactCenterY(), DesignUi.dp(view.getContext(), 8));
+                assertEquals(frame.exactCenterX(), popup.exactCenterX(), DesignUi.dp(view.getContext(), 2));
+                Rect cancel = visible(view.findViewWithTag("workout-completion-cancel"));
+                Rect confirm = visible(view.findViewWithTag("workout-completion-confirm"));
+                assertTrue("The confirmation remains on the physical right", cancel.right <= confirm.left);
+                assertEquals(cancel.top, confirm.top); assertEquals(cancel.bottom, confirm.bottom);
+            });
+            assertEquals("Opening a checkbox prompt must never record an exercise", 0, workouts.completes.get());
+            scenario.onActivity(activity -> assertFalse(state(activity).workoutPlans.plans.get(0).items.get(0).completed));
+            if (route == 0) {
+                captureIfRequested("workout-completion-center-synthetic.png");
+                onView(withTagValue(is((Object) "workout-completion-cancel"))).inRoot(isDialog()).perform(click());
+            } else if (route == 1) onView(withTagValue(is((Object) "workout-completion-close"))).inRoot(isDialog()).perform(click());
+            else if (route == 2) {
+                Rect[] bounds = {null}, frame = {null};
+                main(() -> { bounds[0] = visible(surface.get()); frame[0] = new Rect(); surface.get().getWindowVisibleDisplayFrame(frame[0]); });
+                assertTrue(bounds[0].top > frame[0].top);
+                touch(frame[0].exactCenterX(), (frame[0].top + bounds[0].top) / 2f);
+            } else InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            settle();
+            onView(withTagValue(is((Object) "workout-completion-dialog"))).check(doesNotExist());
+            assertEquals(before, workouts.current.get()); assertEquals(0, workouts.completes.get());
+            assertEquals(0, workouts.creates.get()); assertNoOtherWrites();
+        }
+    }
+
+    @Test public void completionKeepsTheSelectedWorkoutAtTheSameViewportPositionWhileSavingAndRefreshing() throws Exception {
+        workouts.seedLongPlan(); workouts.hold.set(true); launchCoach();
+        Viewport before = placeWorkoutInViewport(611);
+        openCompletion(611);
+        assertEquals(0, workouts.completes.get());
+        confirmCompletion();
+        await(state -> state.workoutBusy && workouts.started.getCount() == 0);
+        assertViewportStable(before);
+        workouts.release();
+        await(state -> !state.workoutBusy && !state.loading && state.workoutPlans.plans.get(0).items.get(0).completed
+                && state.todayRecord.getAsJsonObject("exerciseSummary").get("totalCaloriesBurned").getAsInt() == 112);
+        assertViewportStable(before);
+        assertEquals("/api/members/17/workout-plans/61/items/611/complete", workouts.lastCompletePath.get());
+        assertEquals(1, workouts.completes.get());
+        int planReads = workouts.gets.get();
+        scenario.onActivity(activity -> state(activity).loadWorkoutPlans());
+        await(state -> !state.workoutBusy && workouts.gets.get() > planReads);
+        assertViewportStable(before);
+        captureIfRequested("workout-completion-preserved-position-synthetic.png");
+        assertNoOtherWrites();
+    }
+
+    @Test public void failedCompletionKeepsTheSelectedWorkoutVisibleAndUnchecked() {
+        workouts.seedLongPlan(); workouts.completeFailure = 503; launchCoach();
+        Viewport before = placeWorkoutInViewport(611); complete(611);
+        await(state -> !state.workoutBusy && !state.workoutError.isEmpty());
+        assertViewportStable(before);
+        scenario.onActivity(activity -> {
+            assertFalse(state(activity).workoutPlans.plans.get(0).items.get(0).completed);
+            assertTrue(root(activity).findViewWithTag("workout-complete-611").isEnabled());
+        });
+        assertEquals(1, workouts.completes.get()); assertNoOtherWrites();
+    }
+
+    @Test public void recreatingWithThePromptOpenClosesItWithoutCompletingAnyWorkout() {
+        workouts.seedPlan(); launchCoach(); JsonObject before = workouts.current.get().deepCopy();
+        openCompletion(611); AtomicReference<View> previousSurface = new AtomicReference<>();
+        onView(withTagValue(is((Object) "workout-completion-dialog"))).inRoot(isDialog()).check((view, error) -> {
+            if (error != null) throw error; previousSurface.set(view); assertTrue(view.isAttachedToWindow());
+        });
+        scenario.recreate();
+        await(state -> !state.workoutBusy && !state.loading && state.workoutPlans != null);
+        main(() -> assertFalse("The old activity must not retain its dialog window", previousSurface.get().isAttachedToWindow()));
+        onView(withTagValue(is((Object) "workout-completion-dialog"))).check(doesNotExist());
+        assertEquals(before, workouts.current.get()); assertEquals(0, workouts.completes.get());
+        assertEquals(0, workouts.creates.get()); assertNoOtherWrites();
     }
 
     @Test public void serverFailureLeavesItemUncheckedAndOffersAnExplicitRefresh() {
@@ -286,7 +388,60 @@ public final class WorkoutPlanJourneyTest {
         await(state -> state.chatOpen && !state.chatLoading && state.messages.size() == 2);
     }
     private void clickCreate() { scenario.onActivity(activity -> root(activity).findViewWithTag("chat-create-workout-plan").performClick()); }
-    private void complete(long item) { scenario.onActivity(activity -> root(activity).findViewWithTag("workout-complete-" + item).performClick()); }
+    private void openCompletion(long item) { scenario.onActivity(activity -> root(activity).findViewWithTag("workout-complete-" + item).performClick()); }
+    private void confirmCompletion() { onView(withTagValue(is((Object) "workout-completion-confirm"))).inRoot(isDialog()).perform(click()); }
+    private void complete(long item) { openCompletion(item); assertEquals("Only confirmation may send a completion", 0, workouts.completes.get()); confirmCompletion(); }
+
+    private static final class Viewport {
+        final long item; final int top, scrollY;
+        Viewport(long item, int top, int scrollY) { this.item = item; this.top = top; this.scrollY = scrollY; }
+    }
+    private Viewport placeWorkoutInViewport(long item) {
+        onView(withTagValue(is((Object) ("workout-complete-" + item)))).perform(scrollTo());
+        scenario.onActivity(activity -> {
+            View row = root(activity).findViewWithTag("workout-item-" + item); ScrollView viewport = parentScroll(row);
+            int[] rowPoint = new int[2], viewportPoint = new int[2]; row.getLocationOnScreen(rowPoint); viewport.getLocationOnScreen(viewportPoint);
+            viewport.scrollTo(0, viewport.getScrollY() + rowPoint[1] - viewportPoint[1] - viewport.getHeight() / 3);
+        });
+        settle(); AtomicReference<Viewport> result = new AtomicReference<>();
+        scenario.onActivity(activity -> {
+            View row = root(activity).findViewWithTag("workout-item-" + item); ScrollView viewport = parentScroll(row); int[] point = new int[2]; row.getLocationOnScreen(point);
+            assertTrue("Fixture must start well below the top of coach home", viewport.getScrollY() > DesignUi.dp(activity, 80));
+            assertTrue(visible(row).height() > 0); result.set(new Viewport(item, point[1], viewport.getScrollY()));
+        }); return result.get();
+    }
+    private void assertViewportStable(Viewport before) {
+        // Include posted layout restores and the subsequent daily-record/calendar read renders.
+        for (int sample = 0; sample < 4; sample++) {
+            settle(); scenario.onActivity(activity -> {
+                View row = root(activity).findViewWithTag("workout-item-" + before.item); assertNotNull(row);
+                ScrollView viewport = parentScroll(row); int[] point = new int[2]; row.getLocationOnScreen(point);
+                assertEquals("Selected workout must not jump when the card is rebuilt", before.top, point[1], DesignUi.dp(activity, 8));
+                assertTrue("Checking a workout must not reset the coach scroll to the top", viewport.getScrollY() > DesignUi.dp(activity, 80));
+                assertTrue(visible(row).height() > 0);
+            });
+        }
+    }
+    private static ScrollView parentScroll(View view) {
+        for (ViewParent parent = view.getParent(); parent != null; parent = parent.getParent()) if (parent instanceof ScrollView) return (ScrollView) parent;
+        throw new AssertionError("Workout row must belong to the coach viewport");
+    }
+    private static Rect visible(View view) { Rect bounds = new Rect(); assertNotNull(view); assertTrue(view.getGlobalVisibleRect(bounds)); return bounds; }
+    private static void settle() { SystemClock.sleep(100); InstrumentationRegistry.getInstrumentation().waitForIdleSync(); }
+    private static void touch(float x, float y) {
+        long down = SystemClock.uptimeMillis(); inject(down, MotionEvent.ACTION_DOWN, x, y); SystemClock.sleep(60); inject(down, MotionEvent.ACTION_UP, x, y);
+    }
+    private static void inject(long down, int action, float x, float y) {
+        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0); event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try { assertTrue(InstrumentationRegistry.getInstrumentation().getUiAutomation().injectInputEvent(event, true)); } finally { event.recycle(); }
+    }
+    private static void captureIfRequested(String name) throws Exception {
+        if (!"true".equals(InstrumentationRegistry.getArguments().getString("workoutConfirmationScreenshots"))) return;
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext(); assertEquals("com.daniel.health.morrow.e2e", context.getPackageName());
+        Bitmap bitmap = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot(); assertNotNull(bitmap);
+        try (FileOutputStream output = new FileOutputStream(new File(context.getCacheDir(), name))) { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)); }
+        finally { bitmap.recycle(); }
+    }
     private void await(Predicate<LiveState> predicate) {
         AtomicBoolean done = new AtomicBoolean(); AtomicReference<String> debug = new AtomicReference<>(""); long deadline = SystemClock.uptimeMillis() + 10000;
         while (!done.get() && SystemClock.uptimeMillis() < deadline) {
@@ -311,8 +466,24 @@ public final class WorkoutPlanJourneyTest {
         view.layout(0, 0, view.getMeasuredWidth(), view.getMeasuredHeight());
     }
     private static void assertFits(View view) {
-        if (view instanceof TextView) { Layout layout = ((TextView) view).getLayout(); if (layout != null) for (int line = 0; line < layout.getLineCount(); line++)
-            assertTrue("text overflow: " + ((TextView) view).getText(), layout.getLineWidth(line) <= layout.getWidth() + 2); }
+        if (view instanceof TextView) {
+            TextView text = (TextView) view; Layout layout = text.getLayout();
+            if (layout != null) for (int line = 0; line < layout.getLineCount(); line++) {
+                int start = layout.getLineStart(line), visibleEnd = layout.getLineVisibleEnd(line), end = layout.getLineEnd(line);
+                String diagnostic = "text overflow: " + text.getText() + "; line=" + line
+                        + ", fullWidth=" + layout.getLineWidth(line) + ", visibleWidth=" + layout.getLineMax(line)
+                        + ", layoutWidth=" + layout.getWidth()
+                        + ", viewContentWidth=" + (text.getWidth() - text.getCompoundPaddingLeft() - text.getCompoundPaddingRight())
+                        + ", start=" + start + ", visibleEnd=" + visibleEnd + ", end=" + end
+                        + ", lineText=[" + text.getText().subSequence(start, end).toString().replace(" ", "[space]").replace("\n", "[newline]")
+                        + "], trailing=[" + text.getText().subSequence(visibleEnd, end).toString().replace(" ", "[space]").replace("\n", "[newline]") + "]";
+                // getLineWidth includes invisible trailing spaces (e.g. 650px for 638px of
+                // visible text in a 640px line). Check actual visible extent against both
+                // the layout and the view, without accepting clipped visible characters.
+                int available = Math.min(layout.getWidth(), text.getWidth() - text.getCompoundPaddingLeft() - text.getCompoundPaddingRight());
+                assertTrue(diagnostic, layout.getLineMax(line) <= available + 2);
+            }
+        }
         if (view instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) view).getChildCount(); index++) assertFits(((ViewGroup) view).getChildAt(index));
     }
     private static void capture(View view, String name) {
@@ -327,12 +498,29 @@ public final class WorkoutPlanJourneyTest {
         final CoachHomeFixture home; final LocalDate day = LocalDate.now(ZoneId.of("Asia/Seoul"));
         final AtomicReference<JsonObject> current = new AtomicReference<>(collection(day, false));
         final AtomicReference<JsonObject> lastCreate = new AtomicReference<>(), lastComplete = new AtomicReference<>();
+        final AtomicReference<String> lastCompletePath = new AtomicReference<>();
         final AtomicInteger gets = new AtomicInteger(), creates = new AtomicInteger(), completes = new AtomicInteger(), unexpectedWrites = new AtomicInteger();
         final AtomicInteger dailyGets = new AtomicInteger(), calendarGets = new AtomicInteger();
         final AtomicBoolean hold = new AtomicBoolean(); final CountDownLatch started = new CountDownLatch(1), released = new CountDownLatch(1);
         volatile int completeFailure; volatile boolean malformedCompletion, textOnly, failAfterApplying;
         WorkoutFixture(CoachHomeFixture home) { this.home = home; }
         void seedPlan() { current.set(collection(day, true)); }
+        void seedLongPlan() {
+            seedPlan(); JsonObject value = current.get().deepCopy(), plan = value.getAsJsonArray("plans").get(0).getAsJsonObject(); JsonArray items = plan.getAsJsonArray("items");
+            for (int index = 2; index < 5; index++) {
+                JsonObject item = items.get(1).getAsJsonObject().deepCopy(); item.addProperty("id", 611 + index); item.addProperty("exerciseMasterId", 91 + index);
+                item.addProperty("name", "합성 운동 " + (index + 1)); items.add(item);
+            }
+            plan.addProperty("totalCount", items.size()); plan.addProperty("totalMinutes", 85);
+            // Keep each plan inside the production five-item contract while leaving enough
+            // content below the selected row to distinguish a jump from unavoidable end clamping.
+            JsonObject another = plan.deepCopy(); another.addProperty("id", 62); another.addProperty("sourceMessageId", 13);
+            another.addProperty("title", "추가 합성 운동");
+            for (JsonElement row : another.getAsJsonArray("items")) {
+                JsonObject item = row.getAsJsonObject(); item.addProperty("id", item.get("id").getAsLong() + 10);
+            }
+            value.getAsJsonArray("plans").add(another); current.set(value);
+        }
         void release() { released.countDown(); }
         JsonObject presentation() {
             JsonObject value = new JsonObject(); value.addProperty("version", 1); JsonArray blocks = new JsonArray(); JsonObject block = new JsonObject();
@@ -353,7 +541,7 @@ public final class WorkoutPlanJourneyTest {
                 }
             }
             if (path.matches("/api/members/17/workout-plans/61/items/(611|612)/complete") && "POST".equals(method)) {
-                completes.incrementAndGet(); JsonObject payload = JsonParser.parseString(request.getBody().readUtf8()).getAsJsonObject(); lastComplete.set(payload);
+                completes.incrementAndGet(); lastCompletePath.set(path); JsonObject payload = JsonParser.parseString(request.getBody().readUtf8()).getAsJsonObject(); lastComplete.set(payload);
                 if (payload.size() != 1 || !day.toString().equals(payload.get("date").getAsString())) return error(400, "INVALID_COMPLETE");
                 if (hold.get()) { started.countDown(); try { if (!released.await(30, TimeUnit.SECONDS)) return error(503, "SYNTHETIC_WAIT"); } catch (InterruptedException error) { Thread.currentThread().interrupt(); return error(503, "SYNTHETIC_WAIT"); } }
                 if (completeFailure != 0) return error(completeFailure, completeFailure == 422 ? "EXERCISE_WEIGHT_REQUIRED" : "SYNTHETIC_FAILURE");
