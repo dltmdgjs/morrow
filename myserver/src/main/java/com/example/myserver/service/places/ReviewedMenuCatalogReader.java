@@ -33,6 +33,7 @@ import java.util.Set;
 /** Offline validation and projection only. No Spring context, database, credentials or provider requests. */
 public final class ReviewedMenuCatalogReader {
     private static final int MAX_BYTES = 4 * 1024 * 1024;
+    private static final String MENU_FACTS = "MENU_FACTS", BRANCH_FACTS = "BRANCH_FACTS";
     private ReviewedMenuCatalogReader() {}
 
     public static Result read(Path path, Clock clock) {
@@ -74,7 +75,7 @@ public final class ReviewedMenuCatalogReader {
 
     private static Result validate(ReviewedMenuCatalogDocument document, Clock clock, String hash, boolean developmentPreview) {
         LocalDate today = LocalDate.now(clock);
-        if (document == null || document.schemaVersion() != 1
+        if (document == null || !(document.schemaVersion() == 1 || document.schemaVersion() == 2)
                 || document.catalogVersion() == null || !document.catalogVersion().matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,79}"))
             fail("unsupported schemaVersion or invalid catalogVersion");
         requireList(document.allowedSourceHosts(), 100, "allowedSourceHosts");
@@ -96,6 +97,17 @@ public final class ReviewedMenuCatalogReader {
             state(source.publicAccessibility(), Set.of("PUBLIC", "UNKNOWN", "RESTRICTED"), "publicAccessibility");
             state(source.useApproval(), Set.of("PENDING", "APPROVED", "BLOCKED"), "useApproval");
             dates(source.checkedAt(), source.expiresAt(), today);
+            var review = source.factsOnlyReview();
+            if (review != null) {
+                if (document.schemaVersion() != 2) fail("facts-only review requires schemaVersion 2");
+                if (!"PUBLIC_FACTUAL_INFORMATION".equals(review.basis()) || !identifier(review.reviewId(), 80)
+                        || !label(review.rationale(), 300)) fail("facts-only review basis, id or rationale");
+                requireList(review.scopes(), 2, "facts-only review scopes");
+                if (review.scopes().isEmpty() || new HashSet<>(review.scopes()).size() != review.scopes().size()
+                        || review.scopes().stream().anyMatch(scope -> !MENU_FACTS.equals(scope) && !BRANCH_FACTS.equals(scope)))
+                    fail("unsupported or duplicate facts-only review scope");
+                dates(review.checkedAt(), review.expiresAt(), today);
+            }
         }
         Map<String, ReviewedMenuCatalogDocument.Brand> brands = new LinkedHashMap<>();
         for (var brand : document.brands()) {
@@ -163,12 +175,23 @@ public final class ReviewedMenuCatalogReader {
                 if (menuReason(menu, sources, today, developmentPreview) != null) continue;
                 Source saleSource = sources.get(menu.sourceId());
                 Source nutritionSource = menu.nutritionSourceId() == null ? null : sources.get(menu.nutritionSourceId());
-                var evidence = menuSources(menu, sources);
-                evidence.addAll(branchSources(branch, sources));
+                var menuEvidence = menuSources(menu, sources);
+                var branchEvidence = branchSources(branch, sources);
+                var evidence = new ArrayList<>(menuEvidence); evidence.addAll(branchEvidence);
+                boolean preview = developmentPreview && (unreviewedPending(menuEvidence, MENU_FACTS, today)
+                        || unreviewedPending(branchEvidence, BRANCH_FACTS, today));
+                boolean factsOnly = menuEvidence.stream().anyMatch(source -> usesFactsReview(source, MENU_FACTS, today))
+                        || branchEvidence.stream().anyMatch(source -> usesFactsReview(source, BRANCH_FACTS, today));
                 LocalDate checked = max(branch.checkedAt(), menu.checkedAt());
                 LocalDate expiry = min(branch.expiresAt(), menu.expiresAt());
                 for (Source source : evidence) {
                     checked = max(checked, source.checkedAt()); expiry = min(expiry, source.expiresAt());
+                }
+                for (var role : List.of(new RoleEvidence(menuEvidence, MENU_FACTS), new RoleEvidence(branchEvidence, BRANCH_FACTS))) {
+                    for (Source source : role.sources()) if (usesFactsReview(source, role.scope(), today)) {
+                        checked = max(checked, source.factsOnlyReview().checkedAt());
+                        expiry = min(expiry, source.factsOnlyReview().expiresAt());
+                    }
                 }
                 if (expiry.isBefore(checked)) continue; // Independently current facts must also share a valid evidence interval.
                 if (projected.size() >= OfficialMenuCatalogLimits.MAX_PROJECTED_ENTRIES)
@@ -176,20 +199,25 @@ public final class ReviewedMenuCatalogReader {
                 projected.add(new Entry(branch.placeId(), menu.id(), menu.name(), blankToNull(menu.portion()), saleSource.url(),
                         checked, expiry, menu.calories(), menu.carbohydrate(), menu.protein(), menu.fat(), menu.portionStatus(),
                         nutritionSource == null ? null : nutritionSource.url(),
-                        developmentPreview && evidence.stream().anyMatch(source -> "PENDING".equals(source.useApproval()))));
+                        preview, preview ? "DEVELOPMENT_PREVIEW" : factsOnly ? "PUBLIC_FACTS_ONLY" : "APPROVED_SOURCE"));
             }
             if (projected.size() > before) activeBranches++;
             else heldBranchReasons.merge("NO_ELIGIBLE_MENU", 1, Integer::sum);
         }
         Map<String, Integer> heldMenuReasons = new LinkedHashMap<>();
         List<BrandReport> brandReports = new ArrayList<>();
-        int eligibleMenus = 0, expiredMenus = 0;
+        int eligibleMenus = 0, expiredMenus = 0, factsOnlyMenus = 0;
         for (var brand : brands.values()) {
             int total = 0, eligible = 0, expired = 0, held = 0, branchesForBrand = 0, exact = 0;
             for (Menu menu : document.menus()) if (brand.id().equals(menu.brandId())) {
                 total++;
                 String reason = menuReason(menu, sources, today, developmentPreview);
-                if (reason == null) { eligible++; eligibleMenus++; }
+                if (reason == null) {
+                    eligible++; eligibleMenus++;
+                    var evidence = menuSources(menu, sources);
+                    if (!unreviewedPending(evidence, MENU_FACTS, today)
+                            && evidence.stream().anyMatch(source -> usesFactsReview(source, MENU_FACTS, today))) factsOnlyMenus++;
+                }
                 else {
                     heldMenuReasons.merge(reason, 1, Integer::sum);
                     if ("EXPIRED".equals(reason)) { expired++; expiredMenus++; } else held++;
@@ -204,7 +232,11 @@ public final class ReviewedMenuCatalogReader {
         ValidationReport report = new ValidationReport(true, document.schemaVersion(), document.catalogVersion(), today, hash,
                 document.sources().size(), document.brands().size(), document.menus().size(), eligibleMenus,
                 document.menus().size() - eligibleMenus - expiredMenus, expiredMenus, document.branches().size(), verifiedBranches,
-                activeBranches, projected.size(), orderedSnapshot(heldMenuReasons), orderedSnapshot(heldBranchReasons), List.copyOf(brandReports));
+                activeBranches, projected.size(), orderedSnapshot(heldMenuReasons), orderedSnapshot(heldBranchReasons), List.copyOf(brandReports),
+                (int) document.sources().stream().filter(source -> "APPROVED".equals(source.useApproval())).count(),
+                (int) document.sources().stream().filter(source -> usesFactsReview(source, MENU_FACTS, today)
+                        || usesFactsReview(source, BRANCH_FACTS, today)).count(), factsOnlyMenus,
+                (int) projected.stream().filter(entry -> "PUBLIC_FACTS_ONLY".equals(entry.useBasis())).count());
         return new Result(document, List.copyOf(projected), Set.copyOf(reservedIdentities), report);
     }
 
@@ -213,7 +245,8 @@ public final class ReviewedMenuCatalogReader {
         if (!current(menu.checkedAt(), menu.expiresAt(), today)
                 || evidence.stream().anyMatch(source -> !current(source.checkedAt(), source.expiresAt(), today))) return "EXPIRED";
         if (!"VERIFIED".equals(menu.verificationStatus())) return "MENU_UNVERIFIED";
-        if (evidence.stream().anyMatch(source -> !allowed(source, developmentPreview))) return "SOURCE_NOT_APPROVED";
+        if (evidence.stream().anyMatch(source -> factReviewExpired(source, MENU_FACTS, today))) return "FACT_REVIEW_EXPIRED";
+        if (evidence.stream().anyMatch(source -> !allowed(source, MENU_FACTS, today, developmentPreview))) return "SOURCE_NOT_APPROVED";
         return null;
     }
     private static ArrayList<Source> menuSources(Menu menu, Map<String, Source> sources) {
@@ -232,13 +265,30 @@ public final class ReviewedMenuCatalogReader {
         if (!current(branch.checkedAt(), branch.expiresAt(), today)
                 || evidence.stream().anyMatch(source -> !current(source.checkedAt(), source.expiresAt(), today))) return "EXPIRED";
         if (!"VERIFIED".equals(branch.verificationStatus()) || branch.placeId() == null) return "BRANCH_UNVERIFIED";
-        if (evidence.stream().anyMatch(source -> !allowed(source, developmentPreview))) return "SOURCE_NOT_APPROVED";
+        if (evidence.stream().anyMatch(source -> factReviewExpired(source, BRANCH_FACTS, today))) return "FACT_REVIEW_EXPIRED";
+        if (evidence.stream().anyMatch(source -> !allowed(source, BRANCH_FACTS, today, developmentPreview))) return "SOURCE_NOT_APPROVED";
         return null;
     }
-    private static boolean allowed(Source source, boolean developmentPreview) {
-        return "PUBLIC".equals(source.publicAccessibility())
-                && ("APPROVED".equals(source.useApproval()) || developmentPreview && "PENDING".equals(source.useApproval()));
+    private static boolean allowed(Source source, String scope, LocalDate today, boolean developmentPreview) {
+        if (!"PUBLIC".equals(source.publicAccessibility()) || "BLOCKED".equals(source.useApproval())) return false;
+        if ("APPROVED".equals(source.useApproval())) return true;
+        if (factReviewExpired(source, scope, today)) return false;
+        return usesFactsReview(source, scope, today) || developmentPreview && "PENDING".equals(source.useApproval());
     }
+    private static boolean usesFactsReview(Source source, String scope, LocalDate today) {
+        var review = source.factsOnlyReview();
+        return "PUBLIC".equals(source.publicAccessibility()) && "PENDING".equals(source.useApproval()) && review != null
+                && review.scopes().contains(scope) && current(review.checkedAt(), review.expiresAt(), today);
+    }
+    private static boolean factReviewExpired(Source source, String scope, LocalDate today) {
+        var review = source.factsOnlyReview();
+        return "PENDING".equals(source.useApproval()) && review != null && review.scopes().contains(scope)
+                && !current(review.checkedAt(), review.expiresAt(), today);
+    }
+    private static boolean unreviewedPending(List<Source> sources, String scope, LocalDate today) {
+        return sources.stream().anyMatch(source -> "PENDING".equals(source.useApproval()) && !usesFactsReview(source, scope, today));
+    }
+    private record RoleEvidence(List<Source> sources, String scope) {}
     private static boolean current(LocalDate checked, LocalDate expiry, LocalDate today) { return !today.isBefore(checked) && !today.isAfter(expiry); }
     private static LocalDate min(LocalDate... dates) { return java.util.Arrays.stream(dates).min(LocalDate::compareTo).orElseThrow(); }
     private static LocalDate max(LocalDate... dates) { return java.util.Arrays.stream(dates).max(LocalDate::compareTo).orElseThrow(); }
@@ -284,5 +334,6 @@ public final class ReviewedMenuCatalogReader {
                                    int sourceCount, int brandCount, int collectedMenuCount, int eligibleMenuCount, int heldMenuCount,
                                    int expiredMenuCount, int collectedBranchCount, int verifiedIdentityBranchCount, int activeBranchCount,
                                    int activePlaceMenuEntryCount, Map<String, Integer> heldMenuReasons, Map<String, Integer> heldBranchReasons,
-                                   List<BrandReport> brands) {}
+                                   List<BrandReport> brands, int approvedSourceCount, int factsOnlyReviewedSourceCount,
+                                   int factsOnlyEligibleMenuCount, int factsOnlyActivePlaceMenuEntryCount) {}
 }

@@ -279,8 +279,8 @@ public class DiningRecommendationRanker {
         boolean anyNutrition = menu.calories() != null || menu.carbohydrate() != null || menu.protein() != null || menu.fat() != null;
         return new MenuRecommendation(menu.menuId(), menu.name(), menu.portion(), menu.calories(), menu.carbohydrate(),
                 menu.protein(), menu.fat(), complete ? "SOURCE_REPORTED" : anyNutrition ? "PARTIAL" : "UNAVAILABLE",
-                menu.sourceUrl(), menu.checkedAt(), menu.expiresAt(), List.copyOf(reasons), menu.portionStatus(),
-                menu.nutritionSourceUrl(), menu.developmentPreview(), OfficialMenuCatalog.comparisonRef(menu));
+                menu.sourceUrl(), menu.checkedAt(), menu.expiresAt(), "PUBLIC_FACTS_ONLY".equals(menu.useBasis()) ? List.of() : List.copyOf(reasons), menu.portionStatus(),
+                menu.nutritionSourceUrl(), menu.developmentPreview(), OfficialMenuCatalog.comparisonRef(menu), menu.useBasis());
     }
 
     public NearbyRecommendationsResponse rank(NearbyRestaurantsResponse places, Personalization context) {
@@ -374,8 +374,8 @@ public class DiningRecommendationRanker {
         } else reasons.add("저장 목표, 공식 열량 또는 제공량 기준이 확인되지 않아 개인화 순위 비교 없이 공식 메뉴 정보만 보여드려요.");
         return new RankedMenu(new MenuRecommendation(menu.menuId(), menu.name(), menu.portion(), menu.calories(),
                 menu.carbohydrate(), menu.protein(), menu.fat(), complete ? "SOURCE_REPORTED" : anyNutrition ? "PARTIAL" : "UNAVAILABLE",
-                menu.sourceUrl(), menu.checkedAt(), menu.expiresAt(), List.copyOf(reasons), menu.portionStatus(), menu.nutritionSourceUrl(),
-                menu.developmentPreview()), score);
+                menu.sourceUrl(), menu.checkedAt(), menu.expiresAt(), "PUBLIC_FACTS_ONLY".equals(menu.useBasis()) ? List.of() : List.copyOf(reasons), menu.portionStatus(), menu.nutritionSourceUrl(),
+                menu.developmentPreview(), null, menu.useBasis()), score);
     }
 
     private static double[] observedMacros(Personalization context) {

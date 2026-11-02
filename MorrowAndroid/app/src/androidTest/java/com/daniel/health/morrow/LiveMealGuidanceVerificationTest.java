@@ -181,6 +181,17 @@ public final class LiveMealGuidanceVerificationTest {
             report.addProperty("recentHealthRecordsUnchanged", true);
             passed = true;
         } finally {
+            // Provider failures must not skip preservation checks. Never export identities,
+            // tokens, records or their fingerprints; report only the comparison results.
+            try {
+                report.addProperty("sameAccountAndSession", session.getAsBoolean() && before.sameSession(readOnlyIdentity()));
+                report.addProperty("locationConsentPreserved", new NearbyLocationConsent(context).isGranted());
+                report.addProperty("manualMenuComparisonConsentPreserved", manualConsent == api.hasMenuComparisonConsent());
+                report.addProperty("recentHealthRecordsUnchanged", recordFingerprint.equals(recordFingerprint()));
+                report.addProperty("preservationChecksCompleted", true);
+            } catch (Exception unavailable) {
+                report.addProperty("preservationChecksCompleted", false);
+            }
             report.addProperty("passed", passed);
             report.addProperty("lastCheckpoint", checkpoint);
             report.addProperty("unrelatedMainOrLiveOpened", unrelatedActivity.get());
@@ -381,7 +392,7 @@ public final class LiveMealGuidanceVerificationTest {
     }
     private static final class Snapshot {
         final String stage, guidanceStatus, ranking, menuStatus;
-        final int revision, radiusMeters, restaurantCount, relatedCount, tipCount;
+        final int revision, radiusMeters, restaurantCount, relatedCount, tipCount, publicFactsMenuCount;
         final boolean relatedComplete;
         final List<String> directionIds = new ArrayList<>();
         Snapshot(NearbyRestaurantsActivity.NearbyState value) {
@@ -397,11 +408,16 @@ public final class LiveMealGuidanceVerificationTest {
                 related++; tips += place.orderingTips.size(); complete &= !place.orderingTips.isEmpty() && !place.recommendationReasons.isEmpty();
             }
             relatedCount = related; tipCount = tips; relatedComplete = complete;
+            int facts = 0;
+            for (NearbyRestaurantsActivity.Place place : value.result.places)
+                for (NearbyRestaurantsActivity.Menu menu : place.menus) if (menu.publicFactsOnly()) facts++;
+            publicFactsMenuCount = facts;
         }
         JsonObject safeReport(String action) {
             JsonObject result = new JsonObject(); result.addProperty("action", action); result.addProperty("stage", stage);
             result.addProperty("guidanceStatus", guidanceStatus); result.addProperty("ranking", ranking);
             result.addProperty("menuPersonalizationStatus", menuStatus);
+            result.addProperty("publicFactsMenuCount", publicFactsMenuCount);
             result.addProperty("radiusMeters", radiusMeters);
             result.addProperty("restaurantCount", restaurantCount); result.addProperty("relatedTypeCount", relatedCount); result.addProperty("orderingTipCount", tipCount);
             JsonArray ids = new JsonArray(); for (String id : directionIds) ids.add(id); result.add("directionIds", ids); return result;

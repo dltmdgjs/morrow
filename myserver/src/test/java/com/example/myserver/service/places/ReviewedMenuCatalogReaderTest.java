@@ -286,7 +286,7 @@ class ReviewedMenuCatalogReaderTest {
         for (String amount : List.of("-1", "10000.001", "1.0001")) assertInvalid(document(source("PENDING", TODAY), menu("KNOWN", "1 unit", "PER_PORTION", amount, null), branch("PENDING", null, TODAY)));
         assertInvalid(document(source("AUTO_APPROVED", TODAY), base, branch("PENDING", null, TODAY)));
         var good = document(source("PENDING", TODAY), base, branch("PENDING", null, TODAY));
-        assertInvalid(new ReviewedMenuCatalogDocument(2, good.catalogVersion(), good.allowedSourceHosts(), good.sources(), good.brands(), good.menus(), good.branches()));
+        assertInvalid(new ReviewedMenuCatalogDocument(3, good.catalogVersion(), good.allowedSourceHosts(), good.sources(), good.brands(), good.menus(), good.branches()));
     }
 
     @Test void repeatValidationHasIdenticalHashAndPreviousVersionCanBeLoadedWithoutState() throws Exception {

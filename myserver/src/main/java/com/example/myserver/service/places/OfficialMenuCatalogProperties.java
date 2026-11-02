@@ -27,11 +27,19 @@ public class OfficialMenuCatalogProperties {
     public record Entry(String placeId, String menuId, String name, String portion, String sourceUrl,
                         LocalDate checkedAt, LocalDate expiresAt, BigDecimal calories,
                         BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat,
-                        String portionStatus, String nutritionSourceUrl, boolean developmentPreview) {
+                        String portionStatus, String nutritionSourceUrl, boolean developmentPreview, String useBasis) {
         public Entry {
             if (portionStatus == null) portionStatus = "KNOWN";
+            if (useBasis == null) useBasis = developmentPreview ? "DEVELOPMENT_PREVIEW" : "APPROVED_SOURCE";
             if (nutritionSourceUrl == null && (calories != null || carbohydrate != null || protein != null || fat != null))
                 nutritionSourceUrl = sourceUrl;
+        }
+        public Entry(String placeId, String menuId, String name, String portion, String sourceUrl,
+                LocalDate checkedAt, LocalDate expiresAt, BigDecimal calories,
+                BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat,
+                String portionStatus, String nutritionSourceUrl, boolean developmentPreview) {
+            this(placeId, menuId, name, portion, sourceUrl, checkedAt, expiresAt, calories,
+                    carbohydrate, protein, fat, portionStatus, nutritionSourceUrl, developmentPreview, null);
         }
         /** Existing reviewed-entry callers remain strict and never acquire a preview marker implicitly. */
         public Entry(String placeId, String menuId, String name, String portion, String sourceUrl,
