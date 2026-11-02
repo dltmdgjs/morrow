@@ -345,7 +345,7 @@ public final class CommunityFeedDropdownTest {
             position.topMargin = DesignUi.dp(activity, 140); root.addView(container, position);
             filter = new CommunityFeedFilter(context, allowed::get, selected::add);
             category=CommunityFeedFilter.categories(context,allowed::get,categories::add);
-            if(paired){LinearLayout row=DesignUi.row(context);row.addView(filter,new LinearLayout.LayoutParams(0,-2,1));category.setPadding(DesignUi.dp(context,8),0,DesignUi.dp(context,8),0);row.addView(category,new LinearLayout.LayoutParams(DesignUi.dp(context,88),-2));View refresh=new View(context);refresh.setContentDescription("새로고침 자리");row.addView(refresh,new LinearLayout.LayoutParams(DesignUi.dp(context,48),DesignUi.dp(context,48)));container.addView(row,new LinearLayout.LayoutParams(-1,-2));}
+            if(paired){LinearLayout row=DesignUi.row(context);row.addView(filter,new LinearLayout.LayoutParams(0,-2,1));category.setPadding(DesignUi.dp(context,8),0,DesignUi.dp(context,8),0);row.addView(category,new LinearLayout.LayoutParams(DesignUi.dp(context,88),-2));container.addView(row,new LinearLayout.LayoutParams(-1,-2));}
             else container.addView(filter, new LinearLayout.LayoutParams(-1, -2));
             TextView blank = DesignUi.text(context, "선택한 목록의 글이 표시됩니다.", 13, DesignUi.MUTED, false); blank.setGravity(Gravity.CENTER);
             FrameLayout.LayoutParams bottom = new FrameLayout.LayoutParams(-1, DesignUi.dp(activity, 48), Gravity.BOTTOM);

@@ -52,6 +52,7 @@ final class CommunitySocialView extends LinearLayout {
     private final BooleanSupplier session;
     private final Host host;
     private final ScrollView scroll;
+    private final CommunityScrollPane scrollPane;
     private final LinearLayout body;
     private final Set<Popup> popups=new LinkedHashSet<>();
     private final List<Call<?>> reads=new ArrayList<>(),writes=new ArrayList<>();
@@ -68,8 +69,8 @@ final class CommunitySocialView extends LinearLayout {
     CommunitySocialView(AppCompatActivity activity,CommunityGateway gateway,Host host){
         super(activity);this.activity=activity;this.gateway=gateway;this.host=host;session=gateway.sessionValidity();
         setOrientation(VERTICAL);setBackgroundColor(BG);setTag("community-social");
-        scroll=new ScrollView(activity);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);scroll.setTag("community-social-scroll");
-        body=column(activity);body.setPadding(d(20),d(4),d(20),d(28));scroll.addView(body);addView(scroll,new LayoutParams(-1,-1));
+        scrollPane=new CommunityScrollPane(activity,"community-social",()->valid()&&shown,this::refresh);scroll=scrollPane.scroll();
+        body=column(activity);body.setPadding(d(20),d(4),d(20),d(80));scroll.addView(body);addView(scrollPane,new LayoutParams(-1,-1));
         scroll.setOnScrollChangeListener((v,x,y,ox,oy)->{if(shown&&"GROUPS".equals(page)&&body.getHeight()-y-scroll.getHeight()<d(180))more();});
         back=new OnBackPressedCallback(false){@Override public void handleOnBackPressed(){backToGroups();}};
         activity.getOnBackPressedDispatcher().addCallback(activity,back);
@@ -79,7 +80,7 @@ final class CommunitySocialView extends LinearLayout {
         updateBack();if(shown)refresh();
     }
     void visible(boolean value){
-        if(disposed)return;boolean changed=shown!=value;shown=value;updateBack();
+        if(disposed)return;boolean changed=shown!=value;shown=value;scrollPane.setActive(value);updateBack();
         if(!value){cancelReads();if(loadingMore){loadingMore=false;render();}return;}if(changed&&("CHALLENGES".equals(page)||loading||groupId==0&&groups.isEmpty()||groupId>0&&group==null))refresh();
         if(value&&!returnedPosts.isEmpty()){List<Long> returned=new ArrayList<>(returnedPosts);returnedPosts.clear();for(long postId:returned)refreshPost(postId);}
     }
@@ -101,7 +102,7 @@ final class CommunitySocialView extends LinearLayout {
         int revision=epoch;read(gateway.detail(postId,cb(value->{if(!current(revision))return;for(int i=0;i<posts.size();i++)if(id(posts.get(i))==postId){posts.set(i,value.deepCopy());renderGroup();return;}},failure->{if(!current(revision))return;if(failure.status==404){posts.removeIf(p->id(p)==postId);renderGroup();}else toast(failure.message);})));
     }
     void release(){
-        if(disposed)return;disposed=true;cancelReads();for(Call<?> call:writes)if(call!=null)call.cancel();writes.clear();
+        if(disposed)return;disposed=true;scrollPane.release();cancelReads();for(Call<?> call:writes)if(call!=null)call.cancel();writes.clear();
         for(Popup popup:new ArrayList<>(popups))popup.dismiss();popups.clear();groups.clear();posts.clear();returnedPosts.clear();pending.clear();group=challenges=null;back.remove();body.removeAllViews();
     }
     private boolean valid(){return !disposed&&session.getAsBoolean()&&host.active();}
@@ -121,8 +122,8 @@ final class CommunitySocialView extends LinearLayout {
         int revision=epoch;renderChallenges();read(gateway.challenges(cb(value->{if(!current(revision))return;challenges=value.deepCopy();loading=false;error="";renderChallenges();},failure->fail(revision,failure))));
     }
     private void renderChallenges(){
-        int y=scroll.getScrollY();body.removeAllViews();body.setTag("community-challenges-list");
-        LinearLayout top=row(activity);TextView title=t("이번 주, 함께 해요",20,INK,true);ViewCompat.setAccessibilityHeading(title,true);top.addView(title,weight());top.addView(icon("refresh","챌린지 새로고침","community-challenges-refresh",this::refresh));body.addView(top);
+        scrollPane.setBusy(loading||loadingMore);int y=scroll.getScrollY();body.removeAllViews();body.setTag("community-challenges-list");
+        LinearLayout top=row(activity);TextView title=t("이번 주, 함께 해요",20,INK,true);ViewCompat.setAccessibilityHeading(title,true);top.addView(title,weight());body.addView(top);
         if(challenges!=null)add(body,t(week(str(challenges,"weekStart"),str(challenges,"weekEnd")),12,MUTED,false),4);
         add(body,t("순위 없이, 내가 정한 실천에 집중해요.",13,MUTED,false),8);
         renderError();
@@ -147,7 +148,7 @@ final class CommunitySocialView extends LinearLayout {
         read(gateway.groups(groupView,null,before,20,cb(value->{if(!current(revision)||groupId>0)return;applyPage(value,"groups",groups,append,before);loading=loadingMore=false;renderGroups();},failure->fail(revision,failure))));
     }
     private void renderGroups(){
-        int y=scroll.getScrollY();body.removeAllViews();body.setTag("community-groups-list");LinearLayout title=row(activity);TextView heading=t("함께할 모임",20,INK,true);ViewCompat.setAccessibilityHeading(heading,true);title.addView(heading,weight());title.addView(icon("plus","모임 만들기","community-group-create",()->groupForm(null)));body.addView(title);
+        scrollPane.setBusy(loading||loadingMore);int y=scroll.getScrollY();body.removeAllViews();body.setTag("community-groups-list");LinearLayout title=row(activity);TextView heading=t("함께할 모임",20,INK,true);ViewCompat.setAccessibilityHeading(heading,true);title.addView(heading,weight());title.addView(icon("plus","모임 만들기","community-group-create",()->groupForm(null)));body.addView(title);
         SegmentControl filter=segmented(activity,new String[]{"전체","내 모임"},"MINE".equals(groupView)?1:0,index->{String nextView=new String[]{"ALL","MINE"}[index];if(nextView.equals(groupView))return;groupView=nextView;groups.clear();scroll.scrollTo(0,0);refresh();});filter.setTag("community-groups-filter");add(body,filter,10);
         add(body,t("공개 모임에서 식사와 운동 이야기를 나눠요.",12,MUTED,false),12);renderError();
         if(loading&&groups.isEmpty())add(body,t("모임을 불러오고 있어요",13,MUTED,false),20);
@@ -169,7 +170,7 @@ final class CommunitySocialView extends LinearLayout {
         cancelReads();groupId=0;group=null;posts.clear();next=listNext;hasMore=listHasMore;loading=loadingMore=false;error="";updateBack();renderGroups();restore(listY);if(groups.isEmpty())refresh();
     }
     private void renderGroup(){
-        int y=scroll.getScrollY();body.removeAllViews();body.setTag("community-group-detail");LinearLayout heading=row(activity);heading.addView(icon("back","모임 목록으로","community-group-back",this::backToGroups));TextView title=t(group==null?"모임":str(group,"name"),20,INK,true);ViewCompat.setAccessibilityHeading(title,true);heading.addView(title,weight());if(group!=null&&bool(group,"mine"))heading.addView(icon("more","모임 관리","community-group-manage",this::groupManagement));body.addView(heading);
+        scrollPane.setBusy(loading||loadingMore);int y=scroll.getScrollY();body.removeAllViews();body.setTag("community-group-detail");LinearLayout heading=row(activity);heading.addView(icon("back","모임 목록으로","community-group-back",this::backToGroups));TextView title=t(group==null?"모임":str(group,"name"),20,INK,true);ViewCompat.setAccessibilityHeading(title,true);heading.addView(title,weight());if(group!=null&&bool(group,"mine"))heading.addView(icon("more","모임 관리","community-group-manage",this::groupManagement));body.addView(heading);
         if(group==null){renderError();if(loading)add(body,t("모임을 불러오고 있어요",13,MUTED,false),18);restore(y);return;}
         LinearLayout intro=card();LinearLayout labels=row(activity);labels.addView(pill(topic(str(group,"topic"))));TextView members=t(integer(num(group,"memberCount"))+"명",12,MUTED,false);members.setGravity(Gravity.END);labels.addView(members,weight());intro.addView(labels);if(!str(group,"description").isEmpty())add(intro,t(str(group,"description"),14,INK,false),12);
         JsonObject owner=object(group,"owner");TextView ownerView=t("모임장 · "+str(owner,"nickname","사용자"),12,MUTED,false);ownerView.setMinimumHeight(d(40));click(ownerView,"모임장 프로필",()->showAuthor(id(owner)));add(intro,ownerView,6);
