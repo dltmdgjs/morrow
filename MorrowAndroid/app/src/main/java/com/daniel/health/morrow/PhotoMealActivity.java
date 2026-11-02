@@ -30,8 +30,10 @@ import com.daniel.health.morrow.data.FoodCatalogSelection;
 import com.daniel.health.morrow.data.FoodPhotoImage;
 import com.daniel.health.morrow.data.FoodPhotoReview;
 import com.daniel.health.morrow.remote.ApiError;
+import com.daniel.health.morrow.remote.CatalogSearch;
 import com.daniel.health.morrow.remote.HealthGateway;
 import com.daniel.health.morrow.ui.CalendarSheet;
+import com.daniel.health.morrow.ui.CatalogSearchResults;
 import com.daniel.health.morrow.ui.ChoiceSheet;
 import com.daniel.health.morrow.ui.ConfirmSheet;
 import com.daniel.health.morrow.ui.DesignUi;
@@ -67,8 +69,8 @@ public final class PhotoMealActivity extends AppCompatActivity {
     private ActionButton save;
     private BottomSheetDialog consentDialog, searchDialog, saveDialog, replacementDialog;
     private File replacementCapture;
-    private TextView searchStatus;
-    private ActionButton searchAction;
+    private CatalogSearch photoSearch;
+    private FoodPhotoReview.Item searchingItem;
     private final ActivityResultLauncher<String> gallery = registerForActivityResult(
             new ActivityResultContracts.GetContent(), uri -> {
                 if (state == null) return;
@@ -100,7 +102,6 @@ public final class PhotoMealActivity extends AppCompatActivity {
         state.changed.observe(this, ignored -> {
             if (state.done) { setResult(RESULT_OK); finish(); return; }
             render();
-            if (state.resultsReady) { state.resultsReady = false; showSearchResults(); }
         });
         getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() { back(); }
@@ -109,6 +110,11 @@ public final class PhotoMealActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         if (state != null && !state.validSession()) state.invalidateSession();
+    }
+    @Override protected void onStop() {
+        // Only this activity-scoped catalog read is cancelled; the retained photo draft stays intact.
+        dismissSearch();
+        super.onStop();
     }
     @Override protected void onDestroy() {
         if (consentDialog != null) consentDialog.dismiss();
@@ -120,6 +126,7 @@ public final class PhotoMealActivity extends AppCompatActivity {
     }
 
     private void render() {
+        if (searchDialog != null && (state.busy() || state.invalidSession || state.writeUncertain || !state.contains(searchingItem))) dismissSearch();
         int scroll = screen == null ? 0 : screen.scroll.getScrollY();
         screen = DesignUi.screen(this); nutrition = null; save = null;
         LinearLayout page = screen.content;
@@ -184,8 +191,6 @@ public final class PhotoMealActivity extends AppCompatActivity {
             ActionButton check = button(this, "기록에서 확인하기", false, this::closeForRecordCheck);
             check.setTag("photo-check-records"); add(page, check, 8);
         }
-        if (searchStatus != null) searchStatus.setText(state.searching ? "검색하고 있어요…" : state.error);
-        if (searchAction != null) searchAction.setEnabled(!state.searching && !state.busy() && !state.invalidSession);
         screen.scroll.post(() -> screen.scroll.scrollTo(0, scroll));
     }
 
@@ -197,7 +202,7 @@ public final class PhotoMealActivity extends AppCompatActivity {
         name.setTag("photo-review-name-" + index); row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
         IconButton remove = new IconButton(this, "close", "음식 " + (index + 1) + " 삭제", () -> {
             if (state.busy() || state.writeUncertain) return;
-            state.cancelSearch(); dismissSearch(); state.review.items.remove(item); state.dirty = true; state.emit();
+            dismissSearch(); state.review.items.remove(item); state.dirty = true; state.emit();
         });
         remove.setTag("photo-review-remove-" + index); remove.setEnabled(!state.busy() && !state.writeUncertain);
         row.addView(remove, new LinearLayout.LayoutParams(dp(this, 48), dp(this, 48))); add(card, row, 0);
@@ -282,45 +287,73 @@ public final class PhotoMealActivity extends AppCompatActivity {
     }
     private void showSearch(FoodPhotoReview.Item item) {
         if (!state.contains(item) || !state.validSession() || state.busy() || state.writeUncertain) return;
-        dismissSearch(); state.cancelSearch();
+        dismissSearch();
         LinearLayout body = column(this); body.setPadding(dp(this, 24), dp(this, 20), dp(this, 24), dp(this, 36));
         body.setBackground(round(this, WHITE, 24, 0)); add(body, text(this, "음식 검색", 22, INK, true), 0);
         Field query = field(this, "음식 이름", "먹은 음식 검색", InputType.TYPE_CLASS_TEXT);
-        query.input.setTag("photo-search-query"); query.input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(150)});
+        query.input.setTag("photo-search-query"); query.input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(100)});
         if (!"직접 추가".equals(item.detectedName)) query.input.setText(item.detectedName);
         add(body, query.layout, 20);
-        searchAction = button(this, "검색", true, () -> {
-            if (state.searching) return;
-            state.search(api, item, query.value());
-        }); searchAction.setTag("photo-search-submit"); add(body, searchAction, 12);
-        searchStatus = text(this, "", 12, BLUE, false); searchStatus.setTag("photo-search-status"); add(body, searchStatus, 8);
-        add(body, text(this, "영양정보가 확인된 검색 항목을 선택합니다.", 12, MUTED, false), 10);
+        final int generation = state.generation;
+        BooleanSupplier active = () -> !isFinishing() && !isDestroyed() && state.generation == generation
+                && state.validSession() && state.contains(item) && !state.busy() && !state.writeUncertain;
+        CatalogSearchResults results = new CatalogSearchResults(this, "photo-search", true, chosen -> {
+            if (!active.getAsBoolean()) return;
+            JsonObject clean = FoodPhotoReview.validatedCandidate(chosen);
+            if (clean == null) return;
+            dismissSearch(); select(item, clean);
+        }, () -> { if (photoSearch != null) photoSearch.retry(); });
+        add(body, results, 12);
+        add(body, text(this, "영양정보가 확인된 음식을 선택해주세요.", 12, MUTED, false), 10);
         ScrollView wrapper = new ScrollView(this); wrapper.addView(body); wrapper.setVerticalScrollBarEnabled(false);
-        searchDialog = new BottomSheetDialog(this); searchDialog.setContentView(wrapper);
-        searchDialog.setOnDismissListener(ignored -> { state.cancelSearch(); searchStatus = null; searchAction = null; });
-        searchDialog.setOnShowListener(ignored -> {
-            searchDialog.getBehavior().setState(BottomSheetBehavior.STATE_EXPANDED); searchDialog.getBehavior().setSkipCollapsed(true);
-        }); searchDialog.show();
+        BottomSheetDialog dialog = new BottomSheetDialog(this); dialog.setContentView(wrapper);
+        searchDialog = dialog; searchingItem = item;
+        photoSearch = new CatalogSearch((task, delay) -> {
+            state.main.postDelayed(task, delay); return () -> state.main.removeCallbacks(task);
+        }, (keyword, callback) -> {
+            Call<?> call = api.searchFoods(keyword, new HealthGateway.Callback<JsonArray>() {
+                public void onSuccess(JsonArray response) {
+                    if (response == null || response.size() > 100) { callback.onSuccess(null); return; }
+                    for (JsonElement value : response) {
+                        if (value == null || !value.isJsonObject()) { callback.onSuccess(null); return; }
+                    }
+                    JsonArray complete = new JsonArray();
+                    for (JsonElement value : response) {
+                        if (complete.size() >= 30) break;
+                        JsonObject clean = value.isJsonObject() ? FoodPhotoReview.validatedCandidate(value.getAsJsonObject()) : null;
+                        if (clean != null) complete.add(clean);
+                    }
+                    callback.onSuccess(complete);
+                }
+                public void onError(ApiError failure) { callback.onError(failure); }
+            });
+            return () -> { if (call != null) call.cancel(); };
+        }, state::validSession, snapshot -> {
+            if (searchDialog != dialog) return;
+            if (snapshot.unauthorized || !state.validSession()) { state.invalidateSession(); dismissSearch(); return; }
+            if (!active.getAsBoolean()) { dismissSearch(); return; }
+            results.update(snapshot, active.getAsBoolean());
+        });
+        query.input.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence value, int start, int count, int after) { }
+            public void onTextChanged(CharSequence value, int start, int before, int count) {
+                if (searchDialog == dialog && photoSearch != null) photoSearch.update(value.toString());
+            }
+            public void afterTextChanged(Editable value) { }
+        });
+        dialog.setOnDismissListener(ignored -> { if (searchDialog == dialog) dismissSearch(); });
+        dialog.setOnShowListener(ignored -> {
+            dialog.getBehavior().setState(BottomSheetBehavior.STATE_EXPANDED); dialog.getBehavior().setSkipCollapsed(true);
+        });
+        dialog.show();
+        // Opening a search is explicit; its detected-name prefill can now query without a second button.
+        photoSearch.update(query.value());
     }
     private void dismissSearch() {
-        if (searchDialog != null) { searchDialog.setOnDismissListener(null); searchDialog.dismiss(); searchDialog = null; }
-        searchStatus = null; searchAction = null;
-    }
-    private void showSearchResults() {
-        FoodPhotoReview.Item item = state.searchItem;
-        if (!state.contains(item) || !state.validSession()) return;
-        dismissSearch();
-        List<JsonObject> results = new ArrayList<>();
-        if (state.searchResults != null) for (JsonElement value : state.searchResults) {
-            if (results.size() == 30) break;
-            JsonObject clean = value.isJsonObject() ? FoodPhotoReview.validatedCandidate(value.getAsJsonObject()) : null;
-            if (clean != null) results.add(clean);
-        }
-        if (results.isEmpty()) {
-            ConfirmSheet.show(this, "선택할 음식이 없어요", "영양정보가 확인된 검색 결과가 없어요. 다른 검색어로 찾아주세요.", "다시 검색", "닫기", false, () -> showSearch(item)); return;
-        }
-        String[] labels = new String[results.size()]; for (int i = 0; i < labels.length; i++) labels[i] = FoodCatalogSelection.label(results.get(i));
-        ChoiceSheet.show(this, "검색 결과", "실제 먹은 음식과 기본 중량을 확인해주세요.", labels, -1, index -> select(item, results.get(index)));
+        CatalogSearch controller = photoSearch; photoSearch = null; searchingItem = null;
+        if (controller != null) controller.close();
+        BottomSheetDialog dialog = searchDialog; searchDialog = null;
+        if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); }
     }
     private void confirmSave() {
         if (!state.canSave()) return;
@@ -350,18 +383,16 @@ public final class PhotoMealActivity extends AppCompatActivity {
         final MutableLiveData<Integer> changed = new MutableLiveData<>(0);
         final ExecutorService worker = Executors.newSingleThreadExecutor();
         final Handler main = new Handler(Looper.getMainLooper());
-        boolean initialized, preparing, analyzing, saving, pickerPending, searching, resultsReady, done, invalidSession, writeUncertain, dirty, cleared;
-        int generation, searchGeneration;
+        boolean initialized, preparing, analyzing, saving, pickerPending, done, invalidSession, writeUncertain, dirty, cleared;
+        int generation;
         LocalDate date; String meal, error = "";
         File cache, capture;
         FoodPhotoImage.Prepared prepared;
         Bitmap thumbnail;
         FoodPhotoReview review;
-        FoodPhotoReview.Item searchItem;
-        JsonArray searchResults;
         JsonObject member;
         BooleanSupplier session;
-        Call<?> analyzeCall, saveCall, searchCall;
+        Call<?> analyzeCall, saveCall;
         void initialize(HealthGateway gateway, File cache, LocalDate date, String meal) {
             this.cache = cache; this.date = date; this.meal = meal; session = gateway.sessionValidity();
             JsonObject cached = gateway.currentMember(); member = cached == null ? null : cached.deepCopy(); initialized = true;
@@ -388,7 +419,7 @@ public final class PhotoMealActivity extends AppCompatActivity {
         }
         void prepare(ContentResolver resolver, Uri uri, File cameraSource) {
             if (busy() || writeUncertain || !validSession()) { discardCapture(cameraSource); return; }
-            generation++; cancelSearch();
+            generation++;
             // The just-captured source must survive until the background decoder has read it.
             if (capture == cameraSource) capture = null;
             disposePhoto(); capture = cameraSource; review = null;
@@ -415,7 +446,7 @@ public final class PhotoMealActivity extends AppCompatActivity {
         }
         void analyze(HealthGateway gateway) {
             if (busy() || writeUncertain || prepared == null || !validSession()) return;
-            cancelSearch(); int token = ++generation; analyzing = true; error = ""; emit();
+            int token = ++generation; analyzing = true; error = ""; emit();
             Call<?> issued = gateway.analyzeFoodPhoto(prepared.file, new HealthGateway.Callback<JsonObject>() {
                 public void onSuccess(JsonObject response) {
                     if (!active(token)) return;
@@ -431,33 +462,12 @@ public final class PhotoMealActivity extends AppCompatActivity {
             });
             if (active(token) && analyzing) analyzeCall = issued; else if (issued != null) issued.cancel();
         }
-        void cancelSearch() {
-            searchGeneration++; if (searchCall != null) searchCall.cancel(); searchCall = null;
-            searching = resultsReady = false; searchItem = null; searchResults = null;
-        }
-        void search(HealthGateway gateway, FoodPhotoReview.Item item, String query) {
-            if (!validSession() || !contains(item) || busy() || writeUncertain || searching) return;
-            if (query == null || query.trim().isEmpty()) { error = "음식 이름을 입력해주세요."; emit(); return; }
-            cancelSearch(); int request = searchGeneration; int token = generation;
-            searching = true; searchItem = item; error = ""; emit();
-            Call<?> issued = gateway.searchFoods(query, new HealthGateway.Callback<JsonArray>() {
-                public void onSuccess(JsonArray results) {
-                    if (!active(token) || request != searchGeneration || !contains(item)) return;
-                    searchCall = null; searching = false; searchResults = results; resultsReady = true; emit();
-                }
-                public void onError(ApiError failure) {
-                    if (!active(token) || request != searchGeneration) return;
-                    searchCall = null; searching = false; error = failure.message; emit();
-                }
-            });
-            if (active(token) && request == searchGeneration && searching) searchCall = issued; else if (issued != null) issued.cancel();
-        }
         void save(HealthGateway gateway) {
             if (!canSave()) return;
             JsonObject payload;
             try { payload = review.buildPayload(date, meal); }
             catch (IllegalArgumentException invalid) { error = invalid.getMessage(); emit(); return; }
-            cancelSearch(); int token = ++generation; int expected = review.items.size(); saving = true; error = ""; emit();
+            int token = ++generation; int expected = review.items.size(); saving = true; error = ""; emit();
             Call<?> issued = gateway.createFoodsFromMasterBatch(payload, new HealthGateway.Callback<JsonArray>() {
                 public void onSuccess(JsonArray result) {
                     if (!active(token)) return;
@@ -485,7 +495,7 @@ public final class PhotoMealActivity extends AppCompatActivity {
             writeUncertain = true; error = "저장 결과를 확인하지 못했어요. 다시 저장하지 말고 기록 화면에서 저장 여부를 확인해주세요.";
         }
         private void cancelCalls() {
-            cancelSearch(); if (analyzeCall != null) analyzeCall.cancel(); if (saveCall != null) saveCall.cancel(); analyzeCall = saveCall = null;
+            if (analyzeCall != null) analyzeCall.cancel(); if (saveCall != null) saveCall.cancel(); analyzeCall = saveCall = null;
         }
         @Override protected void onCleared() {
             cleared = true; generation++; cancelCalls(); worker.shutdownNow(); disposePhoto(); review = null; member = null;

@@ -243,9 +243,9 @@ public final class ConnectedJourneyTest {
         assertEquals(71.4, daily().getAsJsonObject("weight").get("weight").getAsDouble(), .001);
 
         clickText("운동 기록"); awaitActivity(RecordActivity.class);
-        fill("운동 검색", "걷기"); clickText("검색");
-        awaitView(withText("검색 결과 · 선택해주세요"));
-        onView(withTagValue(is("choice-index-0"))).inRoot(isDialog()).perform(click());
+        fill("운동 검색", "걷기");
+        awaitView(withTagValue(is((Object) "record-search-result-0")));
+        onView(withTagValue(is((Object) "record-search-result-0"))).perform(scrollTo(), click());
         fill("활동 시간 (분)", "20");
         awaitView(withText(containsString("계산에 사용한 체중")));
         clickText("기록 저장"); awaitActivity(LiveActivity.class);
