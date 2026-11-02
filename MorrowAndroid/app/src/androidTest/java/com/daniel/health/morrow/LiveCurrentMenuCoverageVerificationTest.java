@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.View;
@@ -49,6 +50,9 @@ import static com.daniel.health.morrow.LiveBoundMenuPersonalizationVerificationT
  * identity or actual on-site menu availability is inferred or claimed.
  * Optional comma-separated newlyAddedBrandIds require at least one actual personalized card
  * from that subset, and inspect every returned card in that subset, including discovery cards.
+ * Explicit requireNewBrandPersonalizedCard=false instead requires a factual new-brand menu
+ * card plus a personalized card from any reviewed brand. Actual new-brand selections remain
+ * separately reported and are never forced to satisfy a test.
  * Launches only Nearby, lets its normal GPS acquisition run, then changes the real radius bar to
  * 3 km once. Optional additionalRadiusMeters=100/300/500 checks a smaller real UI radius.
  * temporaryGpsScenario=true labels an externally human-approved temporary emulator fix; this
@@ -56,6 +60,10 @@ import static com.daniel.health.morrow.LiveBoundMenuPersonalizationVerificationT
  * The existing v2 and location agreements must already be valid. No synthetic transport is used.
  * Stores only a safe status/count/preservation report. Google search result names, addresses,
  * place identifiers, coordinates and response bodies are never written to diagnostic files.
+ * Optional requireRecordedFoodAndExercise=true requires the separate evidence opt-in and
+ * proves actual food/exercise evidence was selected, not merely present in the profile snapshot.
+ * Optional screenshotsApproved=true saves three explicitly approved actual-screen PNGs in
+ * app-private files only; they are visual evidence, not the closed diagnostic JSON report.
  */
 @RunWith(AndroidJUnit4.class)
 public final class LiveCurrentMenuCoverageVerificationTest {
@@ -82,6 +90,12 @@ public final class LiveCurrentMenuCoverageVerificationTest {
     private int nutritionSelectionsObserved, menuNameSelectionsObserved;
     private int nutritionSelectionUiChecks, menuNameSelectionUiChecks;
     private int publishedNutritionMenuUiChecks, unpublishedNutritionMenuUiChecks;
+    private boolean requireRecordedFoodAndExercise, screenshotsApproved, requireNewBrandPersonalizedCard = true;
+    private boolean goalSelectedByMenu, goalSelectedByMeal, foodSelectedByMenu, foodSelectedByMeal,
+            exerciseSelectedByMenu, exerciseSelectedByMeal;
+    private boolean overviewScreenshotCaptured, cardScreenshotCaptured, menuScreenshotCaptured;
+    private boolean newBrandCardScreenshotIsPersonalized;
+    private int screenshotCount;
     private String checkpoint = "PRECONDITIONS";
 
     /** Read-only local preflight: no gateway, activity, GPS request, permission or consent change. */
@@ -123,6 +137,39 @@ public final class LiveCurrentMenuCoverageVerificationTest {
         result.addProperty("consentOrPermissionChangesIssuedByTest", 0);
         writePrivateJson(PREFLIGHT_REPORT, result);
         assertTrue("Local dining preconditions are not all satisfied; only safe booleans were recorded", ready);
+    }
+
+    /** Read-only fixture scoping: returns only an input slot, never the secure identity or member ID. */
+    @Test public void verifyExistingFixtureOwnerWithoutNetwork() {
+        Bundle arguments = InstrumentationRegistry.getArguments();
+        Assume.assumeTrue("Explicit read-only fixture-owner opt-in is required", "true".equalsIgnoreCase(
+                arguments.getString("verifyFixtureOwner", "false")));
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals("Only the existing normal app is allowed", "com.daniel.health.morrow", app.getPackageName());
+        assertTrue("Only the existing debug development configuration is allowed", BuildConfig.DEBUG
+                && "http://10.0.2.2:8080/".equals(BuildConfig.API_BASE_URL));
+        String supplied = arguments.getString("fixtureOwnerCandidates", "");
+        assertTrue("A bounded list of existing fixture-owner candidates is required",
+                !supplied.isEmpty() && supplied.length() <= 2100);
+        String[] candidates = supplied.split(",", -1);
+        assertTrue("At most one hundred owner candidates are allowed", candidates.length > 0 && candidates.length <= 100);
+        Set<Long> distinct = new LinkedHashSet<>();
+        long[] ids = new long[candidates.length];
+        for (int index = 0; index < candidates.length; index++) {
+            assertTrue("Fixture-owner candidates must be unique positive identifiers", candidates[index].matches("[1-9][0-9]{0,18}"));
+            try { ids[index] = Long.parseLong(candidates[index]); }
+            catch (NumberFormatException invalid) { throw new AssertionError("A fixture-owner candidate is invalid"); }
+            assertTrue("Fixture-owner candidates must be unique positive identifiers", ids[index] > 0 && distinct.add(ids[index]));
+        }
+        Identity existing = readOnlyIdentity(app);
+        assertEquals("The current purpose agreement must already be valid", HealthGateway.MEAL_GUIDANCE_CONSENT_VERSION,
+                existing.mealGuidanceConsentVersion);
+        int matched = -1;
+        for (int index = 0; index < ids.length; index++) if (ids[index] == existing.memberId) matched = index;
+        assertTrue("The existing account must match one supplied owner candidate", matched >= 0);
+        Bundle result = new Bundle();
+        result.putInt("fixtureOwnerCandidateIndex", matched);
+        InstrumentationRegistry.getInstrumentation().sendStatus(0, result);
     }
 
     /** Opt-in restoration check only: reads one fresh GPS event, never changes the fix or calls an API. */
@@ -172,6 +219,14 @@ public final class LiveCurrentMenuCoverageVerificationTest {
         Assume.assumeTrue("Real current-GPS/provider verification requires explicit human-approved opt-in",
                 "true".equalsIgnoreCase(arguments.getString("verifyLiveCurrentMenuCoverage", "false")));
         parseReviewedBrands(arguments);
+        boolean verifyEvidence = "true".equalsIgnoreCase(arguments.getString("verifyPersonalizationEvidence", "false"));
+        requireRecordedFoodAndExercise = "true".equalsIgnoreCase(arguments.getString("requireRecordedFoodAndExercise", "false"));
+        screenshotsApproved = "true".equalsIgnoreCase(arguments.getString("screenshotsApproved", "false"));
+        requireNewBrandPersonalizedCard = !"false".equalsIgnoreCase(arguments.getString("requireNewBrandPersonalizedCard", "true"));
+        assertTrue("Recorded-evidence verification requires the explicit read-only evidence opt-in",
+                !requireRecordedFoodAndExercise || verifyEvidence);
+        assertTrue("Approved new-brand screenshots require an explicit newly added brand allowlist",
+                !screenshotsApproved || !newlyAddedBrands.isEmpty());
         String publicLatitude = arguments.getString("expectedPublicLatitude", "").trim();
         String publicLongitude = arguments.getString("expectedPublicLongitude", "").trim();
         if (!publicLatitude.isEmpty() || !publicLongitude.isEmpty()) {
@@ -197,7 +252,7 @@ public final class LiveCurrentMenuCoverageVerificationTest {
         final BooleanSupplier session = api.sessionValidity();
         final boolean manualConsent = api.hasMenuComparisonConsent();
         final String recordsBefore = recordFingerprint(api);
-        if ("true".equalsIgnoreCase(arguments.getString("verifyPersonalizationEvidence", "false")))
+        if (verifyEvidence)
             personalizationEvidence = LiveDiningPersonalizationEvidence.capture(api);
         final AtomicBoolean unrelatedActivity = new AtomicBoolean();
         ActivityLifecycleCallback observer = (activity, stage) -> {
@@ -216,7 +271,9 @@ public final class LiveCurrentMenuCoverageVerificationTest {
         report.addProperty("consentOrPermissionChangesIssuedByTest", 0);
         report.addProperty("expectedReviewedBrandCount", reviewedBrands.size());
         report.addProperty("requestedNewBrandCount", newlyAddedBrands.size());
-        report.addProperty("newBrandPersonalizationRequired", !newlyAddedBrands.isEmpty());
+        report.addProperty("requireNewBrandPersonalizedCard", requireNewBrandPersonalizedCard);
+        report.addProperty("newBrandPersonalizationRequired", !newlyAddedBrands.isEmpty() && requireNewBrandPersonalizedCard);
+        report.addProperty("newBrandMenuPresentationRequired", !newlyAddedBrands.isEmpty());
         report.addProperty("searchActionsIssuedByTest", 0);
         report.add("searches", searches);
         boolean passed = false;
@@ -228,6 +285,11 @@ public final class LiveCurrentMenuCoverageVerificationTest {
             report.addProperty("searchActionsIssuedByTest", 1);
             Observation first = awaitResult(0);
             assertEquals("The untouched screen must start with its normal search radius", NearbySearchRadius.DEFAULT_METERS, first.radiusMeters);
+            if (screenshotsApproved) {
+                scrollScreenToTop();
+                captureActualScreen("live-candidate-fix-overview.png");
+                overviewScreenshotCaptured = true;
+            }
             observeAndCheck(first, "INITIAL_CURRENT_GPS");
             checkpoint = "REAL_RADIUS_BAR_3KM";
             host.onActivity(activity -> {
@@ -262,8 +324,21 @@ public final class LiveCurrentMenuCoverageVerificationTest {
             checkpoint = "ACTUAL_CURRENT_REGION_MENU_PERSONALIZATION";
             assertTrue("No reviewed connected-menu card produced an actual personalized selection in the current region", anyPersonalizedCardVerified);
             assertTrue("No brand-standard menu produced an actual personalized card in the current region", anyBrandStandardPersonalizedCardVerified);
-            if (!newlyAddedBrands.isEmpty()) assertTrue("No newly added brand produced an actual personalized card in the current region",
-                    anyNewBrandPersonalizedCardVerified);
+            if (!newlyAddedBrands.isEmpty()) {
+                assertTrue("A newly added brand must have a verified actual factual-menu card in the current region",
+                        newBrandMenuCardChecks.values().stream().anyMatch(count -> count > 0));
+                if (requireNewBrandPersonalizedCard)
+                    assertTrue("No newly added brand produced an actual personalized card in the current region",
+                            anyNewBrandPersonalizedCardVerified);
+            }
+            if (requireRecordedFoodAndExercise) {
+                assertTrue("Actual food evidence must be selected by meal guidance or menu comparison",
+                        foodSelectedByMenu || foodSelectedByMeal);
+                assertTrue("Actual exercise evidence must be selected by meal guidance or menu comparison",
+                        exerciseSelectedByMenu || exerciseSelectedByMeal);
+            }
+            if (screenshotsApproved) assertTrue("All three approved actual-screen captures must be saved",
+                    overviewScreenshotCaptured && cardScreenshotCaptured && menuScreenshotCaptured && screenshotCount == 3);
             assertFalse("No unrelated screen may initiate additional AI or mission work", unrelatedActivity.get());
             passed = true;
         } finally {
@@ -294,6 +369,7 @@ public final class LiveCurrentMenuCoverageVerificationTest {
             report.addProperty("menuPersonalizationVerified", anyPersonalizedCardVerified);
             report.addProperty("brandStandardPersonalizationVerified", anyBrandStandardPersonalizedCardVerified);
             addCoverageSummary();
+            addEvidenceAndScreenshotSummary();
             report.addProperty("passed", passed && preservationCompleted && preservationOk);
             report.addProperty("lastCheckpoint", checkpoint);
             if (last != null) report.add("lastResult", last.safeReport());
@@ -357,6 +433,50 @@ public final class LiveCurrentMenuCoverageVerificationTest {
         report.add("newlyAddedBrandPersonalizedCardVerifiedCounts", personalized);
     }
 
+    private void addEvidenceAndScreenshotSummary() {
+        report.addProperty("recordedFoodAndExerciseRequired", requireRecordedFoodAndExercise);
+        report.addProperty("goalEvidenceSelectedByMenuComparison", goalSelectedByMenu);
+        report.addProperty("goalEvidenceSelectedByMealGuidance", goalSelectedByMeal);
+        report.addProperty("foodEvidenceSelectedByMenuComparison", foodSelectedByMenu);
+        report.addProperty("foodEvidenceSelectedByMealGuidance", foodSelectedByMeal);
+        report.addProperty("exerciseEvidenceSelectedByMenuComparison", exerciseSelectedByMenu);
+        report.addProperty("exerciseEvidenceSelectedByMealGuidance", exerciseSelectedByMeal);
+        report.addProperty("screenshotsApproved", screenshotsApproved);
+        report.addProperty("actualScreenScreenshotCount", screenshotCount);
+        report.addProperty("overviewScreenshotCaptured", overviewScreenshotCaptured);
+        report.addProperty("newBrandCardScreenshotCaptured", cardScreenshotCaptured);
+        report.addProperty("newBrandCardScreenshotIsPersonalized", newBrandCardScreenshotIsPersonalized);
+        report.addProperty("selectedPersonalizedMenuScreenshotCaptured", menuScreenshotCaptured);
+        report.addProperty("screenshotCaptureStatus", !screenshotsApproved ? "NOT_REQUESTED"
+                : overviewScreenshotCaptured && cardScreenshotCaptured && menuScreenshotCaptured && screenshotCount == 3
+                ? "COMPLETE" : "INCOMPLETE");
+    }
+
+    private void recordSelectedEvidence(JsonObject evidence) {
+        LiveDiningPersonalizationEvidence.assertSafe(evidence);
+        JsonObject goal = evidence.getAsJsonObject("goalEvidence");
+        JsonObject food = evidence.getAsJsonObject("foodEvidence");
+        JsonObject exercise = evidence.getAsJsonObject("exerciseEvidence");
+        if (requireRecordedFoodAndExercise) {
+            assertRecordedEvidence(food, "Recorded food must be present and match the actual personalization context");
+            assertRecordedEvidence(exercise, "Recorded exercise must be present and match the actual personalization context");
+        }
+        // A matched snapshot alone is not a claim that AI actually used this evidence.
+        // These values come only from exact rendered, server-validated reason mappings.
+        goalSelectedByMenu |= goal.get("selectedByMenuComparison").getAsBoolean();
+        goalSelectedByMeal |= goal.get("selectedByMealGuidance").getAsBoolean();
+        foodSelectedByMenu |= food.get("selectedByMenuComparison").getAsBoolean();
+        foodSelectedByMeal |= food.get("selectedByMealGuidance").getAsBoolean();
+        exerciseSelectedByMenu |= exercise.get("selectedByMenuComparison").getAsBoolean();
+        exerciseSelectedByMeal |= exercise.get("selectedByMealGuidance").getAsBoolean();
+    }
+
+    private static void assertRecordedEvidence(JsonObject evidence, String safeFailure) {
+        String availability = evidence.get("availability").getAsString();
+        assertTrue(safeFailure, List.of("TODAY_AND_RECENT_RECORDS", "RECENT_RECORDS_ONLY").contains(availability)
+                && "MATCHED".equals(evidence.get("calculation").getAsString()));
+    }
+
     private static String compactBrandLabel(String value) {
         return Normalizer.normalize(value, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
                 .replaceAll("[\\s\\p{Punct}·]", "");
@@ -396,6 +516,7 @@ public final class LiveCurrentMenuCoverageVerificationTest {
             report.add("lastResult", value.safeReport());
             assertTrue("Saved goal and food/exercise aggregates must match existing read-only records",
                     value.personalizationEvidence.get("savedGoalAndAggregatesMatch").getAsBoolean());
+            recordSelectedEvidence(value.personalizationEvidence);
         }
         report.add("lastResult", value.safeReport());
         if (Double.isFinite(expectedPublicLatitude)) assertTrue("The real search must use the approved public test location",
@@ -463,10 +584,17 @@ public final class LiveCurrentMenuCoverageVerificationTest {
                 }
                 cardReport.addProperty("presentationVerified", true);
                 if (personalized) anyNewBrandPersonalizedCardVerified = true;
+                if (screenshotsApproved && !cardScreenshotCaptured) {
+                    scrollSectionToTop("restaurant-swipe-card");
+                    captureActualScreen("live-candidate-fix-card.png");
+                    cardScreenshotCaptured = true;
+                    newBrandCardScreenshotIsPersonalized = personalized;
+                }
             }
             if (personalized) {
                 anyPersonalizedCardVerified = true;
                 anyBrandStandardPersonalizedCardVerified |= card.brandStandardMenuPresent;
+                if (screenshotsApproved && !menuScreenshotCaptured) capturePersonalizedMenuScreenshot();
             }
         }
         searches.add(value.safeReportWithAction(action));
@@ -552,6 +680,93 @@ public final class LiveCurrentMenuCoverageVerificationTest {
         final int[] index = {-1};
         host.onActivity(activity -> index[0] = state(activity).selectedIndex());
         return index[0];
+    }
+
+    private void scrollScreenToTop() {
+        host.onActivity(activity -> {
+            View root = activity.getWindow().getDecorView();
+            ScrollView scroll = (ScrollView) find(root, view -> view instanceof ScrollView);
+            assertNotNull("The actual search viewport must exist", scroll);
+            scroll.scrollTo(0, 0);
+        });
+        settleScreenForCapture();
+    }
+
+    private void capturePersonalizedMenuScreenshot() throws Exception {
+        host.onActivity(activity -> {
+            View root = activity.getWindow().getDecorView();
+            View card = find(root, view -> "restaurant-swipe-card".equals(view.getTag()));
+            NearbyRestaurantsActivity.NearbyState value = state(activity);
+            assertNotNull("The actual personalized card must exist for a menu screenshot", card);
+            assertNotNull("The selected restaurant must exist for a menu screenshot", value.selected);
+            View menuItem = null;
+            for (NearbyRestaurantsActivity.Menu menu : value.selected.menus) {
+                if (value.result.menuPersonalization.forRef(menu.comparisonRef) == null) continue;
+                View title = find(card, view -> view instanceof TextView && menu.name.contentEquals(((TextView) view).getText()));
+                if (title != null && title.getParent() instanceof View) { menuItem = (View) title.getParent(); break; }
+            }
+            assertNotNull("An actual selected menu item must exist for its screenshot", menuItem);
+            scrollViewToTop(root, menuItem);
+        });
+        settleScreenForCapture();
+        captureActualScreen("live-candidate-fix-menu.png");
+        menuScreenshotCaptured = true;
+    }
+
+    private void scrollSectionToTop(String tag) {
+        host.onActivity(activity -> {
+            View root = activity.getWindow().getDecorView();
+            View target = find(root, view -> tag.equals(view.getTag()));
+            assertNotNull("The actual approved screenshot section must exist", target);
+            scrollViewToTop(root, target);
+        });
+        settleScreenForCapture();
+    }
+
+    private static void scrollViewToTop(View root, View target) {
+        ScrollView scroll = (ScrollView) find(root, view -> view instanceof ScrollView);
+        assertNotNull("The actual approved screenshot viewport must exist", scroll);
+        int[] targetPosition = new int[2], viewportPosition = new int[2];
+        target.getLocationOnScreen(targetPosition);
+        scroll.getLocationOnScreen(viewportPosition);
+        scroll.scrollBy(0, targetPosition[1] - viewportPosition[1]);
+    }
+
+    private static void settleScreenForCapture() {
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        // Give surface-backed Maps and normal scroll rendering a bounded compositor turn.
+        SystemClock.sleep(450);
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+    }
+
+    /** Full actual-screen capture includes the surface-backed map; never opens another app. */
+    private void captureActualScreen(String filename) throws Exception {
+        assertTrue("Actual-screen capture requires separate explicit approval", screenshotsApproved);
+        assertTrue("Only the three bounded evidence filenames may be written", Set.of(
+                "live-candidate-fix-overview.png", "live-candidate-fix-card.png", "live-candidate-fix-menu.png").contains(filename));
+        Bitmap image = null;
+        try {
+            settleScreenForCapture();
+            host.onActivity(activity -> {
+                assertTrue("Only the resumed actual search screen may be captured", activity.hasWindowFocus()
+                        && !activity.isFinishing() && !activity.isDestroyed());
+                assertEquals("Only settled actual search results may be captured", NearbyRestaurantsActivity.Stage.RESULTS,
+                        state(activity).stage);
+            });
+            image = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
+            assertNotNull("An approved actual-screen screenshot must be available", image);
+            assertTrue("The actual-screen image must be bounded", image.getWidth() > 0 && image.getHeight() > 0
+                    && image.getWidth() <= 4096 && image.getHeight() <= 8192
+                    && (long) image.getWidth() * image.getHeight() <= 16_777_216L);
+            try (FileOutputStream output = new FileOutputStream(new File(context.getFilesDir(), filename))) {
+                assertTrue("The approved actual-screen image must save privately", image.compress(Bitmap.CompressFormat.PNG, 100, output));
+            }
+            screenshotCount++;
+        } catch (Exception | OutOfMemoryError unavailable) {
+            throw new AssertionError("An approved actual-screen capture could not be saved privately");
+        } finally {
+            if (image != null) image.recycle();
+        }
     }
 
     private void writePrivateJson(String filename, JsonObject data) throws Exception {

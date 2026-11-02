@@ -102,6 +102,8 @@ class PublicFactsMenuCatalogHttpIntegrationTest {
                 place(PLACE, "SECRET_GOOGLE_BOUND", 500, "korean_restaurant"),
                 place("related-one", "SECRET_GOOGLE_RELATED_ONE", 600, "korean_restaurant"),
                 place("related-two", "SECRET_GOOGLE_RELATED_TWO", 800, "korean_restaurant"))));
+        when(google.searchMenuCoverageCandidates(any())).thenReturn(new NearbyRestaurantsResponse(
+                "GOOGLE_PLACES", "Google Maps", "POPULARITY", List.of()));
         when(guidanceGenerator.generate(any())).thenReturn("{\"directions\":[{\"directionId\":\"BALANCED_MEAL\",\"evidenceIds\":[\"SAVED_GOAL\"]}]}");
         doAnswer(call -> {
             MenuComparisonInput input = call.getArgument(0);

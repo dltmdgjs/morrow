@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 public class GooglePlacesClient {
     static final URI ENDPOINT = URI.create("https://places.googleapis.com/v1/places:searchNearby");
     static final int MAX_RECOMMENDATION_CANDIDATES = 20;
+    private static final List<String> MENU_COVERAGE_TYPES = List.of("fast_food_restaurant", "sandwich_shop", "salad_shop");
     static final int MAX_METADATA_BYTES = 512 * 1024;
     // Ratings/count trigger Nearby Search Enterprise; photo bytes are separately requested on demand.
     // Keep photo attribution/link fields, but omit unused dimensions and author-avatar URLs.
@@ -72,6 +73,15 @@ public class GooglePlacesClient {
         if (types == null || types.isEmpty() || types.size() > 20 || types.stream().anyMatch(type -> !MealGuidanceDirections.allowedTypes().contains(type)))
             throw new IllegalArgumentException("Unsupported restaurant search types");
         return search(location, "POPULARITY", true, types.stream().distinct().toList());
+    }
+
+    /**
+     * Reuses the one supplemental discovery slot with a fixed culinary group. These types improve
+     * menu-candidate variety; they neither claim nutritional suitability nor guarantee brand coverage.
+     * No brand name, record, model text or consent field is sent to Google.
+     */
+    public NearbyRestaurantsResponse searchMenuCoverageCandidates(NearbyRestaurantsRequest location) {
+        return search(location, "POPULARITY", true, MENU_COVERAGE_TYPES);
     }
 
     private NearbyRestaurantsResponse search(NearbyRestaurantsRequest location, String rankPreference,
