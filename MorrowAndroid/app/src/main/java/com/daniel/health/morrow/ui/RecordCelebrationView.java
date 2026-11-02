@@ -3,10 +3,12 @@ package com.daniel.health.morrow.ui;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.text.LineBreaker;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -38,6 +40,8 @@ public class RecordCelebrationView extends FrameLayout {
     private boolean active;
     private boolean celebrating;
 
+    // Constant value 1 is inlined; TextView supports this strategy since API 23.
+    @SuppressLint("InlinedApi")
     public RecordCelebrationView(Context context) {
         super(context);
         setTag("record-save-feedback");
@@ -67,7 +71,7 @@ public class RecordCelebrationView extends FrameLayout {
         surface.addView(copy, copyParams);
         title = DesignUi.text(context, "", 16, DesignUi.INK, true);
         title.setTag("record-feedback-title");
-        title.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY);
+        title.setBreakStrategy(LineBreaker.BREAK_STRATEGY_HIGH_QUALITY);
         copy.addView(title, new LinearLayout.LayoutParams(-1, -2));
         subtitle = DesignUi.text(context, "", 12, DesignUi.MUTED, false);
         subtitle.setTag("record-feedback-subtitle");
