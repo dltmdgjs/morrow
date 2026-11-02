@@ -202,6 +202,30 @@ public final class MenuComparisonLayoutTest {
         }
     }
 
+    @Test public void noUsefulSelectionShowsAnOrdinaryExplorationHintForAutomaticAndManualResults() {
+        JsonObject data = fixture(false, true);
+        JsonObject empty = comparison(); empty.addProperty("status", "NO_USEFUL_SELECTION");
+        empty.addProperty("comparedMenuCount", 0); empty.add("rankings", new JsonArray());
+        data.add("menuPersonalization", empty);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            host.onActivity(activity -> {
+                NearbyRestaurantsActivity.NearbyState value = state(activity);
+                assertEquals("NO_USEFUL_SELECTION", value.result.menuPersonalization.status);
+                assertNotNull(findText(activity.getWindow().getDecorView(), "현재 기록만으로 특정 메뉴를 고르기 어려워요. 공개 메뉴를 둘러보세요."));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "열량 450.5 kcal"));
+                assertNull(findText(activity.getWindow().getDecorView(), "지금은 메뉴를 비교할 수 없어요. 식당 검색과 공식 메뉴 정보는 계속 이용할 수 있어요."));
+                assertNull(findTag(activity.getWindow().getDecorView(), "menu-personalization-priority"));
+                SurfaceSnapshot surface = new SurfaceSnapshot(activity);
+                value.aiResult = NearbyRestaurantsActivity.MenuComparisonResult.parse(empty, value.comparisonRefs());
+                value.aiStage = NearbyRestaurantsActivity.AiStage.NO_USEFUL_SELECTION; value.emitAi(); surface.assertUnchanged(activity);
+                assertEquals(2, value.aiResult.inputMenuCount); assertTrue(value.aiResult.rankings.isEmpty());
+                assertNotNull(findText(activity.getWindow().getDecorView(), "현재 기록만으로 특정 메뉴를 고르기 어려워요. 공개 메뉴를 둘러보세요."));
+                assertNull(findTag(activity.getWindow().getDecorView(), "menu-comparison-priority"));
+            });
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
     @Test public void menuNameComparisonKeepsUnknownNutritionAndTheExistingResultSurface() {
         JsonObject data = fixture(false, true);
         for (com.google.gson.JsonElement item : data.getAsJsonArray("restaurants")) {

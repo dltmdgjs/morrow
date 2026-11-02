@@ -5,6 +5,8 @@ import io.micrometer.observation.ObservationRegistry;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Comparator;
+import java.util.stream.Collectors;
 import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.ai.openai.api.ResponseFormat;
 import org.springframework.beans.factory.ObjectProvider;
@@ -16,6 +18,9 @@ import org.springframework.web.reactive.function.client.WebClient;
 /** A single cancellable, private, structured selection; never sends Google/place/location data. */
 @Component
 public class SpringAiMealGuidanceGenerator implements MealGuidanceGenerator {
+    // The separately consented v2 allowlist contains at most 20 foods and 12 exercises.
+    // Its valid UTF-8 representation can exceed v1's 16 KiB, especially for Korean names.
+    static final int MAX_INPUT_BYTES = 32768;
     static final String SCHEMA = """
         {"type":"object","properties":{"directions":{"type":"array","maxItems":2,
         "items":{"type":"object","properties":{
@@ -75,15 +80,15 @@ public class SpringAiMealGuidanceGenerator implements MealGuidanceGenerator {
             throw new IllegalStateException("Provider call inside transaction");
         try {
             OpenAiApi existing = apis.getIfAvailable();
-            if (existing == null) throw new IllegalStateException("Meal guidance unavailable");
+            if (existing == null) throw failure(DiningAiDiagnostics.Reason.NO_PROVIDER);
             String payload = json.writeValueAsString(input);
-            if (payload.getBytes(StandardCharsets.UTF_8).length > 16384)
-                throw new IllegalArgumentException("Meal guidance input bound");
+            if (payload.getBytes(StandardCharsets.UTF_8).length > MAX_INPUT_BYTES)
+                throw failure(DiningAiDiagnostics.Reason.INPUT_LIMIT);
             var body = json.createObjectNode();
             body.put("model", modelName).put("max_completion_tokens", maxTokens).put("stream", true).put("store", false);
             body.set("response_format", json.valueToTree(new ResponseFormat(ResponseFormat.Type.JSON_SCHEMA, SCHEMA)));
             body.set("messages", json.valueToTree(List.of(
-                    new OpenAiApi.ChatCompletionMessage(SYSTEM, OpenAiApi.ChatCompletionMessage.Role.SYSTEM),
+                    new OpenAiApi.ChatCompletionMessage(SYSTEM + evidencePolicy(), OpenAiApi.ChatCompletionMessage.Role.SYSTEM),
                     new OpenAiApi.ChatCompletionMessage(payload, OpenAiApi.ChatCompletionMessage.Role.USER))));
             var request = json.treeToValue(body, OpenAiApi.ChatCompletionRequest.class);
             // Retain the configured provider/model/key. Cancellation closes the native stream;
@@ -92,30 +97,42 @@ public class SpringAiMealGuidanceGenerator implements MealGuidanceGenerator {
                     .observationRegistry(ObservationRegistry.NOOP)).build();
             var result = api.chatCompletionStream(request).reduce(new Collected(), (collected, chunk) -> {
                 if (chunk == null || chunk.choices() == null || chunk.choices().size() != 1)
-                    throw new IllegalArgumentException("Empty meal guidance chunk");
+                    throw failure(DiningAiDiagnostics.Reason.INVALID_STREAM);
                 var choice = chunk.choices().get(0);
                 if (choice.index() == null || choice.index() != 0 || collected.stopped)
-                    throw new IllegalArgumentException("Unexpected meal guidance choice");
+                    throw failure(DiningAiDiagnostics.Reason.INVALID_STREAM);
                 var delta = choice.delta();
                 if (delta != null && (delta.refusal() != null && !delta.refusal().isBlank()
                         || delta.toolCalls() != null && !delta.toolCalls().isEmpty()))
-                    throw new IllegalArgumentException("Refused meal guidance");
+                    throw failure(DiningAiDiagnostics.Reason.REFUSAL);
                 if (choice.finishReason() != null) {
                     if (choice.finishReason() != OpenAiApi.ChatCompletionFinishReason.STOP)
-                        throw new IllegalArgumentException("Incomplete meal guidance");
+                        throw failure(DiningAiDiagnostics.Reason.INCOMPLETE);
                     collected.stopped = true;
                 }
                 String fragment = delta == null ? null : delta.content();
                 if (fragment != null) collected.text.append(fragment);
-                if (collected.text.length() > 4096) throw new IllegalArgumentException("Meal guidance output bound");
+                if (collected.text.length() > 4096) throw failure(DiningAiDiagnostics.Reason.OUTPUT_LIMIT);
                 return collected;
             }).timeout(timeout).block();
-            if (result == null || !result.stopped) throw new IllegalArgumentException("Incomplete meal guidance");
+            if (result == null || !result.stopped) throw failure(DiningAiDiagnostics.Reason.INCOMPLETE);
             return result.text.toString();
-        } catch (Exception ignored) {
+        } catch (Exception failure) {
             // No cause/provider body, retries, repair calls or health-content logs.
-            throw new IllegalStateException("Meal guidance unavailable");
+            var reason = DiningAiDiagnostics.reason(failure);
+            DiningAiDiagnostics.record(DiningAiDiagnostics.Operation.MEAL_GUIDANCE, reason);
+            throw failure(reason);
         }
+    }
+    static String evidencePolicy() {
+        return "\nFor EACH direction, at least one evidenceId MUST come from its required support group below. "
+                + "Use only IDs actually present in the supplied evidence; other present IDs may be added.\n"
+                + MealGuidanceDirections.ALL.values().stream().sorted(Comparator.comparing(MealGuidanceDirections.Direction::id))
+                .map(direction -> direction.id() + ": " + direction.relevantEvidence().stream().sorted().collect(Collectors.joining(", ")))
+                .collect(Collectors.joining("\n")) + "\n";
+    }
+    private static DiningAiDiagnostics.Failure failure(DiningAiDiagnostics.Reason reason) {
+        return DiningAiDiagnostics.failure("Meal guidance unavailable", reason);
     }
     private static final class Collected { final StringBuilder text = new StringBuilder(); boolean stopped; }
 }

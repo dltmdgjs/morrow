@@ -79,12 +79,24 @@ public class AutomaticMenuPersonalizationService {
             work = pending.get(key);
             if (work == null) {
                 work = new FutureTask<>(() -> {
+                    String output;
                     try {
-                        var ranks = MenuComparisonService.validate(generator.generate(input), input, refs, resolved, json);
+                        output = generator.generate(input);
+                    } catch (Exception failed) {
+                        DiningAiDiagnostics.record(DiningAiDiagnostics.Operation.AUTOMATIC_MENU, DiningAiDiagnostics.reason(failed));
+                        return MenuComparisonResponse.empty("UNAVAILABLE", refs.size());
+                    }
+                    try {
+                        var ranks = MenuComparisonService.validate(output, input, refs, resolved, json);
                         if (catalog.comparisonEntries(refs).size() != refs.size())
                             return MenuComparisonResponse.empty("NO_ELIGIBLE_MENUS", refs.size());
-                        return new MenuComparisonResponse("COMPARED", "OPENAI", refs.size(), refs.size(), ranks);
-                    } catch (Exception ignored) { return MenuComparisonResponse.empty("UNAVAILABLE", refs.size()); }
+                        return ranks.isEmpty() ? MenuComparisonResponse.empty("NO_USEFUL_SELECTION", refs.size())
+                                : new MenuComparisonResponse("COMPARED", "OPENAI", refs.size(), refs.size(), ranks);
+                    } catch (Exception invalid) {
+                        DiningAiDiagnostics.record(DiningAiDiagnostics.Operation.AUTOMATIC_MENU,
+                                invalid instanceof DiningAiDiagnostics.ValidationFailure safe ? safe.reason : DiningAiDiagnostics.Reason.VALIDATION);
+                        return MenuComparisonResponse.empty("UNAVAILABLE", refs.size());
+                    }
                 });
                 pending.put(key, work); start = true;
             }
@@ -93,8 +105,13 @@ public class AutomaticMenuPersonalizationService {
         MenuComparisonResponse result;
         try { result = work.get(timeout.toMillis(), TimeUnit.MILLISECONDS); }
         catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt(); work.cancel(true); result = MenuComparisonResponse.empty("UNAVAILABLE", refs.size());
-        } catch (Exception ignored) { work.cancel(true); result = MenuComparisonResponse.empty("UNAVAILABLE", refs.size()); }
+            Thread.currentThread().interrupt(); work.cancel(true);
+            DiningAiDiagnostics.record(DiningAiDiagnostics.Operation.AUTOMATIC_MENU, DiningAiDiagnostics.Reason.INTERRUPTED);
+            result = MenuComparisonResponse.empty("UNAVAILABLE", refs.size());
+        } catch (Exception failed) {
+            work.cancel(true); DiningAiDiagnostics.record(DiningAiDiagnostics.Operation.AUTOMATIC_MENU, DiningAiDiagnostics.reason(failed));
+            result = MenuComparisonResponse.empty("UNAVAILABLE", refs.size());
+        }
         synchronized (cache) {
             while (cache.size() >= 256 && !cache.containsKey(key)) cache.remove(cache.keySet().iterator().next());
             cache.putIfAbsent(key, new Cached(result, clock.instant().plus(Duration.ofMinutes(15))));

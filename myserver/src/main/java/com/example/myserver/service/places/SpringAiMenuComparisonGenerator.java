@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.observation.ObservationRegistry;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
+import java.util.LinkedHashSet;
 import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.ai.openai.api.ResponseFormat;
 import org.springframework.beans.factory.ObjectProvider;
@@ -16,8 +18,8 @@ import org.springframework.web.reactive.function.client.WebClient;
 @Component
 public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator {
     static final String SCHEMA = """
-        {"type":"object","properties":{"selections":{"type":"array","items":{"type":"object",
-        "properties":{"optionId":{"type":"string"},"evidenceIds":{"type":"array","items":{"type":"string"}},
+        {"type":"object","properties":{"selections":{"type":"array","maxItems":3,"items":{"type":"object",
+        "properties":{"optionId":{"type":"string"},"evidenceIds":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"string"}},
         "focus":{"type":"string","enum":["MENU_NAME","INFORMATION","CALORIES","PROTEIN","COMPOSITION","MENU_VARIETY","EXERCISE_MEAL"]}},
         "required":["optionId","evidenceIds","focus"],"additionalProperties":false}}},
         "required":["selections"],"additionalProperties":false}
@@ -76,12 +78,12 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
         if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Provider call inside transaction");
         try {
             OpenAiApi existing = apis.getIfAvailable();
-            if (existing == null) throw new IllegalStateException("Menu comparison unavailable");
+            if (existing == null) throw failure(DiningAiDiagnostics.Reason.NO_PROVIDER);
             String payload = json.writeValueAsString(input);
-            if (payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 131072) throw new IllegalArgumentException("Menu comparison input bound");
+            if (payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 131072) throw failure(DiningAiDiagnostics.Reason.INPUT_LIMIT);
             var body = json.createObjectNode();
             body.put("model", modelName).put("max_completion_tokens", maxTokens).put("stream", true).put("store", false);
-            body.set("response_format", json.valueToTree(new ResponseFormat(ResponseFormat.Type.JSON_SCHEMA, SCHEMA)));
+            body.set("response_format", json.valueToTree(new ResponseFormat(ResponseFormat.Type.JSON_SCHEMA, selectionSchema(input))));
             body.set("messages", json.valueToTree(List.of(
                     new OpenAiApi.ChatCompletionMessage(SYSTEM, OpenAiApi.ChatCompletionMessage.Role.SYSTEM),
                     new OpenAiApi.ChatCompletionMessage(payload, OpenAiApi.ChatCompletionMessage.Role.USER))));
@@ -96,27 +98,57 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
             var result = api.chatCompletionStream(request)
                     .reduce(new Collected(), (collected, chunk) -> {
                         if (chunk == null || chunk.choices() == null || chunk.choices().size() != 1)
-                            throw new IllegalArgumentException("Empty menu comparison chunk");
+                            throw failure(DiningAiDiagnostics.Reason.INVALID_STREAM);
                         var choice = chunk.choices().get(0);
                         if (choice.index() == null || choice.index() != 0 || collected.stopped)
-                            throw new IllegalArgumentException("Unexpected menu comparison choice");
+                            throw failure(DiningAiDiagnostics.Reason.INVALID_STREAM);
                         var delta = choice.delta();
                         if (delta != null && (delta.refusal() != null && !delta.refusal().isBlank()
                                 || delta.toolCalls() != null && !delta.toolCalls().isEmpty()))
-                            throw new IllegalArgumentException("Refused menu comparison");
+                            throw failure(DiningAiDiagnostics.Reason.REFUSAL);
                         if (choice.finishReason() != null) {
                             if (choice.finishReason() != OpenAiApi.ChatCompletionFinishReason.STOP)
-                                throw new IllegalArgumentException("Incomplete menu comparison");
+                                throw failure(DiningAiDiagnostics.Reason.INCOMPLETE);
                             collected.stopped = true;
                         }
                         String fragment = delta == null ? null : delta.content();
                         if (fragment != null) collected.text.append(fragment);
-                        if (collected.text.length() > 12000) throw new IllegalArgumentException("Menu comparison output bound");
+                        if (collected.text.length() > 12000) throw failure(DiningAiDiagnostics.Reason.OUTPUT_LIMIT);
                         return collected;
                     }).timeout(timeout).block();
-            if (result == null || !result.stopped) throw new IllegalArgumentException("Incomplete menu comparison");
+            if (result == null || !result.stopped) throw failure(DiningAiDiagnostics.Reason.INCOMPLETE);
             return result.text.toString();
-        } catch (Exception ignored) { throw new IllegalStateException("Menu comparison unavailable"); }
+        } catch (Exception failure) {
+            var reason = DiningAiDiagnostics.reason(failure);
+            DiningAiDiagnostics.record(DiningAiDiagnostics.Operation.MENU_COMPARISON, reason);
+            throw failure(reason);
+        }
+    }
+    private static DiningAiDiagnostics.Failure failure(DiningAiDiagnostics.Reason reason) {
+        return DiningAiDiagnostics.failure("Menu comparison unavailable", reason);
+    }
+    String selectionSchema(MenuComparisonInput input) throws java.io.IOException {
+        if (input.menus() == null || input.menus().isEmpty() || input.menus().size() > 60
+                || input.evidence() == null || input.evidence().isEmpty()) throw failure(DiningAiDiagnostics.Reason.INVALID_INPUT);
+        var schema = json.readTree(SCHEMA);
+        var properties = (com.fasterxml.jackson.databind.node.ObjectNode) schema.at("/properties/selections/items/properties");
+        // The model chooses server-owned codes only. Prevent invented refs/counts at generation,
+        // while the service still checks ownership, actual nutrients, scope and source expiry.
+        var options = ((com.fasterxml.jackson.databind.node.ObjectNode) properties.get("optionId")).putArray("enum");
+        input.menus().forEach(menu -> options.add(menu.optionId()));
+        Set<String> evidenceIds = new LinkedHashSet<>();
+        input.evidence().forEach(evidence -> evidenceIds.add(evidence.id()));
+        var evidence = ((com.fasterxml.jackson.databind.node.ObjectNode) properties.at("/evidenceIds/items")).putArray("enum");
+        evidenceIds.forEach(evidence::add);
+        var focuses = ((com.fasterxml.jackson.databind.node.ObjectNode) properties.get("focus")).putArray("enum");
+        focuses.add("MENU_NAME");
+        if (evidenceIds.stream().anyMatch(id -> id.endsWith("_PORTION"))) focuses.add("INFORMATION");
+        if (evidenceIds.stream().anyMatch(id -> id.endsWith("_CALORIES"))) focuses.add("CALORIES");
+        if (evidenceIds.stream().anyMatch(id -> id.endsWith("_PROTEIN"))) focuses.add("PROTEIN");
+        if (evidenceIds.stream().anyMatch(id -> id.endsWith("_MACROS"))) focuses.add("COMPOSITION");
+        if (input.recordContext() != null && evidenceIds.contains("C_FOODS")) focuses.add("MENU_VARIETY");
+        if (input.recordContext() != null && evidenceIds.contains("C_EXERCISES")) focuses.add("EXERCISE_MEAL");
+        return json.writeValueAsString(schema);
     }
     private static final class Collected { final StringBuilder text = new StringBuilder(); boolean stopped; }
 }

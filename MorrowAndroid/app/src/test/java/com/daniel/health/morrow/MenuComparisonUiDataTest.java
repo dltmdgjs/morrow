@@ -161,6 +161,30 @@ public final class MenuComparisonUiDataTest {
         }
     }
 
+    @Test public void aUsefulComparisonCanReturnNoSelectionWithoutBecomingAProviderFailure() {
+        JsonObject response = comparison(ref(1), ref(2)); response.addProperty("status", "NO_USEFUL_SELECTION");
+        response.addProperty("comparedMenuCount", 0); response.add("rankings", new JsonArray());
+        NearbyRestaurantsActivity.MenuComparisonResult result = NearbyRestaurantsActivity.MenuComparisonResult.parse(response, Arrays.asList(ref(1), ref(2)));
+        assertEquals("NO_USEFUL_SELECTION", result.status); assertEquals(2, result.inputMenuCount);
+        assertEquals(0, result.comparedMenuCount); assertTrue(result.rankings.isEmpty());
+        assertNotEquals("NO_ELIGIBLE_MENUS", result.status); assertNotEquals("UNAVAILABLE", result.status);
+    }
+
+    @Test public void malformedNoUsefulSelectionsCannotSmuggleRanksOrRelaxTheManualCounts() {
+        JsonObject valid = comparison(ref(1)); valid.addProperty("status", "NO_USEFUL_SELECTION");
+        valid.addProperty("comparedMenuCount", 0); valid.add("rankings", new JsonArray());
+        for (int input : new int[]{0, -1, 2, 61}) {
+            JsonObject response = valid.deepCopy(); response.addProperty("inputMenuCount", input);
+            assertEquals("UNAVAILABLE", NearbyRestaurantsActivity.MenuComparisonResult.parse(response, Collections.singletonList(ref(1))).status);
+        }
+        JsonObject nonEmpty = valid.deepCopy(); nonEmpty.add("rankings", comparison(ref(1)).getAsJsonArray("rankings"));
+        assertEquals("UNAVAILABLE", NearbyRestaurantsActivity.MenuComparisonResult.parse(nonEmpty, Collections.singletonList(ref(1))).status);
+        JsonObject compared = valid.deepCopy(); compared.addProperty("comparedMenuCount", 1);
+        assertEquals("UNAVAILABLE", NearbyRestaurantsActivity.MenuComparisonResult.parse(compared, Collections.singletonList(ref(1))).status);
+        JsonObject provider = valid.deepCopy(); provider.addProperty("provider", "OTHER");
+        assertEquals("UNAVAILABLE", NearbyRestaurantsActivity.MenuComparisonResult.parse(provider, Collections.singletonList(ref(1))).status);
+    }
+
     @Test public void generationForegroundConsentSessionAndCurrentRefGuardsRejectStaleResponses() {
         NearbyRestaurantsActivity.NearbyState state = comparingState();
         List<String> refs = state.comparisonRefs();

@@ -213,6 +213,31 @@ public final class RecordMenuPersonalizationDataTest {
         assertEquals("UNAVAILABLE", NearbyRestaurantsActivity.PlacesResult.parse(missing).menuPersonalization.status);
     }
 
+    @Test public void noUsefulAutomaticSelectionPreservesMenusButRemovesPersonalizedClaimsAndOrder() {
+        JsonObject data = response(); JsonObject comparison = data.getAsJsonObject("menuPersonalization");
+        comparison.addProperty("status", "NO_USEFUL_SELECTION"); comparison.addProperty("comparedMenuCount", 0);
+        comparison.add("rankings", new JsonArray());
+        NearbyRestaurantsActivity.PlacesResult result = NearbyRestaurantsActivity.PlacesResult.parse(data);
+        assertEquals("NO_USEFUL_SELECTION", result.menuPersonalization.status);
+        assertEquals(1, result.menuPersonalization.inputMenuCount); assertEquals(0, result.menuPersonalization.comparedMenuCount);
+        assertTrue(result.menuPersonalization.rankings.isEmpty()); assertEquals("DISTANCE", result.ranking);
+        assertEquals("near", result.places.get(0).placeId); assertEquals(1, result.places.get(1).menus.size());
+        assertEquals("VERIFIED_MENU", result.places.get(1).recommendationBasis);
+        assertTrue(result.places.get(1).recommendationReasons.isEmpty());
+        assertEquals("공식 검증용 식사", result.places.get(1).menus.get(0).name);
+    }
+
+    @Test public void automaticNoUsefulSelectionCanDescribeABroaderPoolWithoutDisplayedRefs() {
+        JsonObject data = response(); data.getAsJsonArray("restaurants").get(0).getAsJsonObject().remove("recommendedMenus");
+        JsonObject comparison = data.getAsJsonObject("menuPersonalization");
+        comparison.addProperty("status", "NO_USEFUL_SELECTION"); comparison.addProperty("inputMenuCount", 60);
+        comparison.addProperty("comparedMenuCount", 0); comparison.add("rankings", new JsonArray());
+        NearbyRestaurantsActivity.PlacesResult result = NearbyRestaurantsActivity.PlacesResult.parse(data);
+        assertEquals("NO_USEFUL_SELECTION", result.menuPersonalization.status); assertEquals(60, result.menuPersonalization.inputMenuCount);
+        assertEquals(2, result.places.size()); assertTrue(result.menuPersonalization.rankings.isEmpty());
+        assertEquals("UNAVAILABLE", NearbyRestaurantsActivity.MenuComparisonResult.parse(comparison, Collections.singletonList(ref(1))).status);
+    }
+
     private static void assertGeneralFallback(JsonObject data) {
         NearbyRestaurantsActivity.PlacesResult result = NearbyRestaurantsActivity.PlacesResult.parse(data);
         assertEquals(2, result.places.size()); assertTrue(result.menuPersonalization.rankings.isEmpty());
