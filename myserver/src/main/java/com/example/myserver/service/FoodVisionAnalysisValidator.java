@@ -3,7 +3,6 @@ package com.example.myserver.service;
 import com.example.myserver.dto.foodvision.FoodVisionAnalysis;
 import com.example.myserver.dto.foodvision.FoodVisionDetection;
 import com.example.myserver.exception.FoodVisionGenerationException;
-import java.text.Normalizer;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,12 +45,7 @@ public class FoodVisionAnalysisValidator {
                 || detection.confidence() == null) {
             throw new FoodVisionGenerationException();
         }
-        String name = Normalizer.normalize(detection.detectedName().strip(), Normalizer.Form.NFC)
-                .replaceAll("\\s+", " ");
-        if (name.isBlank()
-                || name.codePointCount(0, name.length()) > MAX_NAME_CODE_POINTS) {
-            throw new FoodVisionGenerationException();
-        }
+        String name = FoodVisionFoodNameNormalizer.normalize(detection.detectedName());
         return new FoodVisionDetection(name, detection.confidence());
     }
 }

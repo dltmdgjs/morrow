@@ -42,4 +42,18 @@ class FoodVisionPromptPolicyTest {
                         "최대 10개")
                 .doesNotContain("ai-health-chat");
     }
+
+    @Test
+    void promptRequiresKoreanCatalogNamesWithoutAddingExampleFoodsOrGuessingRecipes() throws Exception {
+        String prompt = new ClassPathResource("prompts/ai-food-vision-system.txt")
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertThat(prompt).contains(
+                "반드시 한글이 포함된 한국어 음식명",
+                "영어로만 된 이름을 반환하지 않습니다",
+                "한국 음식 데이터베이스에서 검색",
+                "hamburger는 햄버거", "french fries는 감자튀김", "milk는 우유",
+                "영어 원문, 번역 설명, 괄호 속 영어명을 병기하지 않습니다",
+                "사진에서 확인하지 못한 브랜드, 메뉴명, 재료, 조리법을 추가하지 않습니다",
+                "예시 음식을 사진 분석 결과에 추가하지 않습니다");
+    }
 }
