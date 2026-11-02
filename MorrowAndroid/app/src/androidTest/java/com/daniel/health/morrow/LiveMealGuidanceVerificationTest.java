@@ -212,9 +212,16 @@ public final class LiveMealGuidanceVerificationTest {
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
             if (Build.VERSION.SDK_INT < 29) return;
             for (View root : WindowInspector.getGlobalWindowViews()) {
-                View button = find(root, view -> view instanceof TextView && view.isShown() && view.isClickable()
-                        && "동의하고 안내 받기".contentEquals(((TextView) view).getText()));
-                if (button != null) { clicked.set(button.performClick()); return; }
+                // This opt-in test authorizes automatic guidance only. Never decide an
+                // additional, previously unasked manual-comparison purpose on the user's behalf.
+                View manual = find(root, view -> "dining-consent-manual".equals(view.getTag()) && view.isShown());
+                if (manual != null) return;
+                View guidance = find(root, view -> "dining-consent-guidance".equals(view.getTag()) && view.isShown());
+                View button = find(root, view -> "dining-consent-save".equals(view.getTag()) && view.isShown() && view.isClickable());
+                if (guidance != null && button != null) {
+                    if (!guidance.isSelected() && !guidance.performClick()) return;
+                    clicked.set(button.performClick()); return;
+                }
             }
         });
         return clicked.get();

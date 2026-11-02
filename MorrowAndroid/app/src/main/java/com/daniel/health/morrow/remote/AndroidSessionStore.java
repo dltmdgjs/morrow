@@ -34,7 +34,8 @@ final class AndroidSessionStore implements SessionStore {
                 if (current == null || current.memberId <= 0 || current.sessionKey == null
                         || current.accessToken == null || current.refreshToken == null || current.member == null
                         || current.refreshExpiresAt <= System.currentTimeMillis()) clear();
-                else if (current.menuComparisonConsentVersion != 0
+                else if (current.menuComparisonConsentVersion != -1
+                        && current.menuComparisonConsentVersion != 0
                         && current.menuComparisonConsentVersion != HealthGateway.MENU_COMPARISON_CONSENT_VERSION)
                     current = current.withMenuComparisonConsent(0);
                 if (current != null && current.mealGuidanceConsentVersion != -1

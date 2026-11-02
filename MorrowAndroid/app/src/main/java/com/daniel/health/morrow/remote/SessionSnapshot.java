@@ -13,7 +13,8 @@ final class SessionSnapshot {
     final long accessExpiresAt;
     final long refreshExpiresAt;
     final JsonObject member;
-    // Local, purpose-specific permission. Authentication responses never grant this permission.
+    // Local, purpose-specific decision: 0 unasked, -1 declined/withdrawn, current version agreed.
+    // Authentication responses never grant this permission.
     final int menuComparisonConsentVersion;
     // Independent automatic-guidance purpose: 0 unasked, -1 declined/withdrawn, current version agreed.
     final int mealGuidanceConsentVersion;
@@ -79,7 +80,7 @@ final class SessionSnapshot {
     }
 
     SessionSnapshot withMenuComparisonConsent(int version) {
-        if (version != 0 && version != HealthGateway.MENU_COMPARISON_CONSENT_VERSION)
+        if (version != -1 && version != 0 && version != HealthGateway.MENU_COMPARISON_CONSENT_VERSION)
             throw new IllegalArgumentException("Unsupported menu comparison consent version");
         return new SessionSnapshot(sessionKey, memberId, accessToken, refreshToken,
                 accessExpiresAt, refreshExpiresAt, member, version, mealGuidanceConsentVersion);

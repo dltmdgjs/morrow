@@ -61,13 +61,46 @@ public final class MenuComparisonGatewayTest {
     }
 
     @Test public void explicitAgreementAndWithdrawalAreLocalSynchronousAndVersioned() {
-        seed(); assertFalse(gateway.hasMenuComparisonConsent());
+        seed(); assertFalse(gateway.hasMenuComparisonConsent()); assertFalse(gateway.hasMenuComparisonDecision());
         assertTrue(gateway.grantMenuComparisonConsent()); assertTrue(gateway.hasMenuComparisonConsent());
+        assertTrue(gateway.hasMenuComparisonDecision());
         assertEquals(1, store.current().menuComparisonConsentVersion);
         assertFalse(gateway.currentMember().has("menuComparisonConsentVersion"));
         assertTrue(gateway.revokeMenuComparisonConsent()); assertFalse(gateway.hasMenuComparisonConsent());
-        assertEquals(0, store.current().menuComparisonConsentVersion);
+        assertTrue(gateway.hasMenuComparisonDecision());
+        assertEquals(-1, store.current().menuComparisonConsentVersion);
         assertTrue(gateway.hasSession()); assertEquals(0, server.getRequestCount());
+    }
+
+    @Test public void declineIsRememberedAfterGatewayRecreationButNeverPermitsComparison() throws Exception {
+        seed(); assertTrue(gateway.declineMenuComparisonConsent());
+        gateway = gateway(Runnable::run);
+        assertTrue(gateway.hasMenuComparisonDecision()); assertFalse(gateway.hasMenuComparisonConsent());
+        assertEquals(-1, store.current().menuComparisonConsentVersion);
+        Result<JsonObject> denied = new Result<>(); gateway.compareMenus(Collections.singletonList(REF_A), denied);
+        assertEquals("MENU_COMPARISON_CONSENT_REQUIRED", denied.failure().code);
+        assertEquals(0, server.getRequestCount());
+        server.enqueue(json("{\"restaurants\":[]}")); Result<JsonObject> ordinary = new Result<>();
+        gateway.nearbyRestaurantRecommendations(37.5, 127.0, 300, 8, ordinary); ordinary.success();
+        assertEquals("/api/members/17/nearby-restaurants/recommendations", take().getPath());
+        assertTrue(gateway.hasMenuComparisonDecision()); assertFalse(gateway.hasMenuComparisonConsent());
+        assertTrue(gateway.hasSession());
+    }
+
+    @Test public void rememberedManualDecisionDoesNotAnswerTheSeparateAutomaticGuidancePurpose() {
+        seed(); assertTrue(gateway.declineMenuComparisonConsent());
+        assertFalse(gateway.hasMealGuidanceDecision()); assertFalse(gateway.hasMealGuidanceConsent());
+        assertTrue(gateway.grantMealGuidanceConsent());
+        assertTrue(gateway.hasMenuComparisonDecision()); assertFalse(gateway.hasMenuComparisonConsent());
+        assertTrue(gateway.grantMenuComparisonConsent());
+        assertTrue(gateway.revokeMealGuidanceConsent());
+        assertTrue(gateway.hasMenuComparisonConsent()); assertTrue(gateway.hasMenuComparisonDecision());
+    }
+
+    @Test public void decliningAndWithdrawingWithoutASessionAreSafeNoOpsWithoutAStoredDecision() {
+        assertTrue(gateway.declineMenuComparisonConsent()); assertTrue(gateway.revokeMenuComparisonConsent());
+        assertFalse(gateway.hasMenuComparisonDecision()); assertFalse(gateway.hasMenuComparisonConsent());
+        assertNull(store.current()); assertEquals(0, server.getRequestCount());
     }
 
     @Test public void menuComparisonSendsOnlyUniqueDigestReferencesAndConsentVersion() throws Exception {
@@ -130,6 +163,7 @@ public final class MenuComparisonGatewayTest {
         take(); Runnable oldReply = callbacks.take();
         server.enqueue(new MockResponse().setResponseCode(204)); Result<Void> logout = new Result<>(); gateway.logout(logout);
         assertFalse(gateway.hasSession()); assertFalse(gateway.hasMenuComparisonConsent());
+        assertFalse(gateway.hasMenuComparisonDecision());
         oldReply.run(); assertEquals(0, deliveries.get());
         assertEquals("/api/auth/logout", take().getPath()); callbacks.take().run(); logout.success();
     }
@@ -143,7 +177,8 @@ public final class MenuComparisonGatewayTest {
         Result<JsonObject> login = new Result<>(); gateway.login("fixture@example.invalid", "fixture-password", login);
         assertEquals("/api/auth/login", take().getPath()); callbacks.take().run();
         assertEquals(18, login.success().get("id").getAsLong());
-        assertFalse(gateway.hasMenuComparisonConsent()); oldReply.run(); assertEquals(0, deliveries.get());
+        assertFalse(gateway.hasMenuComparisonConsent()); assertFalse(gateway.hasMenuComparisonDecision());
+        oldReply.run(); assertEquals(0, deliveries.get());
         assertEquals("/api/auth/logout", take().getPath());
     }
 
@@ -151,7 +186,17 @@ public final class MenuComparisonGatewayTest {
         seed(); gateway.grantMenuComparisonConsent();
         store.replace(SessionSnapshot.validate(authentication(17, "new"), null));
         assertFalse(gateway.hasMenuComparisonConsent());
+        assertFalse(gateway.hasMenuComparisonDecision());
         assertEquals(0, store.current().menuComparisonConsentVersion);
+    }
+
+    @Test public void declinedDecisionDoesNotCarryIntoAnotherAccountOrFreshLogin() {
+        seed(); assertTrue(gateway.declineMenuComparisonConsent());
+        store.replace(SessionSnapshot.validate(authentication(18, "other"), null));
+        assertFalse(gateway.hasMenuComparisonDecision()); assertFalse(gateway.hasMenuComparisonConsent());
+        assertTrue(gateway.declineMenuComparisonConsent());
+        store.replace(SessionSnapshot.validate(authentication(18, "fresh"), null));
+        assertFalse(gateway.hasMenuComparisonDecision()); assertFalse(gateway.hasMenuComparisonConsent());
     }
 
     @Test public void failedAgreementOrWithdrawalFailsClosedWithoutAnyHttp() {
@@ -159,6 +204,8 @@ public final class MenuComparisonGatewayTest {
         assertFalse(gateway.grantMenuComparisonConsent()); assertFalse(gateway.hasMenuComparisonConsent()); assertFalse(gateway.hasSession());
         seed(); gateway.grantMenuComparisonConsent(); store.failNextWrite = true;
         assertFalse(gateway.revokeMenuComparisonConsent()); assertFalse(gateway.hasMenuComparisonConsent()); assertFalse(gateway.hasSession());
+        seed(); store.failNextWrite = true;
+        assertFalse(gateway.declineMenuComparisonConsent()); assertFalse(gateway.hasMenuComparisonDecision()); assertFalse(gateway.hasSession());
         assertEquals(0, server.getRequestCount());
     }
 
@@ -194,7 +241,7 @@ public final class MenuComparisonGatewayTest {
             assertTrue(gateway.revokeMenuComparisonConsent());
         } finally { release.countDown(); }
         result.success(); assertFalse(gateway.hasMenuComparisonConsent());
-        assertEquals(0, store.current().menuComparisonConsentVersion);
+        assertTrue(gateway.hasMenuComparisonDecision()); assertEquals(-1, store.current().menuComparisonConsentVersion);
         assertEquals("fixture-access-rotated", store.current().accessToken);
         int reads = server.getRequestCount(); Result<JsonObject> rejected = new Result<>();
         gateway.compareMenus(Collections.singletonList(REF_A), rejected);

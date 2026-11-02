@@ -33,6 +33,7 @@ import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.ViewMatchers.*;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.is;
 
 /** In-memory synthetic login and loopback failure responses. Never touches the real app/session. */
 @RunWith(AndroidJUnit4.class)
@@ -75,8 +76,9 @@ public final class NearbySessionLossTest {
         assertFalse(gateway.hasMealGuidanceConsent()); assertFalse(gateway.hasMealGuidanceDecision());
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             host.onActivity(activity -> showDisclosure(activity, continued));
-            onView(withText("기록 기반 식사 선택 안내")).inRoot(isDialog()).check(matches(isDisplayed()));
-            onView(withText(containsString("이름·이메일·GPS 위치·Google 식당 정보·사진·리뷰는 보내지 않습니다.")))
+            onView(withText("주변 식당 이용 설정")).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withTagValue(is("dining-consent-details"))).inRoot(isDialog()).perform(scrollTo(), click());
+            onView(withText(containsString("이름·이메일·회원 ID·현재 위치·Google 식당 정보·사진·리뷰는 AI에 보내지 않아요.")))
                     .inRoot(isDialog()).check(matches(isDisplayed()));
             onView(withText("일반 검색만 이용")).inRoot(isDialog()).perform(scrollTo(), click());
             assertEquals(1, continued.get()); assertTrue(gateway.hasSession()); assertTrue(gateway.hasMenuComparisonConsent());
@@ -88,15 +90,20 @@ public final class NearbySessionLossTest {
         assertFalse(gateway.hasMealGuidanceConsent()); assertFalse(gateway.hasMenuComparisonConsent());
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             host.onActivity(activity -> showDisclosure(activity, continued));
-            onView(withText("동의하고 안내 받기")).inRoot(isDialog()).perform(scrollTo(), click());
+            onView(withTagValue(is("dining-consent-guidance"))).inRoot(isDialog()).perform(scrollTo(), click());
+            assertFalse("Selecting a toggle alone never persists agreement", gateway.hasMealGuidanceConsent());
+            assertFalse("Guidance selection never grants the separate manual purpose", gateway.hasMenuComparisonConsent());
+            assertEquals(0, server.getRequestCount());
+            onView(withTagValue(is("dining-consent-save"))).inRoot(isDialog()).perform(scrollTo(), click());
             assertEquals(1, continued.get()); assertTrue(gateway.hasMealGuidanceConsent()); assertFalse(gateway.hasMenuComparisonConsent());
             assertEquals(0, server.getRequestCount());
         }
     }
     private static void showDisclosure(NearbyRestaurantsActivity activity, AtomicInteger continued) {
         try {
-            Method disclosure = NearbyRestaurantsActivity.class.getDeclaredMethod("showMealGuidanceConsent", Runnable.class);
-            disclosure.setAccessible(true); disclosure.invoke(activity, (Runnable) continued::incrementAndGet);
+            Method disclosure = NearbyRestaurantsActivity.class.getDeclaredMethod("showDiningConsentChoices",
+                    boolean.class, boolean.class, Runnable.class);
+            disclosure.setAccessible(true); disclosure.invoke(activity, false, true, (Runnable) continued::incrementAndGet);
         } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
     }
     private void assertAuthLossCompletes() throws Exception {

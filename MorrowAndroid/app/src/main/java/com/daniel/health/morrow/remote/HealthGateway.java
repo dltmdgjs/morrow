@@ -142,6 +142,14 @@ public final class HealthGateway {
                 && current.menuComparisonConsentVersion == MENU_COMPARISON_CONSENT_VERSION;
     }
 
+    /** A declined or withdrawn optional purpose is remembered without authorizing transmission. */
+    public boolean hasMenuComparisonDecision() {
+        SessionSnapshot current = store.current();
+        return current != null && current.refreshExpiresAt > System.currentTimeMillis()
+                && (current.menuComparisonConsentVersion == -1
+                || current.menuComparisonConsentVersion == MENU_COMPARISON_CONSENT_VERSION);
+    }
+
     public boolean hasMealGuidanceConsent() {
         SessionSnapshot current = store.current();
         return !mealGuidanceConsentBlocked && current != null
@@ -191,14 +199,16 @@ public final class HealthGateway {
     public boolean grantMenuComparisonConsent() { return setMenuComparisonConsent(MENU_COMPARISON_CONSENT_VERSION); }
 
     /** Withdrawal stops future calls and discards pending replies; already sent data cannot be unsent. */
-    public boolean revokeMenuComparisonConsent() { return setMenuComparisonConsent(0); }
+    public boolean revokeMenuComparisonConsent() { return setMenuComparisonConsent(-1); }
+
+    public boolean declineMenuComparisonConsent() { return setMenuComparisonConsent(-1); }
 
     private boolean setMenuComparisonConsent(int version) {
         synchronized (authenticationLock) {
             SessionSnapshot current = store.current();
             if (current == null || current.refreshExpiresAt <= System.currentTimeMillis()) {
-                if (version == 0) invalidateMenuComparisons();
-                return version == 0;
+                if (version <= 0) invalidateMenuComparisons();
+                return version <= 0;
             }
             if (version == MENU_COMPARISON_CONSENT_VERSION && hasMenuComparisonConsent()) return true;
             invalidateMenuComparisons();

@@ -45,6 +45,7 @@ import com.daniel.health.morrow.data.NearbyLocationConsent;
 import com.daniel.health.morrow.remote.ApiError;
 import com.daniel.health.morrow.remote.HealthGateway;
 import com.daniel.health.morrow.ui.DesignUi;
+import com.daniel.health.morrow.ui.DiningConsentChoices;
 import com.daniel.health.morrow.ui.ConfirmSheet;
 import com.daniel.health.morrow.ui.ChoiceSheet;
 import com.daniel.health.morrow.ui.MenuNutritionDetailsSheet;
@@ -112,7 +113,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     private ActionButton menuComparisonButton;
     private LinearLayout menuComparisonSection;
     private final List<MenuAnnotationPanel> menuAnnotations = new ArrayList<>();
-    private boolean guidanceConsentPending;
+    private boolean diningConsentPending;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -211,10 +212,19 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
 
         if (!state.consented) {
             add(page, text(this, "현재 위치를 사용할까요?", 21, INK, true), 28);
-            add(page, text(this, "식당 검색을 위해 현재 위치를 한 번 확인해 서버와 Google에 전달합니다. 목표와 건강 기록은 서버 안에서 안내에 참고하며 Google에 전달하지 않습니다. 앱과 서버는 위치·검색 결과를 별도 파일이나 DB에 저장하지 않고 백그라운드에서 위치를 추적하지 않습니다. 대략적인 위치로도 이용할 수 있습니다.", 14, MUTED, false), 12);
-            add(page, text(this, "이 기기에서 동의 여부만 기억합니다. 위치 사용 설정에서 언제든 해제할 수 있어요.", 12, MUTED, false), 10);
+            add(page, text(this, "주변 식당 검색을 위해 현재 위치를 서버와 Google에 전달해요. 대략적인 위치도 가능하며 백그라운드에서 위치를 추적하지 않아요.", 14, MUTED, false), 12);
+            add(page, text(this, "위치와 검색 결과는 별도 저장하지 않아요. 이 기기에 동의 여부만 기억하며 설정에서 언제든 해제할 수 있어요.", 12, MUTED, false), 10);
+            final boolean manualNeeded = needsMenuComparisonDecision();
+            final boolean guidanceNeeded = needsMealGuidanceDecision();
+            final long consentMember = api.memberId();
+            final BooleanSupplier consentSession = api.sessionValidity();
+            DiningConsentChoices choices = manualNeeded || guidanceNeeded
+                    ? new DiningConsentChoices(this, manualNeeded, guidanceNeeded) : null;
+            if (choices != null) add(page, choices, 18);
             if (!state.error.isEmpty()) add(page, text(this, state.error, 13, BLUE, false), 10);
             add(page, button(this, "동의하고 현재 위치 확인", true, () -> {
+                if (choices != null && (!validConsentScope(consentMember, consentSession)
+                        || !saveDiningChoices(choices, manualNeeded, guidanceNeeded))) return;
                 if (!locationConsent.grant()) { state.error = "동의를 저장하지 못했어요. 다시 시도해 주세요."; render(); return; }
                 state.consented = true; requestLocation();
             }), 22);
@@ -318,10 +328,13 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
 
     private void requestLocation() {
         if (!started || !resumed || isFinishing() || !state.consented || state.busy()) return;
-        if (guidanceConsentPending) return;
-        if (BuildConfig.MEAL_GUIDANCE_ENABLED && api.hasSession() && !api.hasMealGuidanceDecision()) {
-            showMealGuidanceConsent(this::requestLocation); return;
+        if (diningConsentPending) return;
+        if (needsMenuComparisonDecision() || needsMealGuidanceDecision()) {
+            // Keep the foreground entry pending across rotation until a choice is resolved.
+            state.initialSearchPending = true;
+            showDiningConsentChoices(needsMenuComparisonDecision(), needsMealGuidanceDecision(), this::requestLocation); return;
         }
+        state.initialSearchPending = false;
         state.discardComparison();
         state.externalError = ""; state.error = "";
         if (hasLocationPermission()) locateOnce();
@@ -331,32 +344,58 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
     }
 
-    private void showMealGuidanceConsent(Runnable continueSearch) {
-        if (guidanceConsentPending || !started || !resumed || !api.hasSession()) return;
-        guidanceConsentPending = true;
+    private boolean needsMenuComparisonDecision() {
+        return api.hasSession() && !api.hasMenuComparisonDecision();
+    }
+
+    private boolean needsMealGuidanceDecision() {
+        return BuildConfig.MEAL_GUIDANCE_ENABLED && api.hasSession() && !api.hasMealGuidanceDecision();
+    }
+
+    private boolean validConsentScope(long memberId, BooleanSupplier session) {
+        return started && resumed && !isFinishing() && !isDestroyed() && !isChangingConfigurations()
+                && session.getAsBoolean() && api.memberId() == memberId;
+    }
+
+    private boolean saveDiningChoices(DiningConsentChoices choices, boolean manualNeeded, boolean guidanceNeeded) {
+        boolean saved = true;
+        if (manualNeeded) saved = choices.manualSelected() ? api.grantMenuComparisonConsent() : api.declineMenuComparisonConsent();
+        if (saved && guidanceNeeded) saved = choices.guidanceSelected() ? api.grantMealGuidanceConsent() : api.declineMealGuidanceConsent();
+        state.aiConsented = api.hasMenuComparisonConsent();
+        if (!saved) {
+            state.error = "기록 활용 선택을 저장하지 못했어요. 다시 시도해 주세요.";
+            state.externalError = state.error; state.emit();
+        }
+        return saved;
+    }
+
+    /** One initial surface for new purposes; location alone never grants a records permission. */
+    private void showDiningConsentChoices(boolean manualNeeded, boolean guidanceNeeded, Runnable continueSearch) {
+        if (diningConsentPending || !started || !resumed || !api.hasSession()) return;
+        diningConsentPending = true;
         final long memberId = api.memberId();
         final BooleanSupplier session = api.sessionValidity();
         Runnable decline = () -> {
-            guidanceConsentPending = false;
-            if (!started || !resumed || isFinishing() || isDestroyed() || !session.getAsBoolean() || api.memberId() != memberId) return;
-            api.declineMealGuidanceConsent(); continueSearch.run();
+            diningConsentPending = false;
+            if (!validConsentScope(memberId, session)) return;
+            boolean saved = !manualNeeded || api.declineMenuComparisonConsent();
+            if (saved && guidanceNeeded) saved = api.declineMealGuidanceConsent();
+            state.aiConsented = api.hasMenuComparisonConsent();
+            if (saved) continueSearch.run();
+            else { state.externalError = "기록 활용 선택을 저장하지 못했어요. 다시 시도해 주세요."; state.emit(); }
         };
-        ConfirmSheet.show(this, "기록 기반 식사 선택 안내",
-                "주변 식당에 들어오면 저장한 목표와 목표 영양 수치, 체중 목표 방향, 오늘과 최근 7일의 식사·운동 기록을 서버를 통해 OpenAI에 보내 이번 식사를 안내합니다. 식사 이름·식사 시간대·영양 요약, 운동 이름·시간·소모량, 출처가 확인된 공식 메뉴 이름과 공개 영양정보도 함께 참고합니다.\n\n"
-                        + "이름·이메일·회원 ID·GPS 위치·Google 식당 정보·사진·리뷰는 보내지 않습니다. 영양정보 없는 메뉴는 메뉴명만 비교하며 영양값이나 분량을 만들어내지 않습니다. 식당 유형은 탐색 기준이며 실제 메뉴나 영양값을 보장하지 않습니다.\n\n"
-                        + "동의하지 않아도 지도와 일반 검색을 이용할 수 있어요. 이 계정의 선택을 저장하며 전송 설정에서 언제든 해제할 수 있습니다.",
-                "동의하고 안내 받기", "일반 검색만 이용", false, () -> {
-                    guidanceConsentPending = false;
-                    if (!started || !resumed || isFinishing() || isDestroyed() || !session.getAsBoolean() || api.memberId() != memberId) return;
-                    if (!api.grantMealGuidanceConsent()) state.externalError = "안내 전송 동의를 저장하지 못했어요. 일반 검색을 이용할 수 있어요.";
-                    continueSearch.run();
-                }, decline).setOnCancelListener(dialog -> decline.run());
+        DiningConsentChoices.show(this, manualNeeded, guidanceNeeded, choices -> {
+            diningConsentPending = false;
+            if (!validConsentScope(memberId, session)) return;
+            if (saveDiningChoices(choices, manualNeeded, guidanceNeeded)) continueSearch.run();
+        }, decline);
     }
 
     private void showMealGuidanceSettings() {
         if (!started || !resumed || isFinishing() || isDestroyed()) return;
         if (!api.hasMealGuidanceConsent()) {
-            showMealGuidanceConsent(() -> {
+            showDiningConsentChoices(false, true, () -> {
+                if (!state.consented) { state.emit(); return; }
                 if (state.stage == Stage.RESULTS && Place.validCoordinates(state.latitude, state.longitude)) {
                     state.stage = Stage.READY; state.search(api, state.latitude, state.longitude);
                 } else requestLocation();
@@ -535,6 +574,12 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         status.setTag("restaurant-menu-comparison-status");
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(section, status, 7);
+        if (!api.hasMenuComparisonConsent()) {
+            TextView settings = text(this, "기록 활용 설정", 12, BLUE, true);
+            settings.setTag("restaurant-menu-comparison-enable"); settings.setMinimumHeight(dp(this, 44));
+            settings.setGravity(Gravity.CENTER_VERTICAL); settings.setFocusable(true);
+            settings.setOnClickListener(view -> showMenuComparisonSettings()); add(section, settings, 2);
+        }
         menuComparisonButton = button(this, state.aiStage == AiStage.COMPARING ? "비교 중…"
                 : state.aiStage == AiStage.COMPARED ? "다시 비교" : "메뉴 비교", true, this::requestMenuComparison);
         menuComparisonButton.setTag("restaurant-menu-comparison");
@@ -558,32 +603,25 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         if (refs.isEmpty()) return;
         if (state.aiConsented && api.hasMenuComparisonConsent()) { state.compareMenus(api); return; }
         state.discardComparison();
-        final int generation = state.aiGeneration;
-        final long memberId = api.memberId();
-        state.aiStage = AiStage.CONSENT; state.emitAi();
-        ConfirmSheet.show(this, "기록 기반 메뉴 비교 전송 동의",
-                "하루 목표 열량, 오늘과 최근 식사 기록의 영양 요약, 검수된 공식 메뉴 정보를 서버를 통해 OpenAI에 보냅니다.\n\n"
-                        + "이름·이메일·체중·GPS 위치·Google 식당명·평점·사진은 보내지 않습니다.\n\n"
-                        + "동의하지 않아도 식당 검색과 지도를 사용할 수 있습니다. 동의 후에도 직접 비교를 누를 때만 전송하며, 메뉴 비교 전송 설정에서 언제든 해제할 수 있어요.",
-                "동의하고 비교", "검색만 이용", false, () -> {
-                    if (!started || !resumed || isFinishing() || isDestroyed()
-                            || !state.sameComparisonSelection(generation, memberId, refs) || api.memberId() != memberId) return;
-                    if (!api.grantMenuComparisonConsent()) {
-                        state.aiStage = AiStage.ERROR; state.aiError = "전송 동의를 저장하지 못했어요. 로그인과 설정을 확인한 뒤 다시 시도해 주세요.";
-                        state.emitAi(); return;
-                    }
-                    state.aiConsented = true; state.aiStage = AiStage.IDLE; state.compareMenus(api);
-                }).setOnDismissListener(dialog -> {
-                    if (!state.cleared && state.aiGeneration == generation && state.aiStage == AiStage.CONSENT) {
-                        state.aiStage = AiStage.IDLE; state.emitAi();
-                    }
-                });
+        state.aiStage = AiStage.ERROR;
+        state.aiError = api.hasSession() ? "기록 활용 설정에서 메뉴 비교를 허용할 수 있어요."
+                : "메뉴 비교는 로그인한 뒤 사용할 수 있어요.";
+        state.emitAi();
     }
 
     private void showMenuComparisonSettings() {
         if (!started || !resumed || isFinishing() || isDestroyed()) return;
         if (!api.hasMenuComparisonConsent()) {
-            ConfirmSheet.info(this, "메뉴 비교 전송 설정", "아직 전송에 동의하지 않았어요. 메뉴 비교를 처음 누를 때 전송 내용을 확인하고 선택할 수 있습니다. 식당 검색은 동의 없이도 이용할 수 있어요.", "확인");
+            if (!api.hasSession()) {
+                ConfirmSheet.info(this, "메뉴 비교 전송 설정", "메뉴 비교는 로그인한 뒤 사용할 수 있어요. 식당 검색은 계속 이용할 수 있어요.", "확인");
+                return;
+            }
+            // Only an explicit settings action reopens a previously declined purpose.
+            showDiningConsentChoices(true, false, () -> {
+                state.aiConsented = api.hasMenuComparisonConsent(); state.discardComparison();
+                // Rebuild unsubmitted initial choices so they cannot overwrite this saved decision.
+                if (!state.consented) state.emit(); else state.emitAi();
+            });
             return;
         }
         final long memberId = api.memberId();
@@ -1233,7 +1271,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         });
     }
     private void startPendingSearch() {
-        if (!started || !resumed || isFinishing() || isDestroyed()) return;
+        if (!started || !resumed || isFinishing() || isDestroyed() || diningConsentPending) return;
         if (state.initialSearchPending && state.consented && state.stage == Stage.READY) {
             state.initialSearchPending = false; requestLocation();
         }
