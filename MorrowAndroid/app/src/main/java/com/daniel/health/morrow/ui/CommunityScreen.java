@@ -193,7 +193,19 @@ public final class CommunityScreen extends LinearLayout {
             image.setOnClickListener(v->{if(full)openPhoto(postId);else openDetail(postId);});add(box,image,12);image.getLayoutParams().height=d(full?220:184);loadImage(postId,image);
         }
         TextView text=t(str(post,"text"),14,INK,false);if(!full){text.setMaxLines(4);text.setEllipsize(TextUtils.TruncateAt.END);click(text,"게시글과 댓글 보기",()->openDetail(postId));}text.setTag("community-post-text-"+postId);add(box,text,12);
-        List<JsonObject> records=CommunityRecords.list(post);for(int i=0;i<records.size();i++){JsonObject record=records.get(i);LinearLayout preview=snapshot(record);if(!full)click(preview,"게시글 보기",()->openDetail(postId));add(box,preview,8);if("EXERCISE".equals(str(record,"kind"))){JsonObject source=post.deepCopy();source.add("record",record.deepCopy());ActionButton take=button(activity,"내 운동 계획에 담기",false,()->new ImportUi(source).show());take.setTag("community-import-"+postId+"-"+i);add(box,take,4);}}
+        List<JsonObject> records=CommunityRecords.list(post);
+        for(int i=0;i<records.size();i++){
+            JsonObject record=records.get(i);LinearLayout preview;
+            if("EXERCISE".equals(str(record,"kind"))){
+                JsonObject source=post.deepCopy();source.add("record",record.deepCopy());
+                String duration=known(record,"durationMinutes")?CommunitySharePreview.value(record,"durationMinutes","분"):"시간 비공개";
+                CommunityExerciseRow exercise=new CommunityExerciseRow(activity,str(record,"name"),duration,()->new ImportUi(source).show());
+                exercise.setTag("community-exercise-"+postId+"-"+i);
+                exercise.addButton().setTag("community-import-"+postId+"-"+i);preview=exercise;
+            }else preview=snapshot(record);
+            if(!full)click(preview,"게시글 보기",()->openDetail(postId));
+            add(box,preview,8);
+        }
         LinearLayout actions=row(activity);
         actions.addView(reaction("heart",bool(post,"cheered"),"응원 "+(long)num(post,"cheerCount"),"community-cheer-"+postId,
                 pending.contains("cheer:"+postId),()->react(post,true)),weight());
