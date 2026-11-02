@@ -99,7 +99,8 @@ public final class CommunityLiveVerificationTest {
     private HealthGateway previousGateway;
     private PreferenceSnapshot preferences;
     private Account source, recipient;
-    private long foodMasterId, exerciseMasterId, stretchMasterId, foodPostId, exercisePostId, sourceAuthorId;
+    private long foodMasterId, exerciseMasterId, stretchMasterId, foodPostId, exercisePostId,
+            manualExercisePostId, publicTimedExercisePostId, sourceAuthorId;
 
     @Test public void isolatedCommunitySharingAndRecipientImportsWorkInTheActualApp() throws Exception {
         assumeTrue("Explicit opt-in only; never run against the normal app",
@@ -153,6 +154,14 @@ public final class CommunityLiveVerificationTest {
             JsonObject exercisePostBody = post("EXERCISE", "함께 가볍게 움직여요. 내 계획은 직접 정해요.", "EXERCISE", sourceExercise);
             exercisePostBody.remove("recordId"); exercisePostBody.add("recordIds", ids(sourceExercise, sourceStretch));
             exercisePostId = id(scoped(source, "POST", "community/posts", exercisePostBody)); source.posts.add(exercisePostId);
+            long manualExerciseId = id(scoped(source, "POST", "exercises", json("date", today.toString(),
+                    "exerciseName", "빠르게 걷기", "duration", 15, "caloriesBurned", 123)));
+            JsonObject manualPost = post("EXERCISE", "직접 입력한 운동 이름도 확인해요.", "EXERCISE", manualExerciseId);
+            manualPost.addProperty("shareDuration", true);
+            manualExercisePostId = id(scoped(source, "POST", "community/posts", manualPost)); source.posts.add(manualExercisePostId);
+            JsonObject publicTimedPost = post("EXERCISE", "공개한 25분 운동은 시간 입력 없이 확인해요.", "EXERCISE", sourceExercise);
+            publicTimedPost.addProperty("shareDuration", true);
+            publicTimedExercisePostId = id(scoped(source, "POST", "community/posts", publicTimedPost)); source.posts.add(publicTimedExercisePostId);
             assertEquals("Retry must return the same post", exercisePostId,
                     id(scoped(source, "POST", "community/posts", exercisePostBody)));
             JsonObject changedPost = exercisePostBody.deepCopy(); changedPost.addProperty("text", "다른 본문");
@@ -229,21 +238,58 @@ public final class CommunityLiveVerificationTest {
             assertEquals("Viewing or requesting a removed meal import must not create food records", 1, records(recipient, "foods").size());
             report.addProperty("communityMealImportUiAndEndpointRemoved", true);
 
-            phase("EXPLICIT_PLAN_IMPORT_AND_CONFIRMED_COMPLETION_IN_ACTUAL_UI");
+            phase("DIRECT_PLAN_TIME_CONFIRMATION_AND_CONFIRMED_COMPLETION_IN_ACTUAL_UI");
             assertEquals(0, records(recipient, "exercises").size());
-            tap("community-import-" + exercisePostId + "-0", false, true);
-            awaitTag("community-import-search", true);
-            onView(tag("community-import-confirm")).inRoot(isDialog()).check((view, error) -> {
-                assertNull(error); assertFalse("A shared exercise must not auto-select a recipient catalog item", view.isEnabled());
+            tap("community-import-" + publicTimedExercisePostId + "-0", false, true);
+            awaitTag("community-import-name", true);
+            onView(tag("community-import-search")).check(doesNotExist());
+            onView(tag("community-import-amount")).inRoot(isDialog()).check((view, error) -> {
+                assertNull(error); assertEquals("25", ((android.widget.TextView) view).getText().toString());
             });
-            awaitTag("community-catalog-" + exerciseMasterId, true);
-            tap("community-catalog-" + exerciseMasterId, true, true);
+            assertTrue("A linked exercise with public whole minutes is ready without typing or search",
+                    enabledTag("community-import-confirm", true));
+            capture("community-live-public-duration-confirmation");
+            tap("community-import-cancel", true, false);
+            assertEquals("Canceling a public-duration confirmation must not create a plan", 0, plans(recipient).size());
+            assertEquals(0, records(recipient, "exercises").size());
+            report.addProperty("linkedPublicDurationIsImmediatelyReadyWithoutTyping", true);
+            tap("community-import-" + exercisePostId + "-0", false, true);
+            awaitTag("community-import-name", true);
+            onView(tag("community-import-search")).check(doesNotExist());
+            onView(tag("community-import-date")).check(doesNotExist());
+            onView(tag("community-catalog-" + exerciseMasterId)).check(doesNotExist());
+            onView(tag("community-import-name")).inRoot(isDialog()).check((view, error) -> {
+                assertNull(error); assertEquals("빠르게 걷기", ((android.widget.TextView) view).getText().toString());
+            });
+            onView(tag("community-import-amount")).inRoot(isDialog()).check((view, error) -> {
+                assertNull(error); assertEquals("Hidden public duration must not invent a 30-minute default", "",
+                        ((android.widget.TextView) view).getText().toString());
+            });
+            onView(tag("community-import-confirm")).inRoot(isDialog()).check((view, error) -> {
+                assertNull(error); assertFalse("Hidden public duration requires the recipient's explicit time", view.isEnabled());
+            });
             type("community-import-amount", "20");
             capture("community-live-plan-import");
             tap("community-import-confirm", true, false);
             await(() -> plans(recipient).size() == 1, "UI plan was not saved");
             assertEquals("Saving a plan must not create an exercise", 0, records(recipient, "exercises").size());
             long planId = id(plans(recipient).get(0).getAsJsonObject());
+            report.addProperty("linkedExerciseUsesNameAndTimeOnlyWithoutManualSearch", true);
+            // A manually entered exercise has no master ID. The UI may perform one exact-name
+            // lookup, but still presents only the immutable name and editable shared minutes.
+            assertNullValue(obj(detail(recipient, manualExercisePostId), "record"), "exerciseMasterId");
+            tap("community-import-" + manualExercisePostId + "-0", false, true);
+            awaitTag("community-import-name", true);
+            onView(tag("community-import-search")).check(doesNotExist());
+            onView(tag("community-import-amount")).inRoot(isDialog()).check((view, error) -> {
+                assertNull(error); assertEquals("15", ((android.widget.TextView) view).getText().toString());
+            });
+            await(() -> enabledTag("community-import-confirm", true), "Exact unique manual name must resolve automatically");
+            capture("community-live-manual-exercise-confirmation");
+            tap("community-import-cancel", true, false);
+            assertEquals("Canceling a resolved manual exercise must not create another plan", 1, plans(recipient).size());
+            assertEquals(0, records(recipient, "exercises").size());
+            report.addProperty("manualNameResolvesAutomaticallyWithoutManualSearchUi", true);
             clickActivity("nav-coach"); awaitTag("community-workout-complete-" + planId, false);
             tap("community-workout-complete-" + planId, false, true);
             awaitTag("workout-completion-confirm", true);
@@ -618,6 +664,13 @@ public final class CommunityLiveVerificationTest {
         if (dialog) control = control.inRoot(isDialog());
         if (scroll) control.perform(scrollTo());
         control.perform(click()); InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+    }
+    private boolean enabledTag(String value, boolean dialog) {
+        AtomicBoolean enabled = new AtomicBoolean();
+        androidx.test.espresso.ViewInteraction control = onView(tag(value));
+        if (dialog) control = control.inRoot(isDialog());
+        control.check((view, error) -> { assertNull(error); enabled.set(view.isEnabled()); });
+        return enabled.get();
     }
     private void type(String tag, String text) {
         type(tag, text, true);
