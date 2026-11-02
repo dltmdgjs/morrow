@@ -202,6 +202,52 @@ public final class MenuComparisonLayoutTest {
         }
     }
 
+    @Test public void brandStandardMenusShowExplicitScopeAndBranchVariationWithoutChangingComparisonOrPhotos() {
+        JsonObject data = fixture(false, true);
+        for (com.google.gson.JsonElement item : data.getAsJsonArray("restaurants")) {
+            JsonObject menu = item.getAsJsonObject().getAsJsonArray("recommendedMenus").get(0).getAsJsonObject();
+            menu.addProperty("useBasis", "PUBLIC_FACTS_ONLY"); menu.addProperty("menuScope", "BRAND_STANDARD");
+            menu.addProperty("brandId", "fixture-brand-kr");
+            JsonArray prose = new JsonArray(); prose.add("지점 판매를 확정하는 원문 소개는 표시하지 않음"); menu.add("reasons", prose);
+        }
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            host.onActivity(activity -> {
+                NearbyRestaurantsActivity.NearbyState value = state(activity);
+                assertTrue(value.selected.hasBrandStandardMenus());
+                assertNotNull(findTag(activity.getWindow().getDecorView(), "menu-brand-standard"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "브랜드 공식 표준 메뉴"));
+                assertNotNull(findTag(activity.getWindow().getDecorView(), "menu-brand-variation-note"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "지점 별로 메뉴가 상이할 수 있습니다."));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "열량 450.5 kcal"));
+                assertNull(findText(activity.getWindow().getDecorView(), "지점 판매를 확정하는 원문 소개는 표시하지 않음"));
+                assertEquals(2, value.comparisonRefs().size());
+                SurfaceSnapshot surface = new SurfaceSnapshot(activity);
+                value.aiResult = NearbyRestaurantsActivity.MenuComparisonResult.parse(comparison(), value.comparisonRefs());
+                assertEquals("COMPARED", value.aiResult.status); value.aiStage = NearbyRestaurantsActivity.AiStage.COMPARED;
+                value.emitAi(); surface.assertUnchanged(activity);
+                assertNotNull(findText(activity.getWindow().getDecorView(), "브랜드 공식 표준 메뉴"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "지점 별로 메뉴가 상이할 수 있습니다."));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "내 기록 비교 · 2순위"));
+                assertNull(find(activity.getWindow().getDecorView(), view -> view instanceof RestaurantPhotoPanel));
+            });
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    @Test public void legacyExactBranchMenusDoNotAcquireABrandStandardLabel() {
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(fixture(false, true))) {
+            host.onActivity(activity -> {
+                assertFalse(state(activity).selected.hasBrandStandardMenus());
+                assertEquals("BRANCH_REVIEWED", state(activity).selected.menus.get(0).menuScope);
+                assertNull(findTag(activity.getWindow().getDecorView(), "menu-brand-standard"));
+                assertNull(findText(activity.getWindow().getDecorView(), "브랜드 공식 표준 메뉴"));
+                assertNull(findTag(activity.getWindow().getDecorView(), "menu-brand-variation-note"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "확인된 메뉴 참고"));
+            });
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
     @Test public void noUsefulSelectionShowsAnOrdinaryExplorationHintForAutomaticAndManualResults() {
         JsonObject data = fixture(false, true);
         JsonObject empty = comparison(); empty.addProperty("status", "NO_USEFUL_SELECTION");

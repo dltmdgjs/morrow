@@ -43,9 +43,10 @@ public class AutomaticMenuPersonalizationService {
         if (!Integer.valueOf(2).equals(consentVersion)) return MenuComparisonResponse.empty("NOT_CONSENTED", 0);
         if (!"READY".equals(context.status()) || context.diningRecordContext() == null)
             return MenuComparisonResponse.empty("REVIEW_REQUIRED", 0);
-        // Only exact linked, approved and current own-catalog facts; not names scraped from Places.
+        // Exact branch or explicit official standard scope is resolved locally; restaurant names
+        // never enter the model. A standard scope is not evidence of actual branch availability.
         List<List<String>> branches = places.restaurants().stream().limit(40)
-                .map(place -> catalog.find(place.placeId()).stream()
+                .map(place -> OfficialMenuCatalog.menusFor(catalog, place.placeId(), place.name()).stream()
                         .filter(menu -> place.placeId().equals(menu.placeId()) && !menu.developmentPreview())
                         .sorted(Comparator.comparing(OfficialMenuCatalogProperties.Entry::menuId))
                         .map(OfficialMenuCatalog::comparisonRef).toList()).toList();
@@ -117,6 +118,19 @@ public class AutomaticMenuPersonalizationService {
             cache.putIfAbsent(key, new Cached(result, clock.instant().plus(Duration.ofMinutes(15))));
             pending.remove(key, work); return cache.get(key).result();
         }
+    }
+
+    /**
+     * Reuse the one existing type-search budget when no current reviewed menu was found.
+     * This inspects local literal applicability only; it never guesses menu facts or calls the model.
+     */
+    boolean needsMenuDiscovery(Integer consentVersion, Personalization context, NearbyRestaurantsResponse places) {
+        if (!enabled || !Integer.valueOf(2).equals(consentVersion) || !"READY".equals(context.status())
+                || context.diningRecordContext() == null) return false;
+        return places.restaurants().stream().noneMatch(place -> OfficialMenuCatalog.menusFor(catalog, place.placeId(), place.name()).stream()
+                .anyMatch(menu -> place.placeId().equals(menu.placeId()) && !menu.developmentPreview()
+                        && !context.asOfDate().isBefore(menu.checkedAt()) && !context.asOfDate().isAfter(menu.expiresAt())
+                        && OfficialMenuCatalog.comparisonRef(menu) != null));
     }
 
     static MenuComparisonInput input(List<String> refs, Map<String, OfficialMenuCatalogProperties.Entry> resolved,

@@ -2,6 +2,7 @@ package com.example.myserver.service.places;
 
 import com.example.myserver.service.places.OfficialMenuCatalogProperties.Entry;
 import com.example.myserver.service.places.ReviewedMenuCatalogDocument.Branch;
+import com.example.myserver.service.places.ReviewedMenuCatalogDocument.BrandMenuScope;
 import com.example.myserver.service.places.ReviewedMenuCatalogDocument.Menu;
 import com.example.myserver.service.places.ReviewedMenuCatalogDocument.Source;
 import com.fasterxml.jackson.core.JsonParser;
@@ -87,6 +88,10 @@ public final class ReviewedMenuCatalogReader {
         requireList(document.brands(), 100, "brands");
         requireList(document.menus(), 5000, "menus");
         requireList(document.branches(), 1000, "branches");
+        if (document.brandMenuScopes() != null && document.schemaVersion() != 2)
+            fail("brandMenuScopes requires schemaVersion 2");
+        var brandScopes = document.brandMenuScopes() == null ? List.<BrandMenuScope>of() : document.brandMenuScopes();
+        requireList(brandScopes, 200, "brandMenuScopes");
         Map<String, Source> sources = new HashMap<>();
         for (Source source : document.sources()) {
             if (source == null || !identifier(source.id(), 80) || sources.putIfAbsent(source.id(), source) != null)
@@ -199,10 +204,75 @@ public final class ReviewedMenuCatalogReader {
                 projected.add(new Entry(branch.placeId(), menu.id(), menu.name(), blankToNull(menu.portion()), saleSource.url(),
                         checked, expiry, menu.calories(), menu.carbohydrate(), menu.protein(), menu.fat(), menu.portionStatus(),
                         nutritionSource == null ? null : nutritionSource.url(),
-                        preview, preview ? "DEVELOPMENT_PREVIEW" : factsOnly ? "PUBLIC_FACTS_ONLY" : "APPROVED_SOURCE"));
+                        preview, preview ? "DEVELOPMENT_PREVIEW" : factsOnly ? "PUBLIC_FACTS_ONLY" : "APPROVED_SOURCE",
+                        "BRANCH_REVIEWED", branch.brandId()));
             }
             if (projected.size() > before) activeBranches++;
             else heldBranchReasons.merge("NO_ELIGIBLE_MENU", 1, Integer::sum);
+        }
+        Set<String> scopeIds = new HashSet<>(), aliases = new HashSet<>();
+        List<BrandScopeProjection> standardMenus = new ArrayList<>();
+        Map<String, Integer> heldScopeReasons = new LinkedHashMap<>();
+        int activeScopes = 0, activeStandardEntries = 0;
+        for (var scope : brandScopes) {
+            if (scope == null || !identifier(scope.id(), 80) || !scopeIds.add(scope.id())
+                    || !brands.containsKey(scope.brandId()) || !sources.containsKey(scope.sourceId()))
+                fail("invalid brand menu scope id, brand or source reference");
+            requireList(scope.nameAliases(), 20, "brand scope nameAliases");
+            if (scope.nameAliases().isEmpty()) fail("brand scope requires aliases");
+            for (String alias : scope.nameAliases()) {
+                if (!BrandMenuNameMatcher.validAlias(alias) || !aliases.add(BrandMenuNameMatcher.normalize(alias)))
+                    fail("invalid or duplicate normalized brand alias");
+            }
+            requireList(scope.excludedNamePrefixes(), 30, "brand scope excludedNamePrefixes");
+            Set<String> exclusions = new HashSet<>();
+            for (String prefix : scope.excludedNamePrefixes()) {
+                if (!BrandMenuNameMatcher.validAlias(prefix) || !exclusions.add(BrandMenuNameMatcher.normalize(prefix)))
+                    fail("invalid or duplicate excluded brand prefix");
+            }
+            state(scope.verificationStatus(), Set.of("PENDING", "VERIFIED"), "brand menu scope verificationStatus");
+            dates(scope.checkedAt(), scope.expiresAt(), today);
+            requireList(scope.supportingSourceIds(), 10, "brand scope supportingSourceIds");
+            Set<String> support = new HashSet<>();
+            for (String source : scope.supportingSourceIds())
+                if (!sources.containsKey(source) || !support.add(source)) fail("unknown or duplicate brand scope supporting source");
+            requireList(scope.menuIds(), OfficialMenuCatalogLimits.MAX_MENUS_PER_BRANCH, "brand scope menuIds");
+            Set<String> scopedIds = new HashSet<>();
+            for (String id : scope.menuIds()) {
+                Menu menu = menus.get(id);
+                if (menu == null || !scopedIds.add(id) || !scope.brandId().equals(menu.brandId()))
+                    fail("duplicate, missing or cross-brand standard menu reference");
+            }
+            String reason = brandScopeReason(scope, sources, today);
+            List<Entry> entries = new ArrayList<>();
+            if (reason == null) for (String id : scope.menuIds()) {
+                Menu menu = menus.get(id);
+                // Brand fallbacks are never a preview: every menu and scope source must pass strict use gates.
+                if (menuReason(menu, sources, today, false) != null) continue;
+                var evidence = menuSources(menu, sources); evidence.addAll(scopeSources(scope, sources));
+                boolean facts = evidence.stream().anyMatch(source -> usesFactsReview(source, MENU_FACTS, today));
+                LocalDate checked = max(scope.checkedAt(), menu.checkedAt()), expiry = min(scope.expiresAt(), menu.expiresAt());
+                for (Source source : evidence) {
+                    checked = max(checked, source.checkedAt()); expiry = min(expiry, source.expiresAt());
+                    if (usesFactsReview(source, MENU_FACTS, today)) {
+                        checked = max(checked, source.factsOnlyReview().checkedAt());
+                        expiry = min(expiry, source.factsOnlyReview().expiresAt());
+                    }
+                }
+                if (expiry.isBefore(checked)) continue;
+                if (projected.size() + activeStandardEntries + entries.size() >= OfficialMenuCatalogLimits.MAX_PROJECTED_ENTRIES)
+                    fail("active branch/brand catalog exceeds projection limit");
+                Source sale = sources.get(menu.sourceId());
+                Source nutrition = menu.nutritionSourceId() == null ? null : sources.get(menu.nutritionSourceId());
+                entries.add(new Entry("brand-standard." + scope.id(), menu.id(), menu.name(), blankToNull(menu.portion()),
+                        sale.url(), checked, expiry, menu.calories(), menu.carbohydrate(), menu.protein(), menu.fat(),
+                        menu.portionStatus(), nutrition == null ? null : nutrition.url(), false,
+                        facts ? "PUBLIC_FACTS_ONLY" : "APPROVED_SOURCE", "BRAND_STANDARD", scope.brandId()));
+            }
+            if (entries.isEmpty()) heldScopeReasons.merge(reason == null ? "NO_ELIGIBLE_MENU" : reason, 1, Integer::sum);
+            else { activeScopes++; activeStandardEntries += entries.size(); }
+            // Retain even held scope aliases, so ambiguous/pending sub-brands cannot fall through to a broader brand.
+            standardMenus.add(new BrandScopeProjection(scope, List.copyOf(entries)));
         }
         Map<String, Integer> heldMenuReasons = new LinkedHashMap<>();
         List<BrandReport> brandReports = new ArrayList<>();
@@ -236,8 +306,11 @@ public final class ReviewedMenuCatalogReader {
                 (int) document.sources().stream().filter(source -> "APPROVED".equals(source.useApproval())).count(),
                 (int) document.sources().stream().filter(source -> usesFactsReview(source, MENU_FACTS, today)
                         || usesFactsReview(source, BRANCH_FACTS, today)).count(), factsOnlyMenus,
-                (int) projected.stream().filter(entry -> "PUBLIC_FACTS_ONLY".equals(entry.useBasis())).count());
-        return new Result(document, List.copyOf(projected), Set.copyOf(reservedIdentities), report);
+                (int) projected.stream().filter(entry -> "PUBLIC_FACTS_ONLY".equals(entry.useBasis())).count(),
+                brandScopes.size(), activeScopes, activeStandardEntries,
+                (int) standardMenus.stream().flatMap(scope -> scope.entries().stream())
+                        .filter(entry -> "PUBLIC_FACTS_ONLY".equals(entry.useBasis())).count(), orderedSnapshot(heldScopeReasons));
+        return new Result(document, List.copyOf(projected), Set.copyOf(reservedIdentities), report, List.copyOf(standardMenus));
     }
 
     private static String menuReason(Menu menu, Map<String, Source> sources, LocalDate today, boolean developmentPreview) {
@@ -259,6 +332,20 @@ public final class ReviewedMenuCatalogReader {
         var evidence = new ArrayList<Source>(); evidence.add(sources.get(branch.sourceId()));
         for (String sourceId : branch.supportingSourceIds()) evidence.add(sources.get(sourceId));
         return evidence;
+    }
+    private static ArrayList<Source> scopeSources(BrandMenuScope scope, Map<String, Source> sources) {
+        var evidence = new ArrayList<Source>(); evidence.add(sources.get(scope.sourceId()));
+        for (String id : scope.supportingSourceIds()) evidence.add(sources.get(id));
+        return evidence;
+    }
+    private static String brandScopeReason(BrandMenuScope scope, Map<String, Source> sources, LocalDate today) {
+        var evidence = scopeSources(scope, sources);
+        if (!current(scope.checkedAt(), scope.expiresAt(), today)
+                || evidence.stream().anyMatch(source -> !current(source.checkedAt(), source.expiresAt(), today))) return "EXPIRED";
+        if (!"VERIFIED".equals(scope.verificationStatus())) return "BRAND_SCOPE_UNVERIFIED";
+        if (evidence.stream().anyMatch(source -> factReviewExpired(source, MENU_FACTS, today))) return "FACT_REVIEW_EXPIRED";
+        if (evidence.stream().anyMatch(source -> !allowed(source, MENU_FACTS, today, false))) return "SOURCE_NOT_APPROVED";
+        return null;
     }
     private static String branchReason(Branch branch, Map<String, Source> sources, LocalDate today, boolean developmentPreview) {
         var evidence = branchSources(branch, sources);
@@ -327,7 +414,9 @@ public final class ReviewedMenuCatalogReader {
     }
     private static void fail(String detail) { throw new IllegalArgumentException("메뉴 자료 검증 실패: " + detail); }
 
-    public record Result(ReviewedMenuCatalogDocument document, List<Entry> activeEntries, Set<String> reservedIdentities, ValidationReport report) {}
+    public record BrandScopeProjection(BrandMenuScope scope, List<Entry> entries) {}
+    public record Result(ReviewedMenuCatalogDocument document, List<Entry> activeEntries, Set<String> reservedIdentities,
+                         ValidationReport report, List<BrandScopeProjection> brandScopes) {}
     public record BrandReport(String brandId, String name, int collectedMenus, int eligibleMenus, int heldMenus,
                               int expiredMenus, int collectedBranches, int verifiedIdentityBranches) {}
     public record ValidationReport(boolean valid, int schemaVersion, String catalogVersion, LocalDate asOfDate, String sha256,
@@ -335,5 +424,7 @@ public final class ReviewedMenuCatalogReader {
                                    int expiredMenuCount, int collectedBranchCount, int verifiedIdentityBranchCount, int activeBranchCount,
                                    int activePlaceMenuEntryCount, Map<String, Integer> heldMenuReasons, Map<String, Integer> heldBranchReasons,
                                    List<BrandReport> brands, int approvedSourceCount, int factsOnlyReviewedSourceCount,
-                                   int factsOnlyEligibleMenuCount, int factsOnlyActivePlaceMenuEntryCount) {}
+                                   int factsOnlyEligibleMenuCount, int factsOnlyActivePlaceMenuEntryCount,
+                                   int collectedBrandMenuScopeCount, int activeBrandMenuScopeCount, int activeBrandMenuEntryCount,
+                                   int factsOnlyActiveBrandMenuEntryCount, Map<String, Integer> heldBrandMenuScopeReasons) {}
 }

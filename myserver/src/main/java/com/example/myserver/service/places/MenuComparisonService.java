@@ -98,9 +98,11 @@ public class MenuComparisonService {
             // Unknown portions cannot support quantitative comparisons even when a source reports some numbers.
             menus.add(new MenuComparisonInput.Menu(id, menu.name(), menu.portion(), quantitative ? menu.calories() : null,
                     quantitative ? menu.carbohydrate() : null, quantitative ? menu.protein() : null,
-                    quantitative ? menu.fat() : null, quantitative ? "NUTRITION_AVAILABLE" : "NAME_ONLY"));
-            evidence.add(new MenuComparisonInput.Evidence(id + "_NAME", id, "확인된 메뉴명은 ‘" + menu.name()
-                    + "’이에요. 실제 재료와 조리 방법은 주문 전에 확인해 주세요."));
+                    quantitative ? menu.fat() : null, quantitative ? "NUTRITION_AVAILABLE" : "NAME_ONLY", menu.menuScope()));
+            evidence.add(new MenuComparisonInput.Evidence(id + "_NAME", id, ("BRAND_STANDARD".equals(menu.menuScope())
+                    ? "브랜드 공식 표준 메뉴명은 ‘" : "확인된 메뉴명은 ‘") + menu.name()
+                    + "’이에요. " + ("BRAND_STANDARD".equals(menu.menuScope()) ? "지점 별로 메뉴가 상이할 수 있습니다. " : "")
+                    + "실제 재료와 조리 방법은 주문 전에 확인해 주세요."));
             if (!quantitative) continue;
             evidence.add(new MenuComparisonInput.Evidence(id + "_PORTION", id, "공식 ‘" + menu.portion() + "’ 기준 정보예요. 현재 판매 여부는 식당에서 확인해 주세요."));
             if (menu.calories() != null) evidence.add(new MenuComparisonInput.Evidence(id + "_CALORIES", id,
@@ -180,6 +182,8 @@ public class MenuComparisonService {
             if ("MENU_VARIETY".equals(focus) && !used.contains("C_FOODS")
                     || "EXERCISE_MEAL".equals(focus) && !used.contains("C_EXERCISES")) invalid(DiningAiDiagnostics.Reason.FOCUS_REQUIREMENT);
             List<String> limitations = new ArrayList<>(List.of("입력한 기록과 공개 메뉴 정보를 비교한 선택지이며 식사 처방은 아니에요."));
+            if ("BRAND_STANDARD".equals(menu.menuScope()))
+                limitations.add("브랜드 공식 표준 메뉴를 참고했으며 이 지점의 판매 여부를 확인한 결과는 아닙니다. 지점 별로 메뉴가 상이할 수 있습니다.");
             if (qualitative)
                 limitations.add("메뉴명 기준 참고예요. 열량·탄단지·분량·알레르기 안전성을 메뉴명만으로 판단하지 않았어요.");
             else if (menu.calories() == null || menu.carbohydrate() == null || menu.protein() == null || menu.fat() == null)
