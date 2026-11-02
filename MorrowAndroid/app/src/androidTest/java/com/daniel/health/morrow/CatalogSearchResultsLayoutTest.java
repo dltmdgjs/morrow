@@ -8,10 +8,13 @@ import android.os.SystemClock;
 import android.text.Layout;
 import android.view.ContextThemeWrapper;
 import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -30,12 +33,6 @@ import java.util.List;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import static androidx.test.espresso.Espresso.onView;
-import static androidx.test.espresso.action.ViewActions.click;
-import static androidx.test.espresso.action.ViewActions.scrollTo;
-import static androidx.test.espresso.assertion.ViewAssertions.matches;
-import static androidx.test.espresso.matcher.ViewMatchers.*;
-import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.*;
 
 /** Real inline views, fake catalog only. Never launches LiveActivity or uses account/HTTP storage. */
@@ -52,12 +49,126 @@ public final class CatalogSearchResultsLayoutTest {
         assertFalse(BuildConfig.MAPS_CONFIGURED);
     }
 
-    @Test public void twentyLongInlineResultsWrapAndScrollAt320Dp() throws Exception {
+    @Test public void twentyLongFoodResultsWrapInsideABoundedCardAt320Dp() throws Exception {
         checkLayout(1f, "catalog-search-320dp-synthetic.png");
     }
 
-    @Test public void twentyLongInlineResultsWrapAndScrollWithLargeFontAt320Dp() throws Exception {
+    @Test public void twentyLongFoodResultsWrapAndRemainSelectableWithLargeFontAt320Dp() throws Exception {
         checkLayout(1.8f, "catalog-search-320dp-large-font-synthetic.png");
+    }
+
+    @Test public void oneHundredResultsDoNotGrowTheCardBeyondTwentyResults() throws Exception {
+        ActivityScenario<MainActivity> host = ActivityScenario.launch(MainActivity.class);
+        Fixture[] fixture = {null}; int[] heights = new int[2];
+        try {
+            host.onActivity(activity -> { fixture[0] = new Fixture(activity, 1f); fixture[0].show("첫 검색", true); });
+            idle(); host.onActivity(activity -> { heights[0] = fixture[0].results.getHeight(); assertBounded(fixture[0]); });
+            host.onActivity(activity -> fixture[0].show("100개", true));
+            idle(); host.onActivity(activity -> {
+                Fixture f = fixture[0]; heights[1] = f.results.getHeight(); assertBounded(f);
+                assertEquals("Result count must not change the page's search-card height", heights[0], heights[1]);
+                assertEquals(100, resultCount(f));
+                assertTrue(f.viewport().canScrollVertically(1));
+            });
+            captureIfRequested("catalog-search-100-bounded-synthetic.png");
+        } finally { close(host, fixture[0]); }
+    }
+
+    @Test public void aSingleResultWrapsWithoutAllocatingAnEmptyMaximumHeight() {
+        ActivityScenario<MainActivity> host = ActivityScenario.launch(MainActivity.class);
+        Fixture[] fixture = {null}; int[] fullHeight = {0};
+        try {
+            host.onActivity(activity -> { fixture[0] = new Fixture(activity, 1f); fixture[0].show("첫 검색", true); });
+            idle(); host.onActivity(activity -> fullHeight[0] = fixture[0].viewport().getHeight());
+            host.onActivity(activity -> fixture[0].show("1개", true)); idle();
+            host.onActivity(activity -> {
+                Fixture f = fixture[0]; assertBounded(f);
+                assertTrue("A small result list must wrap, not leave an empty 320dp panel", f.viewport().getHeight() < fullHeight[0]);
+                assertFalse(f.viewport().canScrollVertically(1));
+                assertEquals(1, resultCount(f));
+            });
+        } finally { close(host, fixture[0]); }
+    }
+
+    @Test public void aShortNonScrollingCardDoesNotTrapOrdinaryParentPageDrags() {
+        ActivityScenario<MainActivity> host = ActivityScenario.launch(MainActivity.class);
+        Fixture[] fixture = {null}; Rect[] card = {null};
+        try {
+            host.onActivity(activity -> { fixture[0] = new Fixture(activity, 1f); fixture[0].show("1개", true); });
+            idle(); host.onActivity(activity -> { assertFalse(fixture[0].viewport().canScrollVertically(1)); card[0] = bounds(fixture[0].viewport()); });
+            drag(card[0], true);
+            host.onActivity(activity -> {
+                assertTrue("A short list must allow the page to scroll normally", fixture[0].screen.scroll.getScrollY() > 0);
+                assertTrue("Dragging does not select an item", fixture[0].selected.isEmpty());
+            });
+        } finally { close(host, fixture[0]); }
+    }
+
+    @Test public void innerDragAtMiddleAndBothBoundariesNeverScrollsTheParentPage() {
+        ActivityScenario<MainActivity> host = ActivityScenario.launch(MainActivity.class);
+        Fixture[] fixture = {null}; Rect[] viewportBounds = {null};
+        try {
+            host.onActivity(activity -> { fixture[0] = new Fixture(activity, 1f); fixture[0].show("100개", true); });
+            idle(); host.onActivity(activity -> {
+                Fixture f = fixture[0]; assertTrue("Parent is deliberately scrollable to detect gesture leakage", f.screen.scroll.canScrollVertically(1));
+                viewportBounds[0] = bounds(f.viewport()); assertEquals(0, f.screen.scroll.getScrollY());
+            });
+            drag(viewportBounds[0], true); idle();
+            host.onActivity(activity -> {
+                assertTrue("A real drag must scroll the result viewport", fixture[0].viewport().getScrollY() > 0);
+                assertEquals("Dragging results must not move the page", 0, fixture[0].screen.scroll.getScrollY());
+                fixture[0].viewport().fullScroll(View.FOCUS_DOWN);
+            });
+            idleFor(350); drag(viewportBounds[0], true); idle();
+            host.onActivity(activity -> {
+                assertFalse(fixture[0].viewport().canScrollVertically(1));
+                assertEquals("Dragging beyond the last result must stay within the card", 0, fixture[0].screen.scroll.getScrollY());
+                fixture[0].viewport().scrollTo(0, 0);
+            });
+            idle(); drag(viewportBounds[0], false); idle();
+            host.onActivity(activity -> {
+                assertEquals(0, fixture[0].viewport().getScrollY());
+                assertEquals("Dragging beyond the first result must stay within the card", 0, fixture[0].screen.scroll.getScrollY());
+                assertTrue("A swipe must not implicitly select an item", fixture[0].selected.isEmpty());
+            });
+        } finally { close(host, fixture[0]); }
+    }
+
+    @Test public void exerciseResultsRetainTheirExistingParentScrollLayout() {
+        ActivityScenario<MainActivity> host = ActivityScenario.launch(MainActivity.class);
+        Fixture[] fixture = {null};
+        try {
+            host.onActivity(activity -> { fixture[0] = new Fixture(activity, 1f, false); fixture[0].show("첫 검색", true); });
+            idle(); host.onActivity(activity -> {
+                Fixture f = fixture[0]; assertNull(f.results.findViewWithTag(PREFIX + "-viewport"));
+                assertTrue("This food-only UI change must not silently change exercise layout", f.results.getHeight() > DesignUi.dp(activity, 320));
+                assertTrue(f.screen.scroll.canScrollVertically(1));
+            });
+        } finally { close(host, fixture[0]); }
+    }
+
+    @Test public void repeatedSameResultsInsideAWrappingParentKeepHeightAndInnerPositionStable() {
+        ActivityScenario<MainActivity> host = ActivityScenario.launch(MainActivity.class);
+        Fixture[] fixture = {null}; int[] retained = new int[2];
+        try {
+            host.onActivity(activity -> {
+                fixture[0] = new Fixture(activity, 1f); Fixture f = fixture[0];
+                f.screen.content.removeView(f.results);
+                ScrollView wrapper = new ScrollView(activity); LinearLayout content = DesignUi.column(activity);
+                content.addView(f.results); wrapper.addView(content, new ScrollView.LayoutParams(-1, -2));
+                f.screen.content.addView(wrapper, 1, new LinearLayout.LayoutParams(-1, -2));
+                f.show("첫 검색", true);
+            }); idle();
+            host.onActivity(activity -> { retained[0] = fixture[0].viewport().getHeight(); fixture[0].viewport().scrollTo(0, 500); }); idle();
+            host.onActivity(activity -> { retained[1] = fixture[0].viewport().getScrollY(); assertTrue(retained[1] > 0); });
+            for (int repeat = 0; repeat < 5; repeat++) {
+                host.onActivity(activity -> fixture[0].results.update(fixture[0].controller.snapshot(), true)); idle();
+                host.onActivity(activity -> {
+                    assertEquals("A wrap-content parent must not cause repeated result cards to shrink", retained[0], fixture[0].viewport().getHeight());
+                    assertEquals("Rebinding the same list retains its browsing position", retained[1], fixture[0].viewport().getScrollY());
+                });
+            }
+        } finally { close(host, fixture[0]); }
     }
 
     @Test public void onlyExplicitCurrentEnabledRowCanSelectAndOldRowsCannotSelectAfterUpdate() {
@@ -107,7 +218,9 @@ public final class CatalogSearchResultsLayoutTest {
             host.onActivity(activity -> {
                 Fixture f = fixture[0];
                 assertEquals(DesignUi.dp(activity, 320), f.screen.scroll.getWidth());
-                assertTrue("Twenty inline rows must scroll in the real parent", f.screen.scroll.canScrollVertically(1));
+                assertBounded(f);
+                assertTrue("The twenty rows scroll inside the bounded result card", f.viewport().canScrollVertically(1));
+                assertEquals("Showing results must not automatically move the page", 0, f.screen.scroll.getScrollY());
                 assertTrue("Displaying results must not select anything", f.selected.isEmpty());
                 assertEquals(1, f.searched.size());
                 for (TextView text : textViews(f.results)) assertTextFits(text);
@@ -131,19 +244,19 @@ public final class CatalogSearchResultsLayoutTest {
                 }
             });
             captureIfRequested(screenshotName);
-            for (int i = 0; i < 20; i++) {
-                final int index = i;
-                onView(withTagValue(is((Object) (PREFIX + "-result-" + i))))
-                        .perform(scrollTo()).check(matches(isDisplayed()));
-                host.onActivity(activity -> assertFullyVisible(fixture[0].results.findViewWithTag(PREFIX + "-result-" + index)));
-            }
+            Rect[] selectedBounds = {null};
+            host.onActivity(activity -> selectedBounds[0] = bounds(fixture[0].results.findViewWithTag(PREFIX + "-result-0")));
+            tap(selectedBounds[0]); idle();
+            host.onActivity(activity -> { assertEquals(Collections.singletonList(1L), fixture[0].selected); fixture[0].viewport().fullScroll(View.FOCUS_DOWN); });
+            idleFor(350);
             host.onActivity(activity -> {
-                assertTrue(fixture[0].screen.scroll.getScrollY() > 0);
-                assertTrue(fixture[0].selected.isEmpty());
+                assertTrue(fixture[0].viewport().getScrollY() > 0);
+                assertEquals(0, fixture[0].screen.scroll.getScrollY());
+                selectedBounds[0] = bounds(fixture[0].results.findViewWithTag(PREFIX + "-result-19"));
             });
             captureIfRequested(screenshotName.replace(".png", "-last-result.png"));
-            onView(withTagValue(is((Object) (PREFIX + "-result-19")))).perform(click());
-            host.onActivity(activity -> assertEquals(Collections.singletonList(20L), fixture[0].selected));
+            tap(selectedBounds[0]); idle();
+            host.onActivity(activity -> assertEquals(java.util.Arrays.asList(1L, 20L), fixture[0].selected));
         } finally {
             if (fixture[0] != null) host.onActivity(activity -> fixture[0].controller.close());
             host.close();
@@ -157,7 +270,9 @@ public final class CatalogSearchResultsLayoutTest {
         final List<Long> selected = new ArrayList<>();
         final List<String> searched = new ArrayList<>();
 
-        Fixture(MainActivity activity, float fontScale) {
+        Fixture(MainActivity activity, float fontScale) { this(activity, fontScale, true); }
+
+        Fixture(MainActivity activity, float fontScale, boolean foodResults) {
             screen = DesignUi.screen(activity);
             screen.scroll.setLayoutParams(new FrameLayout.LayoutParams(DesignUi.dp(activity, 320),
                     ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER_HORIZONTAL));
@@ -168,16 +283,20 @@ public final class CatalogSearchResultsLayoutTest {
                     (query, callback) -> {
                         searched.add(query); JsonArray synthetic = new JsonArray();
                         int offset = query.equals("새 검색") ? 100 : 0;
-                        for (int i = 0; i < 20; i++) synthetic.add(food(i, offset));
+                        int count = query.equals("100개") ? 100 : query.equals("1개") ? 1 : 20;
+                        for (int i = 0; i < count; i++) synthetic.add(food(i, offset));
                         callback.onSuccess(synthetic); return () -> { };
                     }, () -> true, ignored -> { });
-            results = new CatalogSearchResults(context, PREFIX, true,
+            results = new CatalogSearchResults(context, PREFIX, foodResults,
                     food -> selected.add(food.get("id").getAsLong()), controller::retry);
             DesignUi.add(screen.content, DesignUi.text(context, "합성 음식 검색 · 화면 검증", 20, DesignUi.INK, true), 0);
             DesignUi.add(screen.content, results, 16);
+            View below = new View(activity); below.setMinimumHeight(DesignUi.dp(activity, 800));
+            DesignUi.add(screen.content, below, 16);
         }
 
         void show(String query, boolean enabled) { controller.update(query); results.update(controller.snapshot(), enabled); }
+        ScrollView viewport() { return results.findViewWithTag(PREFIX + "-viewport"); }
     }
 
     private static Context fontContext(MainActivity activity, float fontScale) {
@@ -213,10 +332,56 @@ public final class CatalogSearchResultsLayoutTest {
                 <= text.getHeight() - text.getCompoundPaddingTop() - text.getCompoundPaddingBottom() + 1);
     }
 
-    private static void assertFullyVisible(View view) {
-        Rect visible = new Rect(); assertTrue(view.getGlobalVisibleRect(visible));
-        assertEquals("The complete row width must be visible", view.getWidth(), visible.width());
-        assertEquals("The complete row height must be visible", view.getHeight(), visible.height());
+    private static void assertBounded(Fixture f) {
+        ScrollView viewport = f.viewport(); assertNotNull("Food results need their own scroll viewport", viewport);
+        assertTrue("The result viewport cannot exceed 320dp", viewport.getHeight() <= DesignUi.dp(viewport.getContext(), 320));
+        assertTrue("The result viewport must remain tall enough to operate", viewport.getHeight() > 0);
+        assertNotNull(f.results.findViewWithTag(PREFIX + "-items"));
+    }
+
+    private static int resultCount(Fixture f) {
+        ViewGroup items = f.results.findViewWithTag(PREFIX + "-items"); int count = 0;
+        for (int i = 0; i < items.getChildCount(); i++) {
+            Object tag = items.getChildAt(i).getTag();
+            if (tag instanceof String && ((String) tag).startsWith(PREFIX + "-result-")) count++;
+        }
+        return count;
+    }
+
+    private static Rect bounds(View view) {
+        Rect visible = new Rect(); assertNotNull(view);
+        assertTrue("The requested touch target must have a visible portion", view.getGlobalVisibleRect(visible));
+        assertTrue(visible.width() > 0 && visible.height() > 0); return visible;
+    }
+
+    private static void close(ActivityScenario<MainActivity> host, Fixture fixture) {
+        if (fixture != null) host.onActivity(activity -> fixture.controller.close());
+        host.close();
+    }
+
+    private static void tap(Rect target) {
+        long start = SystemClock.uptimeMillis();
+        inject(start, start, MotionEvent.ACTION_DOWN, target.exactCenterX(), target.exactCenterY());
+        SystemClock.sleep(80);
+        inject(start, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, target.exactCenterX(), target.exactCenterY());
+    }
+
+    private static void drag(Rect viewport, boolean up) {
+        float x = viewport.exactCenterX(), top = viewport.top + viewport.height() * .18f, bottom = viewport.top + viewport.height() * .82f;
+        float startY = up ? bottom : top, endY = up ? top : bottom;
+        long start = SystemClock.uptimeMillis();
+        inject(start, start, MotionEvent.ACTION_DOWN, x, startY);
+        for (int step = 1; step <= 12; step++) {
+            SystemClock.sleep(35);
+            inject(start, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, x, startY + (endY - startY) * step / 12f);
+        }
+        SystemClock.sleep(70); inject(start, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, endY); idleFor(300);
+    }
+
+    private static void inject(long down, long when, int action, float x, float y) {
+        MotionEvent event = MotionEvent.obtain(down, when, action, x, y, 0); event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try { assertTrue(InstrumentationRegistry.getInstrumentation().getUiAutomation().injectInputEvent(event, true)); }
+        finally { event.recycle(); }
     }
 
     private static List<TextView> textViews(View root) {
@@ -230,13 +395,15 @@ public final class CatalogSearchResultsLayoutTest {
     }
 
     private static void idle() { InstrumentationRegistry.getInstrumentation().waitForIdleSync(); }
+    private static void idleFor(long millis) { SystemClock.sleep(millis); idle(); }
 
     private static void captureIfRequested(String name) throws Exception {
         if (!"true".equals(InstrumentationRegistry.getArguments().getString("catalogLayoutScreenshots"))) return;
         idle(); SystemClock.sleep(200);
         Bitmap bitmap = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
         assertNotNull(bitmap);
-        File directory = InstrumentationRegistry.getInstrumentation().getTargetContext().getFilesDir();
+        File directory = InstrumentationRegistry.getInstrumentation().getTargetContext().getExternalFilesDir("bounded-food-layout");
+        assertNotNull("Synthetic screenshots need the isolated test package's external files directory", directory);
         try (FileOutputStream out = new FileOutputStream(new File(directory, name))) {
             assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out));
         } finally { bitmap.recycle(); }
