@@ -152,6 +152,23 @@ class MenuComparisonServiceTest {
         assertThat(result.status()).isEqualTo("UNAVAILABLE"); verify(generator, times(1)).generate(any());
         assertThat(result.toString()).doesNotContain("SECRET");
     }
+    @Test void malformedJsonAndWrongShapeHaveClosedDiagnosticsWithoutRetainingProviderText() {
+        var input = MenuComparisonService.input(List.of(ref), Map.of(ref, menu), context(false, 2, "READY"));
+        for (String output : List.of("PRIVATE_PROVIDER_TEXT", "{\"selections\":[],\"selections\":[]}")) {
+            assertThatThrownBy(() -> service.validate(output, input, List.of(ref), Map.of(ref, menu)))
+                    .isInstanceOf(DiningAiDiagnostics.ValidationFailure.class)
+                    .satisfies(failure -> {
+                        assertThat(DiningAiDiagnostics.reason(failure)).isEqualTo(DiningAiDiagnostics.Reason.RESPONSE_FORMAT);
+                        assertThat(failure.getMessage()).isEqualTo("Unverified menu comparison");
+                        assertThat(failure.getCause()).isNull();
+                    });
+        }
+        for (String output : List.of("[]", "{\"selections\":[],\"PRIVATE_FIELD\":true}")) {
+            assertThatThrownBy(() -> service.validate(output, input, List.of(ref), Map.of(ref, menu)))
+                    .satisfies(failure -> assertThat(DiningAiDiagnostics.reason(failure))
+                            .isEqualTo(DiningAiDiagnostics.Reason.RESPONSE_SHAPE));
+        }
+    }
     @Test void expiryDuringProviderCallInvalidatesOutput() {
         when(catalog.comparisonEntries(any())).thenReturn(Map.of(ref, menu), Map.of());
         assertThat(service.compare(1L, request(ref)).status()).isEqualTo("NO_ELIGIBLE_MENUS");

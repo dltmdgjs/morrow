@@ -25,7 +25,7 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
         "required":["optionId","evidenceIds","focus","rationaleId"],"additionalProperties":false}}},
         "required":["selections"],"additionalProperties":false}
         """;
-    static final String SYSTEM = """
+    static final String LEGACY_SYSTEM = """
         Compare ONLY the supplied official menu options against the supplied app-record summary.
         Choose up to three distinct options, best option first, with useful alternatives if evidence permits.
         Do not use fixed daily-goal/3, ideal macro ratios, static weighted scores, or lowest-calories-is-best rules.
@@ -95,6 +95,23 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
         Omit weak choices instead of filling three slots. No useful grounded relationship means return empty.
         If no defensible choice can be made, return an empty selections array (the app keeps ordinary browsing).
         """;
+    static final String SYSTEM = LEGACY_SYSTEM
+            .replace("Return JSON only, selections with optionId, evidenceIds, focus and rationaleId. No free prose, health score or URLs.",
+                    "Return JSON only: {\"selections\":[{\"selectionId\":\"supplied code\"}]}. No free prose, health score or URLs.")
+            .replace("Select evidenceIds EXACTLY from supplied evidence. Each selection needs one context evidence (C_...)\n"
+                    + "and evidence for that SAME option. Use 2-4 unique evidenceIds, at most 3 selections.",
+                    "Select up to three supplied selectionId codes, with distinct options. A rationaleChoice's rationaleId is its selectionId.\n"
+                    + "The server restores its exact option, focus and requiredEvidenceIds. Never generate those fields yourself.")
+            .replace("Select focus and evidence that explain the trade-off of your choice; report uncertainty through facts.",
+                    "Choose the supplied relationship that explains the trade-off; its focus and evidence are server-owned facts.")
+            .replace("For each selected option choose its own supplied rationaleId and include ALL its requiredEvidenceIds.",
+                    "For each selected option return only its supplied selectionId; the server includes ALL its requiredEvidenceIds.")
+            .replace("Never use another option's rationaleId, invent a relationship, or omit its required facts.",
+                    "Never invent a selectionId or a relationship. Return no fields besides selectionId within each selection.")
+            .replace("If an option has no supplied rationaleChoice, rationaleId may be null ONLY for an explicitly\n"
+                    + "information-limited alternative. Do not present it as personally healthier or more suitable.",
+                    "Only options without a supplied rationaleChoice have an Mx_R_INFORMATION_LIMITED selectionId in the schema.\n"
+                    + "It is an explicitly information-limited alternative, not personally healthier or more suitable. Never return null.");
     private final ObjectProvider<OpenAiApi> apis;
     private final ObjectMapper json;
     private final String modelName;
@@ -116,13 +133,15 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
         try {
             OpenAiApi existing = apis.getIfAvailable();
             if (existing == null) throw failure(DiningAiDiagnostics.Reason.NO_PROVIDER);
+            MenuSelectionContract contract = input.rationaleChoices() == null ? null : MenuSelectionContract.create(input);
             String payload = json.writeValueAsString(input);
             if (payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 131072) throw failure(DiningAiDiagnostics.Reason.INPUT_LIMIT);
             var body = json.createObjectNode();
             body.put("model", modelName).put("max_completion_tokens", maxTokens).put("stream", true).put("store", false);
-            body.set("response_format", json.valueToTree(new ResponseFormat(ResponseFormat.Type.JSON_SCHEMA, selectionSchema(input))));
+            body.set("response_format", json.valueToTree(new ResponseFormat(ResponseFormat.Type.JSON_SCHEMA,
+                    contract == null ? selectionSchema(input) : contract.schema(json))));
             body.set("messages", json.valueToTree(List.of(
-                    new OpenAiApi.ChatCompletionMessage(SYSTEM, OpenAiApi.ChatCompletionMessage.Role.SYSTEM),
+                    new OpenAiApi.ChatCompletionMessage(contract == null ? LEGACY_SYSTEM : SYSTEM, OpenAiApi.ChatCompletionMessage.Role.SYSTEM),
                     new OpenAiApi.ChatCompletionMessage(payload, OpenAiApi.ChatCompletionMessage.Role.USER))));
             var request = json.treeToValue(body, OpenAiApi.ChatCompletionRequest.class);
             // Keep configured origin, credentials, headers and path. A dedicated connector propagates cancel;
@@ -154,7 +173,7 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
                         return collected;
                     }).timeout(timeout).block();
             if (result == null || !result.stopped) throw failure(DiningAiDiagnostics.Reason.INCOMPLETE);
-            return result.text.toString();
+            return contract == null ? result.text.toString() : contract.expand(result.text.toString(), json);
         } catch (Exception failure) {
             var reason = DiningAiDiagnostics.reason(failure);
             DiningAiDiagnostics.record(DiningAiDiagnostics.Operation.MENU_COMPARISON, reason);
@@ -165,6 +184,7 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
         return DiningAiDiagnostics.failure("Menu comparison unavailable", reason);
     }
     String selectionSchema(MenuComparisonInput input) throws java.io.IOException {
+        if (input.rationaleChoices() != null) return MenuSelectionContract.create(input).schema(json);
         if (input.menus() == null || input.menus().isEmpty() || input.menus().size() > 60
                 || input.evidence() == null || input.evidence().isEmpty()) throw failure(DiningAiDiagnostics.Reason.INVALID_INPUT);
         var schema = json.readTree(SCHEMA);
@@ -178,20 +198,6 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
         var evidence = ((com.fasterxml.jackson.databind.node.ObjectNode) properties.at("/evidenceIds/items")).putArray("enum");
         evidenceIds.forEach(evidence::add);
         var rationales = ((com.fasterxml.jackson.databind.node.ObjectNode) properties.get("rationaleId")).putArray("enum");
-        if (input.rationaleChoices() != null) {
-            if (input.rationaleChoices().size() > 120) throw failure(DiningAiDiagnostics.Reason.INVALID_INPUT);
-            var optionIds = input.menus().stream().map(MenuComparisonInput.Menu::optionId).collect(java.util.stream.Collectors.toSet());
-            Set<String> rationaleIds = new LinkedHashSet<>();
-            for (var choice : input.rationaleChoices()) {
-                if (choice == null || choice.rationaleId() == null || choice.rationaleId().length() > 100
-                        || !choice.rationaleId().matches("M[0-9]{1,2}_R_[A-Z_]+")
-                        || !optionIds.contains(choice.optionId()) || !rationaleIds.add(choice.rationaleId())
-                        || choice.requiredEvidenceIds() == null || choice.requiredEvidenceIds().size() < 2
-                        || choice.requiredEvidenceIds().size() > 4 || !evidenceIds.containsAll(choice.requiredEvidenceIds()))
-                    throw failure(DiningAiDiagnostics.Reason.INVALID_INPUT);
-                rationales.add(choice.rationaleId());
-            }
-        }
         rationales.addNull();
         var focuses = ((com.fasterxml.jackson.databind.node.ObjectNode) properties.get("focus")).putArray("enum");
         focuses.add("MENU_NAME");

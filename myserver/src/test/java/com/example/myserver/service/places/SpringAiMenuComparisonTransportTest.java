@@ -34,7 +34,8 @@ import static org.mockito.Mockito.*;
 /** Real Spring AI API serialization/SSE transport; synthetic data and a loopback-only provider, never a paid API. */
 class SpringAiMenuComparisonTransportTest {
     private static final String MODEL = "loopback-configured-model";
-    private static final String VALID = "{\"selections\":[{\"optionId\":\"M0\",\"evidenceIds\":[\"C_GOAL\",\"M0_PORTION\"],\"focus\":\"INFORMATION\",\"rationaleId\":null}]}";
+    private static final String LEGACY_VALID = "{\"selections\":[{\"optionId\":\"M0\",\"evidenceIds\":[\"C_GOAL\",\"M0_PORTION\"],\"focus\":\"INFORMATION\",\"rationaleId\":null}]}";
+    private static final String VALID = "{\"selections\":[{\"selectionId\":\"M0_R_INFORMATION_LIMITED\"}]}";
     private final ObjectMapper json = new ObjectMapper();
     private final AtomicInteger requests = new AtomicInteger();
     private final AtomicReference<String> requestBody = new AtomicReference<>(), requestPath = new AtomicReference<>();
@@ -78,7 +79,12 @@ class SpringAiMenuComparisonTransportTest {
     @Test void actualWireRequestIsStrictBoundedPrivateAndStopChunksProduceValidatedSelection() throws Exception {
         MenuComparisonInput input = input();
         String output = generator(Duration.ofSeconds(5)).generate(input);
-        assertThat(output).isEqualTo(VALID);
+        JsonNode expanded = json.readTree(output).path("selections").get(0);
+        assertThat(fields(expanded)).containsExactlyInAnyOrder("optionId", "evidenceIds", "focus", "rationaleId");
+        assertThat(expanded.path("optionId").asText()).isEqualTo("M0");
+        assertThat(expanded.path("focus").asText()).isEqualTo("MENU_NAME");
+        assertThat(expanded.path("evidenceIds")).extracting(JsonNode::asText).containsExactly("C_GOAL", "M0_NAME");
+        assertThat(expanded.path("rationaleId").isNull()).isTrue();
         assertThat(requests.get()).isEqualTo(1);
         assertThat(requestPath.get()).isEqualTo("POST /v1/chat/completions");
         JsonNode body = json.readTree(requestBody.get());
@@ -96,17 +102,12 @@ class SpringAiMenuComparisonTransportTest {
         JsonNode constraints = schema.path("schema");
         assertThat(constraints).isEqualTo(json.readTree(generator(Duration.ofSeconds(5)).selectionSchema(input)));
         assertThat(constraints.at("/properties/selections/maxItems").asInt()).isEqualTo(3);
-        assertThat(constraints.at("/properties/selections/items/properties/optionId/enum")).extracting(JsonNode::asText).containsExactly("M0");
-        assertThat(constraints.at("/properties/selections/items/properties/evidenceIds/items/enum")).extracting(JsonNode::asText)
-                .containsExactlyInAnyOrderElementsOf(input.evidence().stream().map(MenuComparisonInput.Evidence::id).toList());
-        assertThat(constraints.at("/properties/selections/items/properties/evidenceIds/minItems").asInt()).isEqualTo(2);
-        assertThat(constraints.at("/properties/selections/items/properties/evidenceIds/maxItems").asInt()).isEqualTo(4);
+        assertThat(constraints.at("/properties/selections/items/properties/selectionId/enum")).extracting(JsonNode::asText)
+                .containsExactly("M0_R_INFORMATION_LIMITED");
         assertThat(constraints.at("/properties/selections/items/required")).extracting(JsonNode::asText)
-                .containsExactlyInAnyOrder("optionId", "evidenceIds", "focus", "rationaleId");
-        assertThat(constraints.at("/properties/selections/items/properties/rationaleId/enum")).hasSize(1);
-        assertThat(constraints.at("/properties/selections/items/properties/rationaleId/enum/0").isNull()).isTrue();
-        assertThat(constraints.at("/properties/selections/items/properties/focus/enum").toString()).contains("MENU_NAME")
-                .doesNotContain("MENU_VARIETY", "EXERCISE_MEAL");
+                .containsExactly("selectionId");
+        assertThat(constraints.at("/properties/selections/items/properties").size()).isEqualTo(1);
+        assertThat(constraints.at("/properties/selections/items/additionalProperties").asBoolean()).isFalse();
         assertThat(constraints.toString()).doesNotContain("GOOGLE_PLACE", "private-source", "Official synthetic meal", ref);
         JsonNode messages = body.path("messages");
         assertThat(messages.size()).isEqualTo(2);
@@ -141,8 +142,7 @@ class SpringAiMenuComparisonTransportTest {
 
     @Test void groundedRelationshipTravelsOverRealLocalTransportAndRendersItsSpecificPlanConnection() throws Exception {
         var input = MenuComparisonService.input(List.of(ref), Map.of(ref, menu), MenuComparisonServiceTest.context(true, 3, "READY"));
-        String selected = "{\"selections\":[{\"optionId\":\"M0\",\"evidenceIds\":[\"C_TODAY\",\"C_GOAL\",\"M0_CALORIES\"],"
-                + "\"focus\":\"CALORIES\",\"rationaleId\":\"M0_R_CALORIE_PLAN_FIT\"}]}";
+        String selected = "{\"selections\":[{\"selectionId\":\"M0_R_CALORIE_PLAN_FIT\"}]}";
         responseBody = event(Map.of("role", "assistant", "content", selected), "stop") + "data: [DONE]\n\n";
         String output = generator(Duration.ofSeconds(5)).generate(input);
         var result = MenuComparisonService.validate(output, input, List.of(ref), Map.of(ref, menu), json).get(0);
@@ -156,8 +156,32 @@ class SpringAiMenuComparisonTransportTest {
         assertThat(choices).hasSize(1);
         assertThat(choices.get(0).path("requiredEvidenceIds")).extracting(JsonNode::asText)
                 .containsExactlyInAnyOrder("C_TODAY", "C_GOAL", "M0_CALORIES");
-        assertThat(body.at("/response_format/json_schema/schema/properties/selections/items/properties/rationaleId/enum"))
-                .extracting(value -> value.isNull() ? null : value.asText()).containsExactly("M0_R_CALORIE_PLAN_FIT", null);
+        assertThat(body.at("/response_format/json_schema/schema/properties/selections/items/properties/selectionId/enum"))
+                .extracting(JsonNode::asText).containsExactly("M0_R_CALORIE_PLAN_FIT");
+        var restored = json.readTree(output).path("selections").get(0);
+        assertThat(restored.path("optionId").asText()).isEqualTo("M0");
+        assertThat(restored.path("focus").asText()).isEqualTo("CALORIES");
+        assertThat(restored.path("evidenceIds")).extracting(JsonNode::asText)
+                .containsExactly("C_TODAY", "C_GOAL", "M0_CALORIES");
+        assertThat(requests.get()).isEqualTo(1);
+        assertNoProviderBodyLogs();
+    }
+
+    @Test void legacyInputKeepsTheOriginalFourFieldProviderContractOverActualTransport() throws Exception {
+        var source = input();
+        var legacy = new MenuComparisonInput(source.savedDailyCalorieGoal(), source.today(), source.recent(), source.menus(), source.evidence());
+        responseBody = event(Map.of("content", LEGACY_VALID), "stop") + "data: [DONE]\n\n";
+        assertThat(generator(Duration.ofSeconds(5)).generate(legacy)).isEqualTo(LEGACY_VALID);
+        var body = json.readTree(requestBody.get());
+        var constraints = body.at("/response_format/json_schema/schema");
+        assertThat(constraints.at("/properties/selections/items/required")).extracting(JsonNode::asText)
+                .containsExactlyInAnyOrder("optionId", "evidenceIds", "focus", "rationaleId");
+        assertThat(constraints.at("/properties/selections/items/properties/optionId/enum")).extracting(JsonNode::asText).containsExactly("M0");
+        assertThat(constraints.at("/properties/selections/items/properties/evidenceIds/items/enum")).extracting(JsonNode::asText)
+                .containsExactlyInAnyOrderElementsOf(legacy.evidence().stream().map(MenuComparisonInput.Evidence::id).toList());
+        assertThat(body.path("messages").get(0).path("content").asText()).isEqualTo(SpringAiMenuComparisonGenerator.LEGACY_SYSTEM);
+        assertThat(json.readTree(body.path("messages").get(1).path("content").asText()).has("rationaleChoices")).isFalse();
+        assertThat(MenuComparisonService.validate(LEGACY_VALID, legacy, List.of(ref), Map.of(ref, menu), json)).hasSize(1);
         assertThat(requests.get()).isEqualTo(1);
         assertNoProviderBodyLogs();
     }

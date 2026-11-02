@@ -334,6 +334,71 @@ class MenuRecommendationRationalesTest {
         }
     }
 
+    @Test void relationshipDiagnosticsDistinguishRequiredReferenceEvidenceAndFocusWithoutWeakeningChecks() {
+        var source = input(true, "20", 700L, false, true, "30", "500");
+        var selected = Set.of("C_COMPOSITION", "C_PROTEIN_PLAN", "M0_PROTEIN");
+        String id = "M0_R_PROTEIN_PLAN_PROGRESS";
+        assertClosedFailure(() -> MenuRecommendationRationales.validateAndRender(source, "M0", "PROTEIN", null, selected),
+                DiningAiDiagnostics.Reason.RATIONALE_REQUIRED);
+        assertClosedFailure(() -> MenuRecommendationRationales.validateAndRender(source, "M0", "PROTEIN",
+                "PRIVATE_UNVERIFIED_RELATIONSHIP", selected), DiningAiDiagnostics.Reason.RATIONALE_REFERENCE);
+        assertClosedFailure(() -> MenuRecommendationRationales.validateAndRender(source, "M99", "PROTEIN", id, selected),
+                DiningAiDiagnostics.Reason.RATIONALE_REFERENCE);
+        assertClosedFailure(() -> MenuRecommendationRationales.validateAndRender(source, "M0", "PROTEIN", id,
+                Set.of("C_COMPOSITION", "M0_PROTEIN")), DiningAiDiagnostics.Reason.RATIONALE_EVIDENCE);
+        assertClosedFailure(() -> MenuRecommendationRationales.validateAndRender(source, "M0", "CALORIES", id, selected),
+                DiningAiDiagnostics.Reason.RATIONALE_FOCUS);
+        assertThat(render(source, "PROTEIN_PLAN_PROGRESS", "PROTEIN").details()).singleElement().asString()
+                .contains("20 g에서 50 g", "하루 목표 100 g");
+    }
+
+    @Test void staleOrOtherMenuRelationshipReferencesHaveOnlyTheClosedReferenceDiagnostic() {
+        var source = input(true, "20", 700L, false, true, "30", "500");
+        var selected = Set.of("C_COMPOSITION", "C_PROTEIN_PLAN", "M0_PROTEIN");
+        String id = "M0_R_PROTEIN_PLAN_PROGRESS";
+        var absentChoices = new MenuComparisonInput(source.savedDailyCalorieGoal(), source.today(), source.recent(),
+                source.menus(), source.evidence(), source.recordContext(), source.weightGoalDirection());
+        var changedSnapshot = new MenuComparisonInput(source.savedDailyCalorieGoal(), source.today(), source.recent(),
+                source.menus(), source.evidence(), source.recordContext(), source.weightGoalDirection(), List.of(
+                        new RationaleChoice(id, "M0", "PROTEIN_PLAN_PROGRESS", List.of("C_GOAL"), null)));
+        for (var invalid : List.of(absentChoices, changedSnapshot))
+            assertClosedFailure(() -> MenuRecommendationRationales.validateAndRender(invalid, "M0", "PROTEIN", id, selected),
+                    DiningAiDiagnostics.Reason.RATIONALE_REFERENCE);
+        assertClosedFailure(() -> MenuRecommendationRationales.validateAndRender(source, "M0", "PROTEIN",
+                "M1_R_PROTEIN_PLAN_PROGRESS", selected), DiningAiDiagnostics.Reason.RATIONALE_REFERENCE);
+    }
+
+    @Test void twoDayRelationshipStillRequiresEverySuppliedEvidenceAndNeverAcceptsAPlainTodayRationale() {
+        var source = withPrevious(input(true, "20", 700L, false, true, "30", "500"),
+                previous(true, "35", List.of(new FoodObservation(1, "DINNER", "어제 메뉴")), List.of()), true);
+        assertClosedFailure(() -> MenuRecommendationRationales.validateAndRender(source, "M0", "PROTEIN",
+                "M0_R_PREVIOUS_DAY_PROTEIN_PLAN", Set.of("C_PREVIOUS_DAY", "C_PROTEIN_PLAN", "M0_PROTEIN")),
+                DiningAiDiagnostics.Reason.RATIONALE_EVIDENCE);
+        assertClosedFailure(() -> MenuRecommendationRationales.validateAndRender(source, "M0", "PROTEIN",
+                "M0_R_PROTEIN_PLAN_PROGRESS", Set.of("C_COMPOSITION", "C_PROTEIN_PLAN", "M0_PROTEIN")),
+                DiningAiDiagnostics.Reason.RATIONALE_REFERENCE);
+        assertThat(render(source, "PREVIOUS_DAY_PROTEIN_PLAN", "PROTEIN").details()).contains(
+                "어제 식사 기록의 단백질은 35 g으로, 하루 목표 100 g보다 적었어요.");
+    }
+
+    @Test void oversizedRenderedArithmeticHasAClosedExplanationLimitRatherThanLeakingItsOperands() {
+        // Synthetic precision only: the positivity/plan conditions remain valid, but the final
+        // string exceeds the unchanged display bound. Never emit that generated value in errors.
+        String extremePrecision = "0." + "0".repeat(600) + "1";
+        var source = input(true, "20", 700L, false, true, extremePrecision, "500");
+        assertThat(source.rationaleChoices()).anyMatch(value -> value.type().equals("PROTEIN_PLAN_PROGRESS"));
+        assertClosedFailure(() -> render(source, "PROTEIN_PLAN_PROGRESS", "PROTEIN"), DiningAiDiagnostics.Reason.EXPLANATION_LIMIT);
+    }
+
+    private static void assertClosedFailure(Runnable action, DiningAiDiagnostics.Reason expected) {
+        assertThatThrownBy(action::run).isInstanceOfSatisfying(DiningAiDiagnostics.ValidationFailure.class, error -> {
+            assertThat(error.reason).isEqualTo(expected);
+            assertThat(DiningAiDiagnostics.reason(error)).isEqualTo(expected);
+            assertThat(error).hasMessage("Unverified menu comparison").hasNoCause();
+            assertThat(error.getMessage()).doesNotContain("PRIVATE", "M0", "M1", "35", "700", "단백질", "어제");
+        });
+    }
+
     private static com.example.myserver.dto.places.MenuComparisonResponse.Explanation render(MenuComparisonInput input, String type, String focus) {
         var choice = input.rationaleChoices().stream().filter(value -> value.type().equals(type)).findFirst().orElseThrow();
         return MenuRecommendationRationales.validateAndRender(input, "M0", focus, choice.rationaleId(), Set.copyOf(choice.requiredEvidenceIds()));

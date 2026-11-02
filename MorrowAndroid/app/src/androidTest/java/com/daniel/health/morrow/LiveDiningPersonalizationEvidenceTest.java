@@ -317,6 +317,16 @@ public final class LiveDiningPersonalizationEvidenceTest {
         assertNoRawValues(clean);
     }
 
+    @Test public void selectedExplanationTypeUsesItsOwnClosedDomainInsteadOfTheSearchStatusDomain() {
+        for (String type : List.of("PROTEIN_PLAN_PROGRESS", "ACTIVITY_PROTEIN_PLAN", "CALORIE_PLAN_FIT", "ACTIVITY_CALORIE_PLAN",
+                "NAME_VARIETY", "PREVIOUS_DAY_PROTEIN_PLAN", "PREVIOUS_DAY_VARIETY", "PROTEIN_ENERGY_TRADEOFF", "INFORMATION_LIMITED"))
+            assertTrue("Known explanation types must remain reportable without becoming generic search statuses",
+                    type.equals(LiveGroundedMenuReasonsVerificationTest.safeExplanationType(type)));
+        for (String type : new String[]{null, "", "READY", "COMPARED", "synthetic-private-menu-name", "PREVIOUS_DAY_PROTEIN_PLAN\nsynthetic-private"})
+            assertTrue("Unknown types and arbitrary text must always reduce to the closed fallback",
+                    "UNKNOWN".equals(LiveGroundedMenuReasonsVerificationTest.safeExplanationType(type)));
+    }
+
     @Test public void yesterdayExerciseCanSupportTheChoiceWhenTodayHasNoExercise() {
         JsonArray foods = new JsonArray(); foods.add(food(2, DAY, "synthetic-two", 400, 40, 20, 10));
         JsonArray exercises = new JsonArray(); exercises.add(exercise(1, DAY.minusDays(1), "synthetic-run", 30, 150));

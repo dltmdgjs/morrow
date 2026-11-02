@@ -77,22 +77,25 @@ final class MenuRecommendationRationales {
     static Explanation validateAndRender(MenuComparisonInput input, String optionId, String focus,
             String rationaleId, Set<String> selectedEvidence) {
         var current = choices(input).stream().filter(choice -> optionId.equals(choice.optionId())).toList();
-        var menu = input.menus().stream().filter(value -> optionId.equals(value.optionId())).findFirst().orElseThrow();
+        var menu = input.menus().stream().filter(value -> optionId.equals(value.optionId())).findFirst()
+                .orElseThrow(() -> failure(DiningAiDiagnostics.Reason.RATIONALE_REFERENCE));
         if (rationaleId == null) {
-            if (!current.isEmpty()) invalid();
+            if (!current.isEmpty()) invalid(DiningAiDiagnostics.Reason.RATIONALE_REQUIRED);
             return bounded(new Explanation("INFORMATION_LIMITED", "확인된 메뉴 정보는 있지만, 개인화 추천 근거는 아직 충분하지 않아요.",
                     tradeoffs(menu), List.of("현재 기록과 확인된 메뉴 정보만으로는 이 메뉴를 더 추천할 구체적인 근거가 부족해요.")));
         }
-        RationaleChoice choice = current.stream().filter(value -> rationaleId.equals(value.rationaleId())).findFirst().orElseThrow(MenuRecommendationRationales::failure);
-        if (input.rationaleChoices() == null || !input.rationaleChoices().contains(choice)
-                || !selectedEvidence.containsAll(choice.requiredEvidenceIds())) invalid();
+        RationaleChoice choice = current.stream().filter(value -> rationaleId.equals(value.rationaleId())).findFirst()
+                .orElseThrow(() -> failure(DiningAiDiagnostics.Reason.RATIONALE_REFERENCE));
+        if (input.rationaleChoices() == null || !input.rationaleChoices().contains(choice))
+            invalid(DiningAiDiagnostics.Reason.RATIONALE_REFERENCE);
+        if (!selectedEvidence.containsAll(choice.requiredEvidenceIds())) invalid(DiningAiDiagnostics.Reason.RATIONALE_EVIDENCE);
         boolean compatible = switch (choice.type()) {
             case PROTEIN, ACTIVITY, PREVIOUS_PROTEIN -> "PROTEIN".equals(focus);
             case CALORIES, ACTIVITY_CALORIES -> "CALORIES".equals(focus);
             case VARIETY, PREVIOUS_VARIETY -> "MENU_NAME".equals(focus) || "MENU_VARIETY".equals(focus);
             default -> false;
         };
-        if (!compatible) invalid();
+        if (!compatible) invalid(DiningAiDiagnostics.Reason.RATIONALE_FOCUS);
         boolean previousActivity = contextExercise(input) != null && contextExercise(input).daysAgo() == 1;
         String summary = switch (choice.type()) {
             case PROTEIN -> "오늘 식사에 단백질을 보태면서 하루 목표를 맞추기 좋은 메뉴예요.";
@@ -106,7 +109,7 @@ final class MenuRecommendationRationales {
             case PREVIOUS_PROTEIN -> "어제와 오늘 식사 기록을 살펴보고, 단백질을 보탤 수 있는 메뉴를 골랐어요.";
             case VARIETY -> "최근 식사 기록을 참고해, 다른 메뉴도 골라봤어요.";
             case PREVIOUS_VARIETY -> "어제 식사 기록을 참고해, 다른 메뉴도 골라봤어요.";
-            default -> throw failure();
+            default -> throw failure(DiningAiDiagnostics.Reason.RATIONALE_REFERENCE);
         };
         var details = new ArrayList<String>();
         switch (choice.type()) {
@@ -133,7 +136,7 @@ final class MenuRecommendationRationales {
                         + "’ 메뉴가 있어요. ‘" + text(menu.officialName()) + "’ 메뉴는 살펴본 목록의 메뉴와 이름이 달라요.");
                 if (previousExercise(input) != null) details.add(exerciseDetail(previousExercise(input)));
             }
-            default -> throw failure();
+            default -> throw failure(DiningAiDiagnostics.Reason.RATIONALE_REFERENCE);
         }
         var tradeoffs = new ArrayList<>(tradeoffs(menu));
         if (VARIETY.equals(choice.type()) || PREVIOUS_VARIETY.equals(choice.type()))
@@ -160,7 +163,7 @@ final class MenuRecommendationRationales {
     }
 
     private static String exerciseDetail(ExerciseObservation exercise) {
-        if (exercise == null) throw failure();
+        if (exercise == null) throw failure(DiningAiDiagnostics.Reason.RATIONALE_REFERENCE);
         String day = exercise.daysAgo() == 1 ? "어제" : "오늘";
         String prefix = day + " 기록한 ‘" + text(exercise.exerciseName()) + "’ " + exercise.durationMinutes() + "분의 ";
         if (exercise.caloriesBurned() == null || exercise.caloriesBurned() < 0)
@@ -250,7 +253,8 @@ final class MenuRecommendationRationales {
         if (result.summary().codePointCount(0, result.summary().length()) > 120 || result.tradeoffs().size() > 3
                 || result.tradeoffs().stream().anyMatch(value -> value.codePointCount(0, value.length()) > 300)
                 || result.details() == null || result.details().size() > 4
-                || result.details().stream().anyMatch(value -> value.codePointCount(0, value.length()) > 500)) invalid();
+                || result.details().stream().anyMatch(value -> value.codePointCount(0, value.length()) > 500))
+            invalid(DiningAiDiagnostics.Reason.EXPLANATION_LIMIT);
         return result;
     }
     private static boolean positive(BigDecimal value) { return value != null && value.signum() > 0; }
@@ -263,6 +267,8 @@ final class MenuRecommendationRationales {
         String cleaned = value == null ? "" : value.replaceAll("[\\p{Cc}\\p{Cf}]", " ").replaceAll("\\s+", " ").strip();
         return cleaned.codePointCount(0, cleaned.length()) <= 80 ? cleaned : cleaned.substring(0, cleaned.offsetByCodePoints(0, 79)) + "…";
     }
-    private static IllegalArgumentException failure() { return new IllegalArgumentException("Unverified menu relationship"); }
-    private static void invalid() { throw failure(); }
+    private static DiningAiDiagnostics.ValidationFailure failure(DiningAiDiagnostics.Reason reason) {
+        return DiningAiDiagnostics.validation(reason);
+    }
+    private static void invalid(DiningAiDiagnostics.Reason reason) { throw failure(reason); }
 }
