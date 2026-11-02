@@ -15,10 +15,13 @@ import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
 import androidx.test.runner.lifecycle.Stage;
 import com.daniel.health.morrow.BuildConfig;
 import com.daniel.health.morrow.PhotoMealActivity;
+import com.daniel.health.morrow.PhotoMealFragment;
 import com.daniel.health.morrow.RecordActivity;
 import com.daniel.health.morrow.LiveState;
+import com.daniel.health.morrow.ui.DesignUi.SegmentControl;
 import com.google.gson.JsonObject;
 import java.lang.reflect.Field;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
@@ -27,7 +30,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import static org.junit.Assert.*;
 
-/** Disposable session only; entering/cancelling the photo editor must not issue any HTTP. */
+/** Disposable session only; input modes share the editor and propagate existing caller result semantics. */
 @RunWith(AndroidJUnit4.class)
 public final class PhotoMealEntryJourneyTest {
     private ActivityScenario<RecordActivity> scenario;
@@ -58,23 +61,26 @@ public final class PhotoMealEntryJourneyTest {
         scenario=ActivityScenario.launch(new Intent(context,RecordActivity.class).putExtra("type","FOOD").putExtra("date","2026-10-01"));
         scenario.onActivity(activity->{
             EditText query=activity.getWindow().getDecorView().findViewWithTag("record-input-query");query.setText("햄버거");
-            View entry=activity.getWindow().getDecorView().findViewWithTag("record-photo-entry");assertNotNull(entry);assertTrue(entry.performClick());
+            SegmentControl modes=activity.getWindow().getDecorView().findViewWithTag("record-entry-mode");
+            assertEquals(3,modes.getChildCount());assertTrue(modes.getChildAt(1).performClick());
         });
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
-        PhotoMealActivity child=awaitPhotoActivity();
-        onMain(()->{
-            PhotoMealActivity photo=child;
-            assertEquals("2026-10-01",photo.getIntent().getStringExtra("date"));
-            assertEquals("BREAKFAST",photo.getIntent().getStringExtra("mealType"));
-            assertNotNull(photo.getWindow().getDecorView().findViewWithTag("photo-source-gallery"));
-            assertNotNull(photo.getWindow().getDecorView().findViewWithTag("photo-source-camera"));
-            photo.finish();
+        PhotoMealFragment child=awaitPhotoFragment();
+        scenario.onActivity(activity->{
+            assertSame(activity,child.getActivity());
+            assertEquals("2026-10-01",child.getArguments().getString("date"));
+            assertEquals("BREAKFAST",child.getArguments().getString("mealType"));
+            assertNotNull(activity.getWindow().getDecorView().findViewWithTag("photo-source-gallery"));
+            assertNotNull(activity.getWindow().getDecorView().findViewWithTag("photo-source-camera"));
+            ((SegmentControl)activity.getWindow().getDecorView().findViewWithTag("record-entry-mode")).getChildAt(0).performClick();
         });
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         scenario.onActivity(activity->{
             EditText query=activity.getWindow().getDecorView().findViewWithTag("record-input-query");assertEquals("햄버거",query.getText().toString());
-            assertNotNull(activity.getWindow().getDecorView().findViewWithTag("record-photo-entry"));
+            assertNull(activity.getWindow().getDecorView().findViewWithTag("record-photo-entry"));
+            assertSame(child,activity.getSupportFragmentManager().findFragmentByTag(PhotoMealFragment.TAG));
         });
+        assertNoSeparatePhotoActivity();
         assertTrue(store.current()!=null);
     }
     @Test public void existingMealEditDoesNotCreateAnAccidentalMultiRecordPhotoPath() {
@@ -83,25 +89,24 @@ public final class PhotoMealEntryJourneyTest {
         existing.addProperty("amountUnit","g");existing.addProperty("calories",200);
         existing.addProperty("carbohydrate",20);existing.addProperty("protein",10);existing.addProperty("fat",5);
         scenario=ActivityScenario.launch(new Intent(context,RecordActivity.class).putExtra("type","FOOD").putExtra("date","2026-10-01").putExtra("record",existing.toString()));
-        scenario.onActivity(activity->assertNull(activity.getWindow().getDecorView().findViewWithTag("record-photo-entry")));
-        scenario.recreate();scenario.onActivity(activity->assertNull(activity.getWindow().getDecorView().findViewWithTag("record-photo-entry")));
+        scenario.onActivity(activity->{assertNull(activity.getWindow().getDecorView().findViewWithTag("record-photo-entry"));assertEquals(2,((SegmentControl)activity.getWindow().getDecorView().findViewWithTag("record-entry-mode")).getChildCount());});
+        scenario.recreate();scenario.onActivity(activity->{assertNull(activity.getSupportFragmentManager().findFragmentByTag(PhotoMealFragment.TAG));assertEquals(2,((SegmentControl)activity.getWindow().getDecorView().findViewWithTag("record-entry-mode")).getChildCount());});
     }
     @Test public void successfulPhotoResultPropagatesToCallerForRecordRefresh() {
         scenario=ActivityScenario.launchActivityForResult(new Intent(context,RecordActivity.class)
                 .putExtra("type","FOOD").putExtra("date","2026-10-01"));
-        scenario.onActivity(activity->activity.getWindow().getDecorView().findViewWithTag("record-photo-entry").performClick());
-        PhotoMealActivity child=awaitPhotoActivity();
-        onMain(()->{child.setResult(Activity.RESULT_OK);child.finish();});
-        assertEquals("Successful child results must refresh the existing LiveActivity caller",
+        scenario.onActivity(activity->((SegmentControl)activity.getWindow().getDecorView().findViewWithTag("record-entry-mode")).getChildAt(1).performClick());
+        awaitPhotoFragment();
+        scenario.onActivity(activity->activity.onPhotoFinished(true,false,LocalDate.of(2026,10,1)));
+        assertEquals("Successful inline results must refresh the existing LiveActivity caller",
                 Activity.RESULT_OK,scenario.getResult().getResultCode());
     }
     @Test public void uncertainPhotoResultKeepsUncertaintyAndDateWithoutClaimingSuccess() {
         scenario=ActivityScenario.launchActivityForResult(new Intent(context,RecordActivity.class)
                 .putExtra("type","FOOD").putExtra("date","2026-10-01"));
-        scenario.onActivity(activity->activity.getWindow().getDecorView().findViewWithTag("record-photo-entry").performClick());
-        PhotoMealActivity child=awaitPhotoActivity();
-        onMain(()->{child.setResult(Activity.RESULT_OK,new Intent().putExtra("photoSaveUncertain",true)
-                .putExtra("photoRecordDate","2026-10-01"));child.finish();});
+        scenario.onActivity(activity->((SegmentControl)activity.getWindow().getDecorView().findViewWithTag("record-entry-mode")).getChildAt(1).performClick());
+        awaitPhotoFragment();
+        scenario.onActivity(activity->activity.onPhotoFinished(false,true,LocalDate.of(2026,10,1)));
         Intent result=scenario.getResult().getResultData();assertNotNull(result);
         assertTrue(result.getBooleanExtra("photoSaveUncertain",false));
         assertEquals("2026-10-01",result.getStringExtra("photoRecordDate"));
@@ -111,14 +116,16 @@ public final class PhotoMealEntryJourneyTest {
             assertFalse("An ambiguous result must never become a saved-success banner",state.recordSaved);
         });
     }
-    private static PhotoMealActivity awaitPhotoActivity(){
-        long end=SystemClock.uptimeMillis()+5000;AtomicReference<PhotoMealActivity> found=new AtomicReference<>();
+    private PhotoMealFragment awaitPhotoFragment(){
+        long end=SystemClock.uptimeMillis()+5000;AtomicReference<PhotoMealFragment> found=new AtomicReference<>();
         do{
-            onMain(()->{for(Activity activity:ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED))
-                if(activity instanceof PhotoMealActivity)found.set((PhotoMealActivity)activity);});
+            scenario.onActivity(activity->found.set((PhotoMealFragment)activity.getSupportFragmentManager().findFragmentByTag(PhotoMealFragment.TAG)));
             if(found.get()!=null)return found.get();SystemClock.sleep(50);
         }while(SystemClock.uptimeMillis()<end);
-        throw new AssertionError("Photo editor should become the foreground activity");
+        throw new AssertionError("Photo panel should appear inside the current record activity");
+    }
+    private static void assertNoSeparatePhotoActivity(){
+        onMain(()->{for(Activity activity:ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED))assertFalse(activity instanceof PhotoMealActivity);});
     }
     private static void onMain(Runnable action){InstrumentationRegistry.getInstrumentation().runOnMainSync(action);}
     private static final class MemoryStore implements SessionStore {

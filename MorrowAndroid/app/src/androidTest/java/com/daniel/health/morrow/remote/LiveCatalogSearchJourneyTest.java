@@ -280,7 +280,8 @@ public final class LiveCatalogSearchJourneyTest {
         host.onActivity(activity -> {
             assertSame("A search response must not replace the focused input", typed.get(), query(activity));
             assertTrue(query(activity).hasFocus()); assertEquals(2, query(activity).getSelectionStart());
-            assertNull("Normal catalog search no longer needs a manual search button", findText(activity.getWindow().getDecorView(), "검색"));
+            assertNull("Normal catalog search needs no submit button; the Search input mode is navigation only",
+                    findTextOutsideEntryModes(activity.getWindow().getDecorView(), "검색"));
         }); assertEquals(0, writes.get());
     }
 
@@ -331,6 +332,18 @@ public final class LiveCatalogSearchJourneyTest {
     private static View findText(View root, String value) {
         if (root instanceof TextView && value.equals(((TextView) root).getText().toString())) return root;
         if (root instanceof ViewGroup) { ViewGroup group = (ViewGroup) root; for (int i = 0; i < group.getChildCount(); i++) { View match = findText(group.getChildAt(i), value); if (match != null) return match; } }
+        return null;
+    }
+    private static View findTextOutsideEntryModes(View root, String value) {
+        if ("record-entry-mode".equals(root.getTag())) return null;
+        if (root instanceof TextView && value.equals(((TextView) root).getText().toString())) return root;
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View match = findTextOutsideEntryModes(group.getChildAt(i), value);
+                if (match != null) return match;
+            }
+        }
         return null;
     }
     private static EditText query(RecordActivity activity) { return activity.getWindow().getDecorView().findViewWithTag("record-input-query"); }

@@ -20,6 +20,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.daniel.health.morrow.BuildConfig;
 import com.daniel.health.morrow.PhotoMealActivity;
+import com.daniel.health.morrow.PhotoMealFragment;
 import com.daniel.health.morrow.data.FoodPhotoImage;
 import com.daniel.health.morrow.data.FoodPhotoReview;
 import com.daniel.health.morrow.ui.FoodNutritionCard;
@@ -307,7 +308,7 @@ public final class PhotoMealReviewJourneyTest {
                 previousConfiguration = new Configuration(activity.getResources().getConfiguration());
                 Configuration enlarged = new Configuration(previousConfiguration); enlarged.fontScale = 1.35f;
                 activity.getResources().updateConfiguration(enlarged, activity.getResources().getDisplayMetrics());
-                Method render = PhotoMealActivity.class.getDeclaredMethod("render"); render.setAccessible(true); render.invoke(activity);
+                Method render = PhotoMealFragment.class.getDeclaredMethod("render"); render.setAccessible(true); render.invoke(photoFragment(activity));
             } catch (Exception failure) { throw new AssertionError(failure); }
         });
         expandItem(0); InstrumentationRegistry.getInstrumentation().waitForIdleSync();
@@ -479,8 +480,8 @@ public final class PhotoMealReviewJourneyTest {
             try {
                 Object state = draft(activity); Field reviewField = state.getClass().getDeclaredField("review"); reviewField.setAccessible(true);
                 FoodPhotoReview review = (FoodPhotoReview) reviewField.get(state);
-                Method search = PhotoMealActivity.class.getDeclaredMethod("showSearch", FoodPhotoReview.Item.class); search.setAccessible(true);
-                search.invoke(activity, review.items.get(1));
+                Method search = PhotoMealFragment.class.getDeclaredMethod("showSearch", FoodPhotoReview.Item.class); search.setAccessible(true);
+                search.invoke(photoFragment(activity), review.items.get(1));
                 EditText query = (EditText) searchDialog(activity).getWindow().getDecorView().findViewWithTag("photo-search-query");
                 originalInput.set(query);
                 query.setText("S"); query.setText("Sy"); query.setText("Synthetic soup");
@@ -551,8 +552,8 @@ public final class PhotoMealReviewJourneyTest {
         host.onActivity(activity -> {
             try {
                 if (camera) { Object draft = draft(activity); Field capture = draft.getClass().getDeclaredField("capture"); capture.setAccessible(true); capture.set(draft, source); }
-                Method accept = PhotoMealActivity.class.getDeclaredMethod("acceptPhoto", Uri.class, File.class); accept.setAccessible(true);
-                accept.invoke(activity, Uri.fromFile(source), camera ? source : null);
+                Method accept = PhotoMealFragment.class.getDeclaredMethod("acceptPhoto", Uri.class, File.class); accept.setAccessible(true);
+                accept.invoke(photoFragment(activity), Uri.fromFile(source), camera ? source : null);
             } catch (Exception failure) { throw new AssertionError(failure); }
         }); await(() -> enabled("photo-analyze"), "Synthetic image preparation should finish without HTTP"); return source;
     }
@@ -569,8 +570,8 @@ public final class PhotoMealReviewJourneyTest {
     private void openSearch(int item) {
         host.onActivity(activity -> {
             try {
-                Method search = PhotoMealActivity.class.getDeclaredMethod("showSearch", FoodPhotoReview.Item.class); search.setAccessible(true);
-                search.invoke(activity, review(activity).items.get(item));
+                Method search = PhotoMealFragment.class.getDeclaredMethod("showSearch", FoodPhotoReview.Item.class); search.setAccessible(true);
+                search.invoke(photoFragment(activity), review(activity).items.get(item));
             } catch (Exception failure) { throw new AssertionError(failure); }
         });
     }
@@ -643,12 +644,15 @@ public final class PhotoMealReviewJourneyTest {
             finally { screenshot.recycle(); }
         });
     }
-    private static Object draft(PhotoMealActivity activity) throws Exception { Field field = PhotoMealActivity.class.getDeclaredField("state"); field.setAccessible(true); return field.get(activity); }
+    private static PhotoMealFragment photoFragment(PhotoMealActivity activity) {
+        return (PhotoMealFragment) activity.getSupportFragmentManager().findFragmentByTag(PhotoMealFragment.TAG);
+    }
+    private static Object draft(PhotoMealActivity activity) throws Exception { Field field = PhotoMealFragment.class.getDeclaredField("state"); field.setAccessible(true); return field.get(photoFragment(activity)); }
     private static FoodPhotoReview review(PhotoMealActivity activity) throws Exception {
         Object state = draft(activity); Field field = state.getClass().getDeclaredField("review"); field.setAccessible(true);
         return (FoodPhotoReview) field.get(state);
     }
-    private static BottomSheetDialog searchDialog(PhotoMealActivity activity) throws Exception { Field field = PhotoMealActivity.class.getDeclaredField("searchDialog"); field.setAccessible(true); return (BottomSheetDialog) field.get(activity); }
+    private static BottomSheetDialog searchDialog(PhotoMealActivity activity) throws Exception { Field field = PhotoMealFragment.class.getDeclaredField("searchDialog"); field.setAccessible(true); return (BottomSheetDialog) field.get(photoFragment(activity)); }
     private static void await(BooleanSupplier ready, String message) {
         long end = SystemClock.uptimeMillis() + 10_000;
         do { if (ready.getAsBoolean()) return; SystemClock.sleep(75); } while (SystemClock.uptimeMillis() < end); fail(message);
