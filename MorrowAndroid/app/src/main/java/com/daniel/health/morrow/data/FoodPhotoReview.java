@@ -10,6 +10,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -19,6 +20,8 @@ public final class FoodPhotoReview {
     public static final int MAX_CANDIDATES = 5;
     private static final BigDecimal MAX_RECORD_MACRO = new BigDecimal("999999.99");
     public final List<Item> items = new ArrayList<>();
+    /** Detected foods with no usable catalog candidate are omitted, never assigned invented nutrition. */
+    public final List<String> excludedNames = new ArrayList<>();
 
     public static final class Invalid extends IllegalArgumentException {
         public final String field;
@@ -50,8 +53,10 @@ public final class FoodPhotoReview {
                 JsonObject clean = validatedCandidate(candidate.getAsJsonObject());
                 if (clean != null && seen.add(masterId(clean))) item.candidates.add(clean);
             }
-            // Image confidence identifies a label, not a matching catalog food. Every item starts unconfirmed.
-            review.items.add(item);
+            // No catalog nutrition means no recordable food. Keep the exclusion visible without requiring a search.
+            if (item.candidates.isEmpty()) review.excludedNames.add(name);
+            // Image confidence identifies a label, not a matching catalog food. Retained items start unconfirmed.
+            else review.items.add(item);
         }
         return review;
     }
@@ -59,6 +64,25 @@ public final class FoodPhotoReview {
     public Item addManual() {
         if (items.size() >= MAX_ITEMS) throw new Invalid("items", "한 번에 음식 10개까지 기록할 수 있어요.");
         Item item = new Item("직접 추가", "LOW", false); items.add(item); return item;
+    }
+
+    /** Count safe exact-name proposals without confirming foods or calculating their nutrients. */
+    public int quickConfirmCount() {
+        if (items.size() > MAX_ITEMS) return 0;
+        int count = 0;
+        for (Item item : items) if (item != null && item.quickCandidate() != null) count++;
+        return count;
+    }
+
+    /** Called only by the user's explicit shared-card confirmation action; ambiguous items remain unconfirmed. */
+    public int confirmQuickCandidates() {
+        if (items.size() > MAX_ITEMS) return 0;
+        int count = 0;
+        for (Item item : items) {
+            JsonObject candidate = item == null ? null : item.quickCandidate();
+            if (candidate != null) { item.select(candidate); count++; }
+        }
+        return count;
     }
 
     public boolean ready() {
@@ -115,6 +139,23 @@ public final class FoodPhotoReview {
             detectedName = name; this.confidence = confidence; this.preparationRequired = preparationRequired;
         }
 
+        /** Exact-name proposal only, not automatic food selection. Alias, cooking and nutrition ambiguity require choice. */
+        public JsonObject quickCandidate() {
+            if (isConfirmed() || !Set.of("HIGH", "MEDIUM").contains(confidence) || preparationRequired
+                    || candidates.isEmpty() || candidates.size() > MAX_CANDIDATES) return null;
+            String detected = normalizedName(detectedName);
+            // Older/malformed preparation metadata must not make a generic egg safe for shared-card confirmation.
+            if ("계란".equals(detected) || "달걀".equals(detected)) return null;
+            JsonObject first = validatedCandidate(candidates.get(0));
+            if (first == null || !detected.equals(normalizedName(first.get("name").getAsString())))
+                return null;
+            for (int index = 1; index < candidates.size(); index++) {
+                JsonObject next = validatedCandidate(candidates.get(index));
+                if (next == null || !sameNutritionProfile(first, next)) return null;
+            }
+            return first.deepCopy();
+        }
+
         /** Explicitly choosing a LOW/unmatched search result does not promote its image confidence. */
         public void select(JsonObject catalog) {
             JsonObject clean = validatedCandidate(catalog);
@@ -157,6 +198,20 @@ public final class FoodPhotoReview {
             String quantity = FoodPhotoReview.amount(amount) == null ? "" : amount.trim();
             return FoodNutritionPreview.calculate(false, clean, null, false, Map.of("amount", quantity), member);
         }
+    }
+
+    private static String normalizedName(String name) {
+        return Normalizer.normalize(name, Normalizer.Form.NFC).replaceAll("[\\s\\p{Z}]+", "").toLowerCase(Locale.ROOT);
+    }
+
+    /** ID-only catalog duplicates are interchangeable only when their full nutrition and quantity basis agree. */
+    private static boolean sameNutritionProfile(JsonObject first, JsonObject next) {
+        if (!normalizedName(first.get("name").getAsString()).equals(normalizedName(next.get("name").getAsString()))
+                || !first.get("baseUnit").getAsString().equals(next.get("baseUnit").getAsString())) return false;
+        for (String key : new String[]{"baseAmount", "calories", "carbohydrate", "protein", "fat"})
+            if (first.get(key).getAsBigDecimal().compareTo(next.get(key).getAsBigDecimal()) != 0) return false;
+        return new BigDecimal(FoodCatalogSelection.defaultAmount(first))
+                .compareTo(new BigDecimal(FoodCatalogSelection.defaultAmount(next))) == 0;
     }
 
     /** Sanitize search/analysis candidates before display or selection; partial nutrition stays unselectable. */
