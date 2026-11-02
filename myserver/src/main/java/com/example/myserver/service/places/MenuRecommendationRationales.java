@@ -1,6 +1,7 @@
 package com.example.myserver.service.places;
 
 import com.example.myserver.dto.places.MenuComparisonResponse.Explanation;
+import com.example.myserver.dto.places.NearbyRecommendationsResponse.ExerciseObservation;
 import com.example.myserver.service.places.MenuComparisonInput.Menu;
 import com.example.myserver.service.places.MenuComparisonInput.RationaleChoice;
 import java.math.BigDecimal;
@@ -15,6 +16,7 @@ final class MenuRecommendationRationales {
     private static final String PROTEIN = "PROTEIN_PLAN_PROGRESS";
     private static final String ACTIVITY = "ACTIVITY_PROTEIN_PLAN";
     private static final String CALORIES = "CALORIE_PLAN_FIT";
+    private static final String ACTIVITY_CALORIES = "ACTIVITY_CALORIE_PLAN";
     private static final String VARIETY = "NAME_VARIETY";
 
     private MenuRecommendationRationales() {}
@@ -24,7 +26,7 @@ final class MenuRecommendationRationales {
         evidence.removeIf(value -> "C_PROTEIN_PLAN".equals(value.id()));
         var target = proteinTarget(input);
         if (positive(target)) evidence.add(new MenuComparisonInput.Evidence("C_PROTEIN_PLAN", "",
-                "앱의 하루 단백질 계획 목표는 " + number(target) + " g이에요. 저장한 열량 목표에서 배분한 참고값이며 의학적 필요량은 아니에요."));
+                "앱의 하루 단백질 목표는 " + number(target) + " g이에요. 저장한 열량 목표에서 배분한 참고값이며 의학적 필요량은 아니에요."));
         var enriched = new MenuComparisonInput(input.savedDailyCalorieGoal(), input.today(), input.recent(),
                 input.menus(), List.copyOf(evidence), input.recordContext(), input.weightGoalDirection(), null);
         return new MenuComparisonInput(enriched.savedDailyCalorieGoal(), enriched.today(), enriched.recent(),
@@ -39,13 +41,17 @@ final class MenuRecommendationRationales {
         for (var menu : input.menus()) {
             List<RationaleChoice> own = new ArrayList<>();
             if (proteinProgress(input, menu)) {
-                boolean activity = hasTodayExercise(input);
+                boolean activity = todayExercise(input) != null;
                 var ids = new ArrayList<>(List.of("C_COMPOSITION", "C_PROTEIN_PLAN", menu.optionId() + "_PROTEIN"));
                 if (activity) ids.add("C_EXERCISES");
                 add(own, available, menu, activity ? ACTIVITY : PROTEIN, ids);
             }
-            if (calorieFit(input, menu)) add(own, available, menu, CALORIES,
-                    List.of("C_TODAY", "C_GOAL", menu.optionId() + "_CALORIES"));
+            if (calorieFit(input, menu)) {
+                boolean activity = todayExercise(input) != null;
+                var ids = new ArrayList<>(List.of("C_TODAY", "C_GOAL", menu.optionId() + "_CALORIES"));
+                if (activity) ids.add("C_EXERCISES");
+                add(own, available, menu, activity ? ACTIVITY_CALORIES : CALORIES, ids);
+            }
             if (varietyFood(input, menu) != null) add(own, available, menu, VARIETY,
                     List.of("C_FOODS", menu.optionId() + "_NAME"));
             own.stream().limit(2).forEach(result::add);
@@ -65,7 +71,7 @@ final class MenuRecommendationRationales {
         if (rationaleId == null) {
             if (!current.isEmpty()) invalid();
             return bounded(new Explanation("INFORMATION_LIMITED", "‘" + text(menu.officialName())
-                    + "’의 확인된 정보는 살펴볼 수 있지만, 현재 기록과 공개 정보만으로 이 메뉴를 더 추천할 구체적인 비교 근거는 부족해요.",
+                    + "’ 메뉴의 확인된 정보는 볼 수 있지만, 지금 기록만으로 이 메뉴를 더 추천할 구체적인 근거는 부족해요.",
                     tradeoffs(menu)));
         }
         RationaleChoice choice = current.stream().filter(value -> rationaleId.equals(value.rationaleId())).findFirst().orElseThrow(MenuRecommendationRationales::failure);
@@ -73,35 +79,54 @@ final class MenuRecommendationRationales {
                 || !selectedEvidence.containsAll(choice.requiredEvidenceIds())) invalid();
         boolean compatible = switch (choice.type()) {
             case PROTEIN, ACTIVITY -> "PROTEIN".equals(focus);
-            case CALORIES -> "CALORIES".equals(focus);
+            case CALORIES, ACTIVITY_CALORIES -> "CALORIES".equals(focus);
             case VARIETY -> "MENU_NAME".equals(focus) || "MENU_VARIETY".equals(focus);
             default -> false;
         };
         if (!compatible) invalid();
         String summary = switch (choice.type()) {
-            case PROTEIN, ACTIVITY -> proteinSummary(input, menu);
-            case CALORIES -> "기록한 섭취량에 더해도 저장한 하루 목표 안에서 비교할 수 있어 ‘" + text(menu.officialName())
-                    + "’를 골랐어요. 오늘 기록 " + input.today().calories() + " kcal에 공개 열량 " + number(menu.calories())
-                    + " kcal를 더한 기록 합계는 "
-                    + number(BigDecimal.valueOf(input.today().calories()).add(menu.calories())) + " kcal로 저장한 하루 목표 "
-                    + input.savedDailyCalorieGoal() + " kcal 안에 있어요.";
-            case VARIETY -> "살펴본 음식 기록의 ‘" + text(varietyFood(input, menu)) + "’와 이름이 다른 ‘"
-                    + text(menu.officialName()) + "’를 제안해요. 같은 이름의 메뉴를 다시 고르는 대신 다른 메뉴를 살펴볼 수 있는 대안이에요.";
+            case PROTEIN -> proteinSummary(input, menu, false);
+            case ACTIVITY -> exerciseSummary(input) + proteinSummary(input, menu, true);
+            case CALORIES -> calorieSummary(input, menu, false);
+            case ACTIVITY_CALORIES -> exerciseSummary(input) + calorieSummary(input, menu, true);
+            case VARIETY -> "살펴본 기록에 있는 ‘" + text(varietyFood(input, menu)) + "’ 메뉴 대신, 이름이 다른 ‘"
+                    + text(menu.officialName()) + "’ 메뉴도 살펴보세요. 같은 이름의 메뉴를 피하고 싶을 때 고를 수 있는 대안이에요.";
             default -> throw failure();
         };
         var tradeoffs = new ArrayList<>(tradeoffs(menu));
-        if (VARIETY.equals(choice.type())) tradeoffs.add(0, "메뉴 이름이 다른 대안이며 재료나 영양 구성이 다르다고 확인한 결과는 아니에요.");
-        else if (ACTIVITY.equals(choice.type())) tradeoffs.add(0, "운동량을 식사 허용량으로 환산하지 않았어요. 입력하지 않은 식사는 포함하지 않았고 영양 충족 판정도 아니에요.");
-        else tradeoffs.add(0, "입력하지 않은 식사는 포함하지 않았어요. 기록상 비교이지 남은 식사 허용량이나 영양 충족 판정은 아니에요.");
+        if (VARIETY.equals(choice.type())) tradeoffs.add(0, "이름만 다른 대안이에요. 재료나 영양 구성이 다른지는 확인되지 않았어요.");
+        else if (ACTIVITY.equals(choice.type()) || ACTIVITY_CALORIES.equals(choice.type()))
+            tradeoffs.add(0, "오늘 운동 기록 중 한 건을 참고했어요. 소모량은 섭취 목표에 더하지 않았고, 입력하지 않은 식사는 비교에 포함하지 않았어요.");
+        else tradeoffs.add(0, "입력하지 않은 식사는 비교에 포함하지 않았어요. 남은 섭취 가능량이나 영양 충족 여부를 뜻하지는 않아요.");
         return bounded(new Explanation(choice.type(), summary, tradeoffs.stream().limit(3).toList()));
     }
 
-    private static String proteinSummary(MenuComparisonInput input, Menu menu) {
-        return "단백질 계획 목표와의 간격을 줄일 수 있어 ‘" + text(menu.officialName()) + "’를 골랐어요. 오늘 기록한 단백질 "
-                + number(input.today().protein()) + " g은 앱의 하루 계획 목표 "
-                + number(proteinTarget(input)) + " g에 아직 닿지 않았어요. ‘" + text(menu.officialName())
-                + "’의 공개 단백질 " + number(menu.protein()) + " g을 더하면 기록 합계가 "
-                + number(input.today().protein().add(menu.protein())) + " g이 돼요.";
+    private static String proteinSummary(MenuComparisonInput input, Menu menu, boolean activity) {
+        return (activity ? "운동량만큼 섭취 목표를 늘리기보다는, 아직 목표에 못 미친 단백질을 보탤 수 있는 ‘"
+                : "오늘 기록한 단백질이 하루 목표보다 적어, 단백질을 보탤 수 있는 ‘")
+                + text(menu.officialName()) + "’ 메뉴를 골랐어요. 이 메뉴의 단백질 " + number(menu.protein())
+                + " g을 더하면 오늘 기록은 " + number(input.today().protein()) + " g에서 "
+                + number(input.today().protein().add(menu.protein())) + " g이 돼요(하루 목표 " + number(proteinTarget(input)) + " g).";
+    }
+
+    private static String calorieSummary(MenuComparisonInput input, Menu menu, boolean activity) {
+        return (activity ? "운동 소모량을 섭취 목표에 더하지 않고, 하루 섭취 목표 안에서 고를 수 있는 ‘"
+                : "오늘 섭취 기록에 더해도 하루 목표를 넘지 않는 ‘")
+                + text(menu.officialName()) + "’ 메뉴를 골랐어요. 이 메뉴의 열량 " + number(menu.calories())
+                + " kcal를 더하면 오늘 섭취 기록은 " + input.today().calories() + " kcal에서 "
+                + number(BigDecimal.valueOf(input.today().calories()).add(menu.calories())) + " kcal가 돼요. 하루 섭취 목표는 "
+                + input.savedDailyCalorieGoal() + " kcal예요.";
+    }
+
+    private static String exerciseSummary(MenuComparisonInput input) {
+        var exercise = todayExercise(input);
+        if (exercise == null) throw failure();
+        String prefix = "오늘 기록한 ‘" + text(exercise.exerciseName()) + "’ " + exercise.durationMinutes() + "분의 ";
+        if (exercise.caloriesBurned() == null || exercise.caloriesBurned() < 0)
+            return "오늘 ‘" + text(exercise.exerciseName()) + "’ " + exercise.durationMinutes()
+                    + "분을 기록했어요. 소모 칼로리는 기록되지 않았어요. ";
+        if (exercise.caloriesBurned() == 0) return prefix + "소모량은 0 kcal로 기록돼 있어요. ";
+        return prefix + "예상 소모량은 약 " + exercise.caloriesBurned() + " kcal예요. ";
     }
 
     private static boolean proteinProgress(MenuComparisonInput input, Menu menu) {
@@ -121,10 +146,13 @@ final class MenuRecommendationRationales {
     private static BigDecimal proteinTarget(MenuComparisonInput input) {
         return input.recordContext() == null || input.recordContext().targets() == null ? null : input.recordContext().targets().proteinGrams();
     }
-    private static boolean hasTodayExercise(MenuComparisonInput input) {
-        return input.recordContext() != null && input.recordContext().exerciseRecords() != null
-                && input.recordContext().exerciseRecords().stream().anyMatch(value -> value.daysAgo() == 0
-                        && value.durationMinutes() != null && value.durationMinutes() > 0);
+    private static ExerciseObservation todayExercise(MenuComparisonInput input) {
+        if (input.recordContext() == null || input.recordContext().exerciseRecords() == null) return null;
+        // The evidence builder exposes the first four valid today rows; this is the first of that same list.
+        return input.recordContext().exerciseRecords().stream().filter(java.util.Objects::nonNull)
+                .filter(value -> value.daysAgo() == 0 && !text(value.exerciseName()).isBlank()
+                        && value.durationMinutes() != null && value.durationMinutes() > 0)
+                .limit(4).findFirst().orElse(null);
     }
     private static String varietyFood(MenuComparisonInput input, Menu menu) {
         if (input.recordContext() == null || input.recordContext().foodRecords() == null || normalized(menu.officialName()).isEmpty()) return null;
@@ -137,10 +165,10 @@ final class MenuRecommendationRationales {
     }
     private static List<String> tradeoffs(Menu menu) {
         var result = new ArrayList<String>();
-        if (!numeric(menu)) result.add("분량이나 영양정보가 확인되지 않아 수치 기반으로 더 적합하다고 판단하지 않았어요.");
+        if (!numeric(menu)) result.add("분량이나 영양정보가 확인되지 않아 수치로 비교하지 않았어요.");
         else if (menu.calories() == null || menu.carbohydrate() == null || menu.protein() == null || menu.fat() == null)
-            result.add("일부 영양정보는 미공개여서 비교에서 제외했어요. 확인된 수치만 참고해 주세요.");
-        else result.add("공식 제공량 기준으로 비교했어요. 실제로 주문하는 양이나 추가 구성에 따라 달라질 수 있어요.");
+            result.add("미공개 영양정보는 비교에서 제외했어요. 확인된 수치만 참고해 주세요.");
+        else result.add("공식 제공량 기준이에요. 주문량이나 추가 구성에 따라 실제 섭취량은 달라질 수 있어요.");
         if ("BRAND_STANDARD".equals(menu.menuScope())) result.add("브랜드 공식 표준 정보이며 지점 별로 메뉴가 상이할 수 있습니다.");
         return List.copyOf(result);
     }

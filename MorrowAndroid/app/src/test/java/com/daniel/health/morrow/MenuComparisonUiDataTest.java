@@ -159,7 +159,7 @@ public final class MenuComparisonUiDataTest {
     }
 
     @Test public void allSupportedExplanationTypesUsePlainTextWithoutChangingMissingNutrition() {
-        for (String type : Arrays.asList("PROTEIN_PLAN_PROGRESS", "ACTIVITY_PROTEIN_PLAN", "CALORIE_PLAN_FIT",
+        for (String type : Arrays.asList("PROTEIN_PLAN_PROGRESS", "ACTIVITY_PROTEIN_PLAN", "CALORIE_PLAN_FIT", "ACTIVITY_CALORIE_PLAN",
                 "NAME_VARIETY", "PROTEIN_ENERGY_TRADEOFF", "INFORMATION_LIMITED")) {
             JsonObject detail = explanation(); detail.addProperty("type", type);
             detail.addProperty("summary", "<b>서버 설명은 문자 그대로</b>");

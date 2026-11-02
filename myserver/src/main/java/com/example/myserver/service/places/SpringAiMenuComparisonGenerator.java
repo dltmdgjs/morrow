@@ -66,7 +66,11 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
         For each selected option choose its own supplied rationaleId and include ALL its requiredEvidenceIds.
         PROTEIN_PLAN_PROGRESS and ACTIVITY_PROTEIN_PLAN use PROTEIN focus: they link publicly known protein
         to the app planning-target gap, not a medical deficiency, recovery claim or exercise food allowance.
-        CALORIE_PLAN_FIT uses CALORIES focus: it is a comparison to a saved plan, not permission to eat or skip.
+        CALORIE_PLAN_FIT and ACTIVITY_CALORIE_PLAN use CALORIES focus: they compare against the unchanged
+        saved plan, not permission to eat or skip. Activity relationships require C_EXERCISES, referring to
+        a supplied today's named activity, duration and recorded burn estimate (which may be unknown).
+        Prefer a relevant activity relationship when today's activity affects the explanation. Never subtract
+        burn from intake, add it to the saved goal, infer recovery needs or turn exercise into food allowance.
         NAME_VARIETY uses MENU_NAME or MENU_VARIETY: it is only a different recorded name, not different
         ingredients, balanced nutrition or evidence that the person has never eaten the dish.
         Never use another option's rationaleId, invent a relationship, or omit its required facts.
