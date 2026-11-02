@@ -160,7 +160,7 @@ public final class MenuComparisonUiDataTest {
 
     @Test public void allSupportedExplanationTypesUsePlainTextWithoutChangingMissingNutrition() {
         for (String type : Arrays.asList("PROTEIN_PLAN_PROGRESS", "ACTIVITY_PROTEIN_PLAN", "CALORIE_PLAN_FIT", "ACTIVITY_CALORIE_PLAN",
-                "NAME_VARIETY", "PROTEIN_ENERGY_TRADEOFF", "INFORMATION_LIMITED")) {
+                "NAME_VARIETY", "PROTEIN_ENERGY_TRADEOFF", "INFORMATION_LIMITED", "PREVIOUS_DAY_PROTEIN_PLAN", "PREVIOUS_DAY_VARIETY")) {
             JsonObject detail = explanation(); detail.addProperty("type", type);
             detail.addProperty("summary", "<b>서버 설명은 문자 그대로</b>");
             JsonObject response = comparison(ref(1)); response.getAsJsonArray("rankings").get(0).getAsJsonObject().add("explanation", detail);
@@ -183,18 +183,62 @@ public final class MenuComparisonUiDataTest {
         assertTrue(Double.isNaN(value.places.get(0).menus.get(0).protein));
     }
 
-    @Test public void explanationSummaryTakesPrecedenceOverRawFactsInTheMealSummary() {
+    @Test public void mealSummaryDoesNotRepeatAnyIndividualMenuReason() {
         JsonObject response = restaurants(menu(1, false));
         JsonObject automatic = comparison(ref(1));
         JsonObject selection = automatic.getAsJsonArray("rankings").get(0).getAsJsonObject();
         selection.addProperty("comparisonBasis", "NUTRITION"); selection.add("explanation", explanation());
         response.add("menuPersonalization", automatic);
         NearbyRestaurantsActivity.PlacesResult value = NearbyRestaurantsActivity.PlacesResult.parse(response);
-        assertEquals(value.menuPersonalization.rankings.get(0).explanation.summary, value.mealSummary());
+        assertEquals("목표와 최근 기록을 참고해 메뉴를 골랐어요.", value.mealSummary());
+        assertNotEquals(value.menuPersonalization.rankings.get(0).explanation.summary, value.mealSummary());
         selection.remove("explanation");
         NearbyRestaurantsActivity.PlacesResult legacy = NearbyRestaurantsActivity.PlacesResult.parse(response);
         assertNull(legacy.menuPersonalization.rankings.get(0).explanation);
-        assertEquals(legacy.menuPersonalization.rankings.get(0).reasons.get(0), legacy.mealSummary());
+        assertEquals(value.mealSummary(), legacy.mealSummary());
+    }
+
+    @Test public void optionalCalculationsAreBoundedImmutableAndOnlyIncludedInDetails() {
+        JsonObject supplied = explanation();
+        assertTrue(NearbyRestaurantsActivity.MenuRecommendationExplanation.parse(supplied).details.isEmpty());
+        JsonArray calculations = new JsonArray(); calculations.add("오늘 단백질 35 g + 메뉴 25 g = 60 g");
+        calculations.add("오늘 운동 30분 · 예상 소모량 150 kcal"); supplied.add("details", calculations);
+        NearbyRestaurantsActivity.MenuRecommendationExplanation detail = NearbyRestaurantsActivity.MenuRecommendationExplanation.parse(supplied);
+        assertEquals(2, detail.details.size());
+        assertFalse(detail.summary.contains("150 kcal"));
+        try { detail.details.clear(); fail("Calculation details must be immutable"); }
+        catch (UnsupportedOperationException expected) { }
+        for (com.google.gson.JsonElement invalid : Arrays.asList(com.google.gson.JsonNull.INSTANCE,
+                new JsonObject(), new com.google.gson.JsonPrimitive("not a list"))) {
+            JsonObject value = explanation(); value.add("details", invalid);
+            assertNull(NearbyRestaurantsActivity.MenuRecommendationExplanation.parse(value));
+        }
+        for (com.google.gson.JsonElement invalid : Arrays.asList(com.google.gson.JsonNull.INSTANCE,
+                new com.google.gson.JsonPrimitive(""), new com.google.gson.JsonPrimitive(false),
+                new com.google.gson.JsonPrimitive("x".repeat(501)), new com.google.gson.JsonPrimitive("unsafe\u0000line"))) {
+            JsonObject value = explanation(); JsonArray values = new JsonArray(); values.add(invalid); value.add("details", values);
+            assertNull(NearbyRestaurantsActivity.MenuRecommendationExplanation.parse(value));
+        }
+        JsonArray full = new JsonArray(); for (int index = 0; index < 4; index++) full.add("x".repeat(500));
+        supplied.add("details", full); assertNotNull(NearbyRestaurantsActivity.MenuRecommendationExplanation.parse(supplied));
+        full.add("too many"); assertNull(NearbyRestaurantsActivity.MenuRecommendationExplanation.parse(supplied));
+    }
+
+    @Test public void detailTextKeepsCalculationsAndCautionsOnceWithoutLosingLegacyFacts() {
+        JsonObject supplied = explanation(); JsonArray calculations = new JsonArray();
+        calculations.add("오늘 단백질 35 g + 메뉴 25 g = 60 g"); calculations.add("검증된 공식 정보");
+        supplied.add("details", calculations);
+        NearbyRestaurantsActivity.MenuComparisonRanking ranking = new NearbyRestaurantsActivity.MenuComparisonRanking(ref(1), 1, "MENU_NAME",
+                Arrays.asList("검증된 공식 정보", "추가 공식 정보"),
+                Arrays.asList("기록하지 않은 식사까지 반영한 결과는 아니에요.", "추가 주의사항"),
+                NearbyRestaurantsActivity.MenuRecommendationExplanation.parse(supplied));
+        String text = ranking.detailText();
+        assertTrue(text.contains("비교에 사용한 사실")); assertTrue(text.contains("참고할 점"));
+        for (String unique : Arrays.asList("검증된 공식 정보", "기록하지 않은 식사까지 반영한 결과는 아니에요."))
+            assertEquals(1, text.split(java.util.regex.Pattern.quote(unique), -1).length - 1);
+        assertTrue(text.contains("오늘 단백질 35 g + 메뉴 25 g = 60 g"));
+        assertTrue(text.contains("추가 공식 정보")); assertTrue(text.contains("추가 주의사항"));
+        assertTrue(text.contains("메뉴명만 참고한 안내예요."));
     }
 
     @Test public void malformedOrFutureExplanationFallsBackToLegacyFactsWithoutHidingAValidSelection() {

@@ -483,7 +483,8 @@ public final class LiveBoundMenuPersonalizationVerificationTest {
                 } else knownNutritionVisible &= hasTag(menuCard, "menu-nutrition-unpublished") && !hasText(menuCard, "열량 0 kcal");
                 NearbyRestaurantsActivity.MenuComparisonRanking selection = value.result.menuPersonalization.forRef(menu.comparisonRef);
                 if (selection != null && "MENU_NAME".equals(selection.comparisonBasis))
-                    namesOnlyNoteCorrect &= hasTag(menuCard, "menu-personalization-basis-note");
+                    namesOnlyNoteCorrect &= hasTag(menuCard, "menu-personalization-details")
+                            && selection.detailText().contains("메뉴명만 참고한 안내예요. 영양값과 분량을 비교한 결과는 아니에요.");
             }
             View summary = find(root, view -> "restaurant-meal-guidance-summary".equals(view.getTag()));
             guidanceSummaryVisible = summary instanceof TextView && ((TextView) summary).getText().length() > 0;

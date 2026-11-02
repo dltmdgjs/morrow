@@ -266,13 +266,18 @@ public final class LiveGroundedMenuReasonsVerificationTest {
             NearbyRestaurantsActivity.MenuComparisonRanking ranking = state.result.menuPersonalization.forRef(target.comparisonRef);
             if (ranking != null && ranking.explanation != null) {
                 View why = find(item, view -> "menu-personalization-explanation".equals(view.getTag()));
+                if (why == null) why = find(root, view -> "menu-personalization-explanation".equals(view.getTag())
+                        && find(view, child -> child instanceof TextView
+                        && ranking.explanation.summary.contentEquals(((TextView) child).getText())) != null);
                 assertNotNull("The new relationship explanation must be displayed before raw facts", why);
                 View summary = find(why, view -> view instanceof TextView && ranking.explanation.summary.contentEquals(((TextView) view).getText()));
                 assertNotNull("The exact actual validated explanation must be rendered", summary);
                 assertNotNull("Original facts must remain accessible through details", find(item,
                         view -> "menu-personalization-details".equals(view.getTag())));
-                if (!ranking.explanation.tradeoffs.isEmpty()) assertNotNull("The first actual comparison caveat must be displayed",
-                        find(why, view -> view instanceof TextView && ranking.explanation.tradeoffs.get(0).contentEquals(((TextView) view).getText())));
+                for (String caution : ranking.explanation.tradeoffs) assertNull("Comparison caveats belong only in details",
+                        find(why, view -> view instanceof TextView && caution.contentEquals(((TextView) view).getText())));
+                for (String detail : ranking.explanation.details) assertNull("Calculations belong only in details",
+                        find(why, view -> view instanceof TextView && detail.contentEquals(((TextView) view).getText())));
                 explanationVisible.set(true);
                 exerciseExplanationVisible.set(exerciseAware(ranking.explanation.type));
             }

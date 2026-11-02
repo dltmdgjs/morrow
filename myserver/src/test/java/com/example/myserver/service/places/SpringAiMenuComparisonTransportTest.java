@@ -147,7 +147,8 @@ class SpringAiMenuComparisonTransportTest {
         String output = generator(Duration.ofSeconds(5)).generate(input);
         var result = MenuComparisonService.validate(output, input, List.of(ref), Map.of(ref, menu), json).get(0);
         assertThat(result.explanation().type()).isEqualTo("CALORIE_PLAN_FIT");
-        assertThat(result.explanation().summary()).contains("골랐어요", "900 kcal", "500 kcal", "1400 kcal", "2000 kcal");
+        assertThat(result.explanation().summary()).contains("하루 목표 안에서").doesNotContain("kcal", "900", "500", "1400", "2000");
+        assertThat(result.explanation().details()).singleElement().asString().contains("900 kcal", "500 kcal", "1400 kcal", "2000 kcal");
         assertThat(result.explanation().tradeoffs()).contains(
                 "입력하지 않은 식사는 비교에 포함하지 않았어요. 남은 섭취 가능량이나 영양 충족 여부를 뜻하지는 않아요.");
         JsonNode body = json.readTree(requestBody.get());

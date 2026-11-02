@@ -122,10 +122,78 @@ class PersonalDiningRecordContextTest {
         });
         verify(foods).findDiningObservations(eq(1L), eq(TODAY.minusDays(6)), eq(TODAY), eq(PageRequest.of(0, 21)));
         verify(exercises).findDiningObservations(eq(1L), eq(TODAY.minusDays(6)), eq(TODAY), eq(PageRequest.of(0, 13)));
+        verify(foods).findDiningObservations(eq(1L), eq(TODAY.minusDays(1)), eq(TODAY.minusDays(1)), eq(PageRequest.of(0, 5)));
+        verify(exercises).findDiningObservations(eq(1L), eq(TODAY.minusDays(1)), eq(TODAY.minusDays(1)), eq(PageRequest.of(0, 5)));
+        assertThat(context.previousDay().foodRecorded()).isFalse();
+        assertThat(context.previousDay().foodRecordCount()).isZero();
+        assertThat(context.previousDay().calories()).isNull();
+        assertThat(context.previousDay().protein()).isNull();
+        assertThat(context.previousDay().exerciseRecorded()).isFalse();
+        assertThat(context.previousDay().exerciseMinutes()).isNull();
+        assertThat(context.previousDay().caloriesBurned()).isNull();
+        assertThat(context.previousDay().foodRecords()).isEmpty();
+        assertThat(context.previousDay().exerciseRecords()).isEmpty();
+    }
+
+    @Test void previousDayIncompleteAggregatesStayUnknownAndDoNotBecomeTodaysTotals() {
+        MemberService members = mock(MemberService.class);
+        FoodRecordRepository foods = mock(FoodRecordRepository.class);
+        ExerciseRecordRepository exercises = mock(ExerciseRecordRepository.class);
+        WeightRecordRepository weights = mock(WeightRecordRepository.class);
+        when(members.require(1L)).thenReturn(new Member("fixture@example.invalid", "fixture", "Fixture", Gender.MALE,
+                30, new BigDecimal("175"), new BigDecimal("65"), 2000, ActivityLevel.MODERATE));
+        var food = mock(FoodRecordRepository.RecordAnalysisDailyTotals.class);
+        when(food.getDate()).thenReturn(TODAY.minusDays(1));
+        when(food.getRecordCount()).thenReturn(2L);
+        when(food.getCaloriesCount()).thenReturn(1L);
+        when(food.getCalories()).thenReturn(100L);
+        when(food.getCarbohydrateCount()).thenReturn(2L);
+        when(food.getCarbohydrate()).thenReturn(new BigDecimal("40"));
+        when(food.getProteinCount()).thenReturn(1L);
+        when(food.getProtein()).thenReturn(new BigDecimal("10"));
+        when(food.getFatCount()).thenReturn(2L);
+        when(food.getFat()).thenReturn(BigDecimal.ZERO);
+        var exercise = mock(ExerciseRecordRepository.RecordAnalysisDailyTotals.class);
+        when(exercise.getDate()).thenReturn(TODAY.minusDays(1));
+        when(exercise.getRecordCount()).thenReturn(2L);
+        when(exercise.getMinutesCount()).thenReturn(2L);
+        when(exercise.getMinutes()).thenReturn(50L);
+        when(exercise.getCaloriesBurnedCount()).thenReturn(1L);
+        when(exercise.getCaloriesBurned()).thenReturn(100L);
+        when(foods.aggregateAnalysisDays(any(), any(), any())).thenReturn(List.of(food));
+        when(exercises.aggregateDays(any(), any(), any())).thenReturn(List.of(exercise));
+        when(exercises.aggregateAnalysisDays(1L, TODAY.minusDays(1), TODAY.minusDays(1))).thenReturn(List.of(exercise));
+        var service = new PersonalDiningContextService(members, foods, exercises, weights,
+                Clock.fixed(TODAY.atStartOfDay(ZoneId.of("Asia/Seoul")).toInstant(), ZoneId.of("Asia/Seoul")));
+
+        var snapshot = service.createForMenuDiscovery(1L);
+        var previous = snapshot.diningRecordContext().previousDay();
+        assertThat(previous.foodRecorded()).isTrue();
+        assertThat(previous.foodRecordCount()).isEqualTo(2);
+        assertThat(previous.calories()).isNull();
+        assertThat(previous.carbohydrate()).isEqualByComparingTo("40");
+        assertThat(previous.protein()).isNull();
+        assertThat(previous.fat()).isEqualByComparingTo("0");
+        assertThat(previous.exerciseRecorded()).isTrue();
+        assertThat(previous.exerciseRecordCount()).isEqualTo(2);
+        assertThat(previous.exerciseMinutes()).isEqualTo(50);
+        assertThat(previous.caloriesBurned()).isNull();
+        assertThat(previous.foodDetailsTruncated()).isTrue();
+        assertThat(previous.exerciseDetailsTruncated()).isTrue();
+        assertThat(snapshot.today().foodRecorded()).isFalse();
+        assertThat(snapshot.today().calories()).isNull();
+        assertThat(snapshot.today().exerciseRecorded()).isFalse();
+        assertThat(snapshot.today().exerciseMinutes()).isNull();
+        verify(foods).aggregateAnalysisDays(1L, TODAY.minusDays(1), TODAY.minusDays(1));
+        verify(exercises).aggregateAnalysisDays(1L, TODAY.minusDays(1), TODAY.minusDays(1));
     }
 
     @Test void legacyConstructorsKeepOptionalFieldsAbsentAndNewMenuPersonalizationIsAdditive() {
         var json = new ObjectMapper();
+        var oldDiningContext = new NearbyRecommendationsResponse.DiningRecordContext(null, List.of(), 0,
+                false, List.of(), 0, false, List.of());
+        assertThat(oldDiningContext.previousDay()).isNull();
+        assertThat(json.valueToTree(oldDiningContext).has("previousDay")).isFalse();
         Personalization legacy = new Personalization("READY", null, 2000, null, null, null,
                 null, null, "NONE", List.of(), List.of());
         assertThat(json.valueToTree(legacy).has("diningRecordContext")).isFalse();

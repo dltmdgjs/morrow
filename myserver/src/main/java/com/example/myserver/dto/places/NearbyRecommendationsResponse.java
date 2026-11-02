@@ -47,7 +47,21 @@ public record NearbyRecommendationsResponse(
     /** Bounded observations of this member's stored records, not a complete diet or inferred restaurant facts. */
     public record DiningRecordContext(DailyTargets targets, List<FoodObservation> foodRecords,
             long foodRecordCount, boolean foodDetailsTruncated, List<ExerciseObservation> exerciseRecords,
-            long exerciseRecordCount, boolean exerciseDetailsTruncated, List<MealTotals> todayMealTotals) {}
+            long exerciseRecordCount, boolean exerciseDetailsTruncated, List<MealTotals> todayMealTotals,
+            @JsonInclude(JsonInclude.Include.NON_NULL) PreviousDayContext previousDay) {
+        public DiningRecordContext(DailyTargets targets, List<FoodObservation> foodRecords,
+                long foodRecordCount, boolean foodDetailsTruncated, List<ExerciseObservation> exerciseRecords,
+                long exerciseRecordCount, boolean exerciseDetailsTruncated, List<MealTotals> todayMealTotals) {
+            this(targets, foodRecords, foodRecordCount, foodDetailsTruncated, exerciseRecords,
+                    exerciseRecordCount, exerciseDetailsTruncated, todayMealTotals, null);
+        }
+    }
+    /** A separate Seoul-calendar-day snapshot, never added to today's intake or treated as a food allowance. */
+    public record PreviousDayContext(boolean foodRecorded, long foodRecordCount, Long calories,
+            BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat,
+            boolean exerciseRecorded, long exerciseRecordCount, Long exerciseMinutes, Long caloriesBurned,
+            List<FoodObservation> foodRecords, boolean foodDetailsTruncated,
+            List<ExerciseObservation> exerciseRecords, boolean exerciseDetailsTruncated) {}
     /** Same saved-calorie 50:20:30 planning split used by goal setup; not an individual nutrient prescription. */
     public record DailyTargets(String basis, Integer calories, BigDecimal carbohydrateGrams,
                                BigDecimal proteinGrams, BigDecimal fatGrams) {}

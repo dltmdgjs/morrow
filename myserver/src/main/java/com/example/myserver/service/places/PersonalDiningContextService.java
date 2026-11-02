@@ -8,6 +8,7 @@ import com.example.myserver.dto.places.NearbyRecommendationsResponse.DiningRecor
 import com.example.myserver.dto.places.NearbyRecommendationsResponse.ExerciseObservation;
 import com.example.myserver.dto.places.NearbyRecommendationsResponse.FoodObservation;
 import com.example.myserver.dto.places.NearbyRecommendationsResponse.MealTotals;
+import com.example.myserver.dto.places.NearbyRecommendationsResponse.PreviousDayContext;
 import com.example.myserver.repository.ExerciseRecordRepository;
 import com.example.myserver.repository.FoodRecordRepository;
 import com.example.myserver.repository.WeightRecordRepository;
@@ -29,6 +30,7 @@ import org.springframework.data.domain.PageRequest;
 public class PersonalDiningContextService {
     static final int MAX_DINING_FOOD_DETAILS = 20;
     static final int MAX_DINING_EXERCISE_DETAILS = 12;
+    static final int MAX_PREVIOUS_DAY_DETAILS = 4;
     private static final int MAX_DINING_NAME_CODE_POINTS = 80;
     private final MemberService members;
     private final FoodRecordRepository foods;
@@ -146,7 +148,41 @@ public class PersonalDiningContextService {
         return new DiningRecordContext(planningTargets(snapshot), foodDetails, foodCount,
                 foodRows.size() > MAX_DINING_FOOD_DETAILS || foodCount > foodDetails.size(),
                 exerciseDetails, exerciseCount,
-                exerciseRows.size() > MAX_DINING_EXERCISE_DETAILS || exerciseCount > exerciseDetails.size(), mealTotals);
+                exerciseRows.size() > MAX_DINING_EXERCISE_DETAILS || exerciseCount > exerciseDetails.size(), mealTotals,
+                previousDay(memberId, today));
+    }
+
+    private PreviousDayContext previousDay(Long memberId, LocalDate today) {
+        LocalDate yesterday = today.minusDays(1);
+        var foodDay = foods.aggregateAnalysisDays(memberId, yesterday, yesterday).stream()
+                .filter(row -> yesterday.equals(row.getDate())).findFirst().orElse(null);
+        var exerciseDay = exercises.aggregateAnalysisDays(memberId, yesterday, yesterday).stream()
+                .filter(row -> yesterday.equals(row.getDate())).findFirst().orElse(null);
+        // Yesterday gets its own bounded queries: today's many records must not hide yesterday's observations.
+        var foodRows = foods.findDiningObservations(memberId, yesterday, yesterday,
+                PageRequest.of(0, MAX_PREVIOUS_DAY_DETAILS + 1));
+        var exerciseRows = exercises.findDiningObservations(memberId, yesterday, yesterday,
+                PageRequest.of(0, MAX_PREVIOUS_DAY_DETAILS + 1));
+        List<FoodObservation> foodDetails = foodRows.stream().filter(row -> yesterday.equals(row.getDate()))
+                .limit(MAX_PREVIOUS_DAY_DETAILS)
+                .map(row -> new FoodObservation(1, row.getMealType() == null ? null : row.getMealType().name(),
+                        boundedName(row.getFoodName()))).toList();
+        List<ExerciseObservation> exerciseDetails = exerciseRows.stream().filter(row -> yesterday.equals(row.getDate()))
+                .limit(MAX_PREVIOUS_DAY_DETAILS)
+                .map(row -> new ExerciseObservation(1, boundedName(row.getExerciseName()), row.getDurationMinutes(),
+                        row.getCaloriesBurned(), row.getCategory() == null ? null : row.getCategory().name())).toList();
+        long foodCount = foodDay == null ? 0 : foodDay.getRecordCount();
+        long exerciseCount = exerciseDay == null ? 0 : exerciseDay.getRecordCount();
+        return new PreviousDayContext(foodCount > 0, foodCount,
+                foodDay == null ? null : complete(foodCount, foodDay.getCaloriesCount(), foodDay.getCalories()),
+                foodDay == null ? null : complete(foodCount, foodDay.getCarbohydrateCount(), foodDay.getCarbohydrate()),
+                foodDay == null ? null : complete(foodCount, foodDay.getProteinCount(), foodDay.getProtein()),
+                foodDay == null ? null : complete(foodCount, foodDay.getFatCount(), foodDay.getFat()),
+                exerciseCount > 0, exerciseCount,
+                exerciseDay == null ? null : complete(exerciseCount, exerciseDay.getMinutesCount(), exerciseDay.getMinutes()),
+                exerciseDay == null ? null : complete(exerciseCount, exerciseDay.getCaloriesBurnedCount(), exerciseDay.getCaloriesBurned()),
+                foodDetails, foodRows.size() > MAX_PREVIOUS_DAY_DETAILS || foodCount > foodDetails.size(),
+                exerciseDetails, exerciseRows.size() > MAX_PREVIOUS_DAY_DETAILS || exerciseCount > exerciseDetails.size());
     }
 
     private static DailyTargets planningTargets(Personalization snapshot) {

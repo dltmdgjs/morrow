@@ -16,7 +16,7 @@ public final class RecordMenuPersonalizationDataTest {
         assertEquals("PERSONALIZED_MENU_CHOICES", result.ranking);
         assertFalse(result.mealGuidance.ready());
         assertEquals("COMPARED", result.menuPersonalization.status);
-        assertEquals("식사와 운동 기록을 함께 참고한 메뉴명 선택", result.mealSummary());
+        assertEquals("목표와 최근 기록을 참고해 메뉴를 골랐어요.", result.mealSummary());
         assertEquals("far", result.places.get(0).placeId); assertEquals("near", result.places.get(1).placeId);
         NearbyRestaurantsActivity.Place selected = result.places.get(0);
         assertEquals("RECORD_MENU_GUIDANCE", selected.recommendationBasis);

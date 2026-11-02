@@ -102,6 +102,34 @@ class AutomaticMenuPersonalizationServiceTest {
         }
         verify(generator,times(4)).generate(any());
     }
+    @Test void explicitPreviousDayIsIncludedOnlyInConsentedInputsAndChangesTheSnapshot() throws Exception {
+        var prior = new PreviousDayContext(true,1,500L,new BigDecimal("60"),new BigDecimal("25"),new BigDecimal("12"),
+                true,1,25L,180L,List.of(new FoodObservation(1,"DINNER","합성 전날 식사")),false,
+                List.of(new ExerciseObservation(1,"합성 전날 걷기",25,180,null)),false);
+        var snapshot = withPrevious(prior);
+        var input = AutomaticMenuPersonalizationService.input(List.of(ref),Map.of(ref,menu),snapshot);
+        assertThat(input.recordContext().previousDay()).isEqualTo(prior);
+        assertThat(input.evidence()).filteredOn(value -> "C_PREVIOUS_DAY".equals(value.id())).singleElement()
+                .satisfies(value -> assertThat(value.text()).contains("어제 식사 기록 1건", "500 kcal", "어제 운동 기록 1건", "25분", "180 kcal"));
+        assertThat(MealGuidanceService.input(snapshot,true).evidence()).extracting(MealGuidanceInput.Evidence::id).contains("PREVIOUS_DAY");
+        assertThat(json.writeValueAsString(MealGuidanceService.input(snapshot,false))).doesNotContain("previousDay", "합성 전날", "PREVIOUS_DAY");
+        assertThat(json.writeValueAsString(input)).doesNotContain("memberId", "latitude", "longitude", "email", "placeId", "sourceUrl");
+        service.compare(99L,2,snapshot,places()); service.compare(99L,2,snapshot,places());
+        var changed = new PreviousDayContext(prior.foodRecorded(),prior.foodRecordCount(),prior.calories(),prior.carbohydrate(),
+                prior.protein(),prior.fat(),true,1,25L,240L,prior.foodRecords(),false,
+                List.of(new ExerciseObservation(1,"합성 전날 러닝",25,240,null)),false);
+        service.compare(99L,2,withPrevious(changed),places());
+        verify(generator,times(2)).generate(any());
+        assertThat(MealGuidanceDirections.ALL.get("PROTEIN_OPTIONS").relevantEvidence()).contains("PREVIOUS_DAY");
+        assertThat(MealGuidanceDirections.ALL.get("EXERCISE_RECOVERY").relevantEvidence()).doesNotContain("PREVIOUS_DAY");
+    }
+    private static Personalization withPrevious(PreviousDayContext previous) {
+        var base = context("밥",false); var old = base.diningRecordContext();
+        var details = new DiningRecordContext(old.targets(),old.foodRecords(),old.foodRecordCount(),old.foodDetailsTruncated(),
+                old.exerciseRecords(),old.exerciseRecordCount(),old.exerciseDetailsTruncated(),old.todayMealTotals(),previous);
+        return new Personalization(base.status(),base.asOfDate(),base.dailyCalorieGoal(),base.latestWeight(),base.latestWeightDate(),
+                base.goalWeight(),base.today(),base.recent(),base.proteinComparisonBasis(),base.guidance(),base.limitations(),details);
+    }
     @Test void exerciseAndVarietySelectionsRequireActualRecordEvidenceAndRemainQualitative() {
         when(generator.generate(any())).thenReturn(selection("EXERCISE_MEAL","C_EXERCISES"));
         assertThat(service.compare(99L,2,context("밥",true),places()).rankings().get(0).reasons())

@@ -394,13 +394,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 for (String limitation : meal.limitations) message.append("\n\n• ").append(limitation);
                 if (menuReady) for (MenuComparisonRanking selection : state.result.menuPersonalization.rankings) {
                     message.append("\n\n").append(selection.priorityLabel());
-                    if (selection.explanation != null) {
-                        message.append("\n이 메뉴를 고른 이유\n").append(selection.explanation.summary);
-                        for (String tradeoff : selection.explanation.tradeoffs) message.append("\n• ").append(tradeoff);
-                        message.append("\n비교에 사용한 사실");
-                    }
-                    for (String reason : selection.reasons) message.append("\n• ").append(reason);
-                    for (String limitation : selection.limitations) message.append("\n• ").append(limitation);
+                    message.append("\n").append(selection.detailText());
                 }
                 message.append("\n\n공식 메뉴명과 공개된 영양정보만 참고합니다. 미공개 영양값·분량은 비교하지 않으며, 실제 판매 여부는 주문 전에 확인하세요. 식당 유형만 연결한 후보는 메뉴가 확인된 결과가 아니에요.");
                 ConfirmSheet.info(this, "이번 식사 선택 기준", message.toString().trim(), "확인");
@@ -422,7 +416,6 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             }
             add(guidance, labels, 5);
         }
-        if (meal.ready() && !menuReady) add(guidance, text(this, "유형 참고 안내 · 실제 메뉴는 주문 전에 확인", 11, MUTED, false), 5);
         add(page, guidance, 14);
     }
 
@@ -801,7 +794,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         add(card, text(this, distance, 13, BLUE, false), 10);
         if (!place.typeHints.isEmpty()) add(card, text(this, String.join(" · ", place.typeHints), 12, MUTED, false), 8);
         if (!recordMenuGuidance) renderReasons(card, place);
-        if ((typeGuidance || recordMenuGuidance) && !place.orderingTips.isEmpty()) {
+        if (typeGuidance && !place.orderingTips.isEmpty()) {
             TextView title = text(this, "주문할 때 참고", 12, BLUE, true);
             title.setTag("restaurant-ordering-tips-title"); add(card, title, 14);
             for (String tip : place.orderingTips) {
@@ -838,21 +831,27 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         reason.addView(text(this, "GENERAL_DISCOVERY".equals(place.recommendationBasis) ? "탐색 참고"
                 : "RECORD_MENU_GUIDANCE".equals(place.recommendationBasis) ? "내 기록과 메뉴 비교" : "추천 이유", 11, BLUE, true));
         List<String> reasons = place.recommendationReasons;
-        if (reasons.isEmpty()) add(reason, text(this, "DISCOVERY_ONLY".equals(place.recommendationTier)
+        boolean recordMenuGuidance = "RECORD_MENU_GUIDANCE".equals(place.recommendationBasis);
+        if (recordMenuGuidance) add(reason, text(this, "내 기록을 참고해 고른 메뉴가 있어요.", 12, INK, false), 6);
+        else if (reasons.isEmpty()) add(reason, text(this, "DISCOVERY_ONLY".equals(place.recommendationTier)
                 ? "주변 식당을 둘러보고 실제 메뉴를 확인해 보세요."
                 : "출처에서 확인한 메뉴가 있어 주문할 때 참고할 수 있어요.", 12, INK, false), 6);
-        else for (int i = 0; i < Math.min(2, reasons.size()); i++) {
+        else for (int i = 0; i < Math.min(1, reasons.size()); i++) {
             TextView preview = text(this, "• " + reasons.get(i), 12, INK, false);
-            // A selected menu's first reason describes the record-to-menu relationship.
-            // Do not hide its conclusion behind the former three-line facts preview.
-            if (!"RECORD_MENU_GUIDANCE".equals(place.recommendationBasis) || i != 0) {
-                preview.setMaxLines(3); preview.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            }
+            preview.setMaxLines(3); preview.setEllipsize(android.text.TextUtils.TruncateAt.END);
             add(reason, preview, 6);
         }
         if (!reasons.isEmpty() || !place.menuGuide.isEmpty()) add(reason, button(this, "추천 이유 더 보기", false, () -> {
             StringBuilder detail = new StringBuilder();
-            for (String value : reasons) detail.append("• ").append(value).append("\n\n");
+            LinkedHashSet<String> lines = new LinkedHashSet<>();
+            if (recordMenuGuidance) for (Menu menu : place.menus) {
+                MenuComparisonRanking selection = state.result.menuPersonalization.forRef(menu.comparisonRef);
+                if (selection != null) lines.add(menu.name + "\n" + selection.detailText());
+            }
+            if (lines.isEmpty()) lines.addAll(reasons);
+            for (String value : lines) detail.append(value).append("\n\n");
+            if (recordMenuGuidance) for (String tip : new LinkedHashSet<>(place.orderingTips))
+                detail.append("• ").append(tip).append("\n\n");
             if (!place.menuGuide.isEmpty()) detail.append(place.menuGuide).append("\n\n");
             if ("RECORD_MENU_GUIDANCE".equals(place.recommendationBasis)) detail.append("내 목표와 식사·운동 기록을 공식 메뉴와 함께 참고했어요. 메뉴명만 비교한 항목은 영양값·분량을 확인한 결과가 아니에요. 실제 판매 여부는 주문 전에 확인하세요.");
             else if ("TYPE_GUIDANCE".equals(place.recommendationBasis)) detail.append("식당 유형만 참고한 탐색 안내입니다. 실제 판매 메뉴나 영양값을 확인한 결과는 아니에요.");
@@ -966,54 +965,45 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             priority.setPadding(dp(this, 8), dp(this, 5), dp(this, 8), dp(this, 5));
             priority.setBackground(round(this, SOFT, 8, 0));
             add(annotation, priority, 7);
-            if ("MENU_NAME".equals(comparison.comparisonBasis)) {
-                TextView basis = text(this, "메뉴명만 참고한 안내예요. 영양값과 분량을 비교한 결과는 아니에요.", 11, MUTED, false);
-                basis.setTag(tagPrefix + "basis-note");
-                add(annotation, basis, 5);
-            }
-            if (comparison.explanation != null) {
+            if (comparison.explanation != null && !earlierMenuHasSameSummary(menu, comparison, automatic)) {
                 LinearLayout why = column(this);
                 why.setTag(tagPrefix + "explanation");
                 why.addView(text(this, "이 메뉴를 고른 이유", 11, BLUE, true));
                 TextView summary = text(this, comparison.explanation.summary, 13, INK, false);
                 summary.setTag(tagPrefix + "reason");
                 add(why, summary, 5);
-                if (!comparison.explanation.tradeoffs.isEmpty()) {
-                    TextView tradeoff = text(this, comparison.explanation.tradeoffs.get(0), 11, MUTED, false);
-                    tradeoff.setTag(tagPrefix + "tradeoff");
-                    add(why, tradeoff, 5);
-                }
                 add(annotation, why, 9);
-            } else {
-                for (int index = 0; index < Math.min(3, comparison.reasons.size()); index++) {
+            } else if (comparison.explanation == null) {
+                for (int index = 0; index < Math.min(1, comparison.reasons.size()); index++) {
                     TextView reason = text(this, comparison.reasons.get(index), 12, INK, false);
                     reason.setTag(tagPrefix + "reason"); reason.setMaxLines(3);
                     reason.setEllipsize(android.text.TextUtils.TruncateAt.END); add(annotation, reason, 6);
                 }
             }
-            if (!comparison.limitations.isEmpty()) {
-                TextView limitation = text(this, comparison.limitations.get(0), 11, MUTED, false);
-                limitation.setMaxLines(3); limitation.setEllipsize(android.text.TextUtils.TruncateAt.END); add(annotation, limitation, 5);
-            }
-            // A long published portion can exceed the preview even with only three reasons.
-            // Always expose the complete plain-text evidence, not just extra array entries.
-            if (!comparison.reasons.isEmpty()) {
-                TextView details = text(this, "비교 이유 자세히", 12, BLUE, false);
+            // Keep the inline conclusion brief; the full calculation and every caveat stay accessible here.
+            if (comparison.explanation != null || !comparison.reasons.isEmpty() || !comparison.limitations.isEmpty()) {
+                TextView details = text(this, "상세 보기", 12, BLUE, false);
                 details.setTag(tagPrefix + "details"); details.setMinimumHeight(dp(this, 44)); details.setGravity(Gravity.CENTER_VERTICAL);
+                details.setContentDescription(menu.name + " 추천 상세 보기");
                 details.setFocusable(true); details.setOnClickListener(view -> {
-                    StringBuilder message = new StringBuilder();
-                    if (selected.explanation != null) {
-                        message.append("이 메뉴를 고른 이유\n").append(selected.explanation.summary).append("\n\n");
-                        for (String tradeoff : selected.explanation.tradeoffs) message.append("• ").append(tradeoff).append("\n\n");
-                        message.append("비교에 사용한 사실\n");
-                    }
-                    for (String reason : selected.reasons) message.append("• ").append(reason).append("\n\n");
-                    for (String limitation : selected.limitations) message.append("• ").append(limitation).append("\n\n");
-                    ConfirmSheet.info(this, "메뉴 비교 · " + menu.name, message.toString().trim(), "확인");
+                    ConfirmSheet.info(this, "메뉴 비교 · " + menu.name, selected.detailText(), "확인");
                 });
                 add(annotation, details, 2);
             }
         }
+    }
+
+    private boolean earlierMenuHasSameSummary(Menu menu, MenuComparisonRanking comparison, boolean automatic) {
+        if (state.selected == null || comparison.explanation == null) return false;
+        MenuComparisonResult result = automatic ? state.result.menuPersonalization : state.aiResult;
+        for (int index = 0; index < Math.min(3, state.selected.menus.size()); index++) {
+            Menu earlier = state.selected.menus.get(index);
+            if (earlier == menu || earlier.comparisonRef.equals(menu.comparisonRef)) return false;
+            MenuComparisonRanking previous = result.forRef(earlier.comparisonRef);
+            if (previous != null && previous.explanation != null
+                    && previous.explanation.summary.equals(comparison.explanation.summary)) return true;
+        }
+        return false;
     }
 
     private void renderMenu(LinearLayout parent, Menu menu) {
@@ -1561,13 +1551,9 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         static PlacesResult empty() { return new PlacesResult("", Collections.emptyList()); }
         String mealSummary() {
-            if ("COMPARED".equals(menuPersonalization.status) && !menuPersonalization.rankings.isEmpty()
-                    && menuPersonalization.rankings.get(0).explanation != null)
-                return menuPersonalization.rankings.get(0).explanation.summary;
-            if (mealGuidance.ready()) return mealGuidance.displaySummary();
-            if ("COMPARED".equals(menuPersonalization.status) && !menuPersonalization.rankings.isEmpty()
-                    && !menuPersonalization.rankings.get(0).reasons.isEmpty())
-                return menuPersonalization.rankings.get(0).reasons.get(0);
+            if ("COMPARED".equals(menuPersonalization.status) && !menuPersonalization.rankings.isEmpty())
+                return "목표와 최근 기록을 참고해 메뉴를 골랐어요.";
+            if (mealGuidance.ready()) return "최근 기록을 참고해 식사 선택 방향을 정했어요.";
             return mealGuidance.fallbackSummary();
         }
         PlacesResult withoutMealGuidance() {
@@ -1962,7 +1948,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             for (JsonElement item : value.getAsJsonArray()) {
                 if (!item.isJsonPrimitive() || !item.getAsJsonPrimitive().isString()) return null;
                 String line = item.getAsString().trim();
-                if (line.isEmpty() || line.length() > 500 || line.chars().anyMatch(character -> Character.isISOControl(character) && character != '\n')) {
+                if (line.isEmpty() || line.codePointCount(0, line.length()) > 500 || line.chars().anyMatch(character -> Character.isISOControl(character) && character != '\n')) {
                     return null;
                 }
                 lines.add(line);
@@ -1991,18 +1977,45 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         String priorityLabel() { return ("MENU_NAME".equals(comparisonBasis) ? "메뉴명 기준 참고" : "내 기록 비교") + " · " + priority + "순위"; }
         String personalizationLabel() { return ("MENU_NAME".equals(comparisonBasis) ? "메뉴명 참고" : "기록 기반 추천") + " · " + priority + "순위"; }
+        String detailText() {
+            StringBuilder message = new StringBuilder();
+            LinkedHashSet<String> shown = new LinkedHashSet<>();
+            if (explanation != null) {
+                message.append("이 메뉴를 고른 이유\n").append(explanation.summary).append("\n\n");
+                shown.add(explanation.summary);
+            }
+            LinkedHashSet<String> calculations = new LinkedHashSet<>();
+            if (explanation != null) calculations.addAll(explanation.details);
+            calculations.addAll(reasons);
+            calculations.removeAll(shown);
+            if (!calculations.isEmpty()) {
+                message.append("비교에 사용한 사실\n");
+                for (String line : calculations) { message.append("• ").append(line).append("\n\n"); shown.add(line); }
+            }
+            LinkedHashSet<String> cautions = new LinkedHashSet<>();
+            if (explanation != null) cautions.addAll(explanation.tradeoffs);
+            cautions.addAll(limitations);
+            if ("MENU_NAME".equals(comparisonBasis)) cautions.add("메뉴명만 참고한 안내예요. 영양값과 분량을 비교한 결과는 아니에요.");
+            cautions.removeAll(shown);
+            if (!cautions.isEmpty()) {
+                message.append("참고할 점\n");
+                for (String line : cautions) message.append("• ").append(line).append("\n\n");
+            }
+            return message.toString().trim();
+        }
     }
 
     /** Optional server-owned relationship explanation; invalid additions retain legacy facts. */
     static final class MenuRecommendationExplanation {
         private static final Set<String> TYPES = new LinkedHashSet<>(java.util.Arrays.asList(
                 "PROTEIN_PLAN_PROGRESS", "ACTIVITY_PROTEIN_PLAN", "CALORIE_PLAN_FIT", "ACTIVITY_CALORIE_PLAN", "NAME_VARIETY",
-                "PROTEIN_ENERGY_TRADEOFF", "INFORMATION_LIMITED"));
+                "PROTEIN_ENERGY_TRADEOFF", "INFORMATION_LIMITED", "PREVIOUS_DAY_PROTEIN_PLAN", "PREVIOUS_DAY_VARIETY"));
         final String type, summary;
-        final List<String> tradeoffs;
-        private MenuRecommendationExplanation(String type, String summary, List<String> tradeoffs) {
+        final List<String> tradeoffs, details;
+        private MenuRecommendationExplanation(String type, String summary, List<String> tradeoffs, List<String> details) {
             this.type = type; this.summary = summary;
             this.tradeoffs = Collections.unmodifiableList(new ArrayList<>(tradeoffs));
+            this.details = Collections.unmodifiableList(new ArrayList<>(details));
         }
         static MenuRecommendationExplanation parse(JsonElement supplied) {
             if (supplied == null || !supplied.isJsonObject()) return null;
@@ -2017,12 +2030,22 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 if (tradeoff == null) return null;
                 tradeoffs.add(tradeoff);
             }
-            return new MenuRecommendationExplanation(type, summary, tradeoffs);
+            List<String> details = new ArrayList<>();
+            JsonElement suppliedDetails = data.get("details");
+            if (suppliedDetails != null) {
+                if (!suppliedDetails.isJsonArray() || suppliedDetails.getAsJsonArray().size() > 4) return null;
+                for (JsonElement value : suppliedDetails.getAsJsonArray()) {
+                    String detail = line(value, 500);
+                    if (detail == null) return null;
+                    details.add(detail);
+                }
+            }
+            return new MenuRecommendationExplanation(type, summary, tradeoffs, details);
         }
         private static String line(JsonElement supplied, int maximum) {
             if (supplied == null || !supplied.isJsonPrimitive() || !supplied.getAsJsonPrimitive().isString()) return null;
             String value = supplied.getAsString().trim();
-            return value.isEmpty() || value.length() > maximum
+            return value.isEmpty() || value.codePointCount(0, value.length()) > maximum
                     || value.chars().anyMatch(character -> Character.isISOControl(character) && character != '\n') ? null : value;
         }
     }

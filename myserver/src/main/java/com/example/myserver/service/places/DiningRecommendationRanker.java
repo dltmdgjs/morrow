@@ -127,10 +127,8 @@ public class DiningRecommendationRanker {
 
     private static List<String> recommendationExplanation(MenuComparisonResponse.Ranking selection) {
         if (selection.explanation() == null) return selection.reasons();
-        var reasons = new ArrayList<String>();
-        reasons.add(selection.explanation().summary());
-        reasons.addAll(selection.explanation().tradeoffs());
-        return List.copyOf(reasons);
+        // Arithmetic and caveats remain in the selection's detail contract, not the card preview.
+        return List.of(selection.explanation().summary());
     }
 
     private static RestaurantRecommendation refreshDiscoveryCard(RestaurantRecommendation card, List<Entry> current) {

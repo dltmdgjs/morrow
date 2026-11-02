@@ -13,7 +13,12 @@ public record MenuComparisonResponse(String status, String provider, int inputMe
         }
     }
     /** Rendered solely from validated owned records and official menu facts; never model-authored text. */
-    public record Explanation(String type, String summary, List<String> tradeoffs) {}
+    public record Explanation(String type, String summary, List<String> tradeoffs,
+            @JsonInclude(JsonInclude.Include.NON_NULL) List<String> details) {
+        public Explanation(String type, String summary, List<String> tradeoffs) {
+            this(type, summary, tradeoffs, null);
+        }
+    }
     public static MenuComparisonResponse empty(String status, int inputCount) {
         return new MenuComparisonResponse(status, "OPENAI", inputCount, 0, List.of());
     }

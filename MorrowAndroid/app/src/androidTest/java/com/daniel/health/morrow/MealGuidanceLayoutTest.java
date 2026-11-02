@@ -80,16 +80,17 @@ public final class MealGuidanceLayoutTest {
             host.onActivity(activity -> assertEquals("far", state(activity).selected.placeId));
         }
     }
-    @Test public void summaryDisplaysTheRecordReasonWhenTheServerSummaryOnlyRepeatsDirectionTitles() {
+    @Test public void summaryStaysBriefAndDetailedRecordReasonsRemainBehindTheDetailsButton() {
         JsonObject response = fixture("READY");
         response.getAsJsonObject("mealGuidance").addProperty("summary", "식사 구성 살펴보기");
         response.getAsJsonObject("mealGuidance").getAsJsonArray("directions").get(0).getAsJsonObject()
                 .addProperty("reason", "오늘 식사와 운동 40분을 기록한 검증 자료를 참고해 이번 식사 구성을 살펴보세요.");
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(response)) {
             onView(withTagValue(is((Object) "restaurant-meal-guidance-summary"))).perform(scrollTo())
-                    .check(matches(withText("오늘 식사와 운동 40분을 기록한 검증 자료를 참고해 이번 식사 구성을 살펴보세요.")));
+                    .check(matches(withText("최근 기록을 참고해 식사 선택 방향을 정했어요.")));
             host.onActivity(activity -> {
-                assertNull(findText(activity, "저장한 목표와 기록을 참고한 식사 선택 안내예요."));
+                assertNull(findText(activity, "오늘 식사와 운동 40분을 기록한 검증 자료를 참고해 이번 식사 구성을 살펴보세요."));
+                assertNotNull(findTag(activity, "restaurant-meal-guidance-details"));
                 assertNoNetwork(activity);
             });
         }

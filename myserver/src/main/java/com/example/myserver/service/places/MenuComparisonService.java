@@ -182,7 +182,7 @@ public class MenuComparisonService {
                 own |= fact.optionId().equals(id); personal |= fact.optionId().isEmpty(); reasons.add(fact.text());
             }
             if (!own || !personal || !used.contains(required)) invalid(DiningAiDiagnostics.Reason.FOCUS_REQUIREMENT);
-            if ("MENU_VARIETY".equals(focus) && !used.contains("C_FOODS")
+            if ("MENU_VARIETY".equals(focus) && !used.contains("C_FOODS") && !used.contains("C_PREVIOUS_DAY")
                     || "EXERCISE_MEAL".equals(focus) && !used.contains("C_EXERCISES")) invalid(DiningAiDiagnostics.Reason.FOCUS_REQUIREMENT);
             MenuComparisonResponse.Explanation explanation = null;
             if (relationshipContract) {

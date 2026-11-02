@@ -124,14 +124,13 @@ public final class LiveDiningPersonalizationEvidenceTest {
                 activityPrefix(150) + proteinSuffix(), exerciseEvidence(150)));
         assertTrue("The exact own exercise and same-menu contribution must pass together",
                 report.get("verifiedExerciseMenuRelationshipCount").getAsInt() == 1
-                        && report.get("recordedExerciseBurnSummaryCount").getAsInt() == 1
+                        && report.get("recordedExerciseBurnDetailCount").getAsInt() == 1
                         && report.get("allSelectedExplanationsMatchOwnRecords").getAsBoolean());
         assertNoRawValues(report);
     }
 
     @Test public void calorieRelationUsesTheSavedGoalNotGoalPlusExerciseBurn() {
-        String suffix = "운동 소모량을 섭취 목표에 더하지 않고, 하루 섭취 목표 안에서 고를 수 있는 ‘synthetic-menu’ 메뉴를 골랐어요. "
-                + "이 메뉴의 열량 450.5 kcal를 더하면 오늘 섭취 기록은 400 kcal에서 850.5 kcal가 돼요. 하루 섭취 목표는 2000 kcal예요.";
+        String suffix = "‘synthetic-menu’ 메뉴의 열량 450.5 kcal를 더하면 오늘 섭취 기록은 400 kcal에서 850.5 kcal가 돼요. 하루 섭취 목표는 2000 kcal예요.";
         JsonObject report = completeCapture().observeGroundedReasons(groundedResult("ACTIVITY_CALORIE_PLAN",
                 activityPrefix(150) + suffix, exerciseEvidence(150)));
         assertTrue("Calories must keep the same saved target and exact menu contribution",
@@ -147,8 +146,8 @@ public final class LiveDiningPersonalizationEvidenceTest {
         JsonObject report = completeCapture().observeGroundedReasons(groundedResult("ACTIVITY_PROTEIN_PLAN",
                 activityPrefix(151) + proteinSuffix(), exerciseEvidence(150)));
         assertTrue("A copied exercise name/time is not sufficient proof",
-                report.get("concreteExerciseSummaryCount").getAsInt() == 1
-                        && report.get("recordedExerciseBurnSummaryCount").getAsInt() == 0
+                report.get("concreteExerciseDetailCount").getAsInt() == 1
+                        && report.get("recordedExerciseBurnDetailCount").getAsInt() == 0
                         && report.get("verifiedExerciseMenuRelationshipCount").getAsInt() == 0);
     }
 
@@ -156,8 +155,8 @@ public final class LiveDiningPersonalizationEvidenceTest {
         JsonObject report = completeCapture().observeGroundedReasons(groundedResult("ACTIVITY_PROTEIN_PLAN",
                 activityPrefix(150) + "단백질 25.5 g인 메뉴예요.", exerciseEvidence(150)));
         assertTrue("Statistics followed by menu facts must not pass the relationship contract",
-                report.get("concreteExerciseSummaryCount").getAsInt() == 1
-                        && report.get("recordedExerciseBurnSummaryCount").getAsInt() == 1
+                report.get("concreteExerciseDetailCount").getAsInt() == 1
+                        && report.get("recordedExerciseBurnDetailCount").getAsInt() == 1
                         && report.get("verifiedExerciseMenuRelationshipCount").getAsInt() == 0);
     }
 
@@ -220,6 +219,47 @@ public final class LiveDiningPersonalizationEvidenceTest {
         assertTrue("Even an expected new field must reject free text", rejected);
     }
 
+    @Test public void priorDayProteinIsCheckedSeparatelyAndNeverAddedToTodaysIntake() {
+        String prior = "어제 식사 기록 1건: 열량 600 kcal · 탄수화물 60 g · 단백질 30 g · 지방 20 g. "
+                + "살펴본 어제 음식: synthetic-one. 일부 기록일 수 있으며 오늘 기록과 합산하거나 부족분을 이월하지 않아요.";
+        String details = "어제 식사 기록의 단백질은 30 g으로, 하루 목표 100 g보다 적었어요.\n" + proteinSuffix();
+        JsonObject report = completeCapture().observeGroundedReasons(groundedResult("PREVIOUS_DAY_PROTEIN_PLAN", details, prior));
+        assertTrue("Yesterday and today are independently bound to their actual source rows",
+                report.get("verifiedGoalFoodRelationshipCount").getAsInt() == 1
+                        && report.get("allSelectedExplanationsMatchOwnRecords").getAsBoolean());
+        JsonObject carriedOver = completeCapture().observeGroundedReasons(groundedResult("PREVIOUS_DAY_PROTEIN_PLAN",
+                details.replace("20 g에서 45.5 g", "50 g에서 75.5 g"), prior));
+        assertTrue("Yesterday's protein must not be added to today's operands",
+                carriedOver.get("verifiedExplanationCount").getAsInt() == 0);
+        JsonObject wrongYesterday = completeCapture().observeGroundedReasons(groundedResult("PREVIOUS_DAY_PROTEIN_PLAN",
+                details.replace("30 g으로", "31 g으로"), prior));
+        assertTrue("A fabricated previous-day value must be rejected", wrongYesterday.get("verifiedExplanationCount").getAsInt() == 0);
+        assertNoRawValues(report);
+    }
+
+    @Test public void yesterdayExerciseCanSupportTheChoiceWhenTodayHasNoExercise() {
+        JsonArray foods = new JsonArray(); foods.add(food(2, DAY, "synthetic-two", 400, 40, 20, 10));
+        JsonArray exercises = new JsonArray(); exercises.add(exercise(1, DAY.minusDays(1), "synthetic-run", 30, 150));
+        LiveDiningPersonalizationEvidence evidence = LiveDiningPersonalizationEvidence.from(DAY,
+                profile(2000, 70, 65, true), foods, exercises);
+        JsonObject context = basePersonalization("READY", 2000, 70, 65);
+        context.add("today", today(true, 1, 400, 40, 20, 10, false, null));
+        context.add("recent", recent(1, 400, 40, 20, 10, 1, 30));
+        String prior = "어제 운동 기록 1건: 시간 30분 · 기록된 예상 소모량 150 kcal. "
+                + "살펴본 어제 운동: synthetic-run 30분 (기록된 예상 소모량 150 kcal). 일부 기록일 수 있으며 오늘 기록과 합산하거나 부족분을 이월하지 않아요.";
+        String details = activityPrefix(150).replace("오늘", "어제")
+                + "‘synthetic-menu’ 메뉴의 열량 450.5 kcal를 더하면 오늘 섭취 기록은 400 kcal에서 850.5 kcal가 돼요. 하루 섭취 목표는 2000 kcal예요.";
+        JsonObject report = evidence.observeGroundedReasons(groundedResult(context, "ACTIVITY_CALORIE_PLAN", details, prior));
+        assertTrue("A real yesterday activity must be labeled yesterday rather than invented as today's exercise",
+                !report.get("todayExerciseAvailable").getAsBoolean()
+                        && report.get("verifiedExerciseMenuRelationshipCount").getAsInt() == 1
+                        && report.get("allSelectedExplanationsMatchOwnRecords").getAsBoolean());
+        JsonObject wrongDay = evidence.observeGroundedReasons(groundedResult(context, "ACTIVITY_CALORIE_PLAN",
+                details.replace("어제", "오늘"), prior));
+        assertTrue("A stale exercise cannot silently become today's activity", wrongDay.get("verifiedExplanationCount").getAsInt() == 0);
+        assertNoRawValues(report);
+    }
+
     private static void assertNoRawValues(JsonObject report) {
         String encoded = report.toString();
         assertTrue("Only closed types, counts and booleans may leave RAM",
@@ -232,18 +272,17 @@ public final class LiveDiningPersonalizationEvidenceTest {
                 + ". 소모량은 추정치이며 추가 섭취 허용량이 아니에요.";
     }
     private static String activityPrefix(Integer burn) {
-        return burn == null ? "오늘 ‘synthetic-run’ 30분을 기록했어요. 소모 칼로리는 기록되지 않았어요. "
-                : burn == 0 ? "오늘 기록한 ‘synthetic-run’ 30분의 소모량은 0 kcal로 기록돼 있어요. "
-                : "오늘 기록한 ‘synthetic-run’ 30분의 예상 소모량은 약 " + burn + " kcal예요. ";
+        return burn == null ? "오늘 ‘synthetic-run’ 30분을 기록했어요. 소모 칼로리는 기록되지 않았어요.\n"
+                : burn == 0 ? "오늘 기록한 ‘synthetic-run’ 30분의 소모량은 0 kcal로 기록돼 있어요.\n"
+                : "오늘 기록한 ‘synthetic-run’ 30분의 예상 소모량은 약 " + burn + " kcal예요.\n";
     }
     private static String proteinSuffix() {
-        return "운동량만큼 섭취 목표를 늘리기보다는, 아직 목표에 못 미친 단백질을 보탤 수 있는 ‘synthetic-menu’ 메뉴를 골랐어요. "
-                + "이 메뉴의 단백질 25.5 g을 더하면 오늘 기록은 20 g에서 45.5 g이 돼요(하루 목표 100 g).";
+        return "‘synthetic-menu’ 메뉴의 단백질 25.5 g을 더하면 오늘 기록은 20 g에서 45.5 g이 돼요(하루 목표 100 g).";
     }
-    private static NearbyRestaurantsActivity.PlacesResult groundedResult(String type, String summary, String reason) {
-        return groundedResult(completePersonalization(), type, summary, reason);
+    private static NearbyRestaurantsActivity.PlacesResult groundedResult(String type, String details, String reason) {
+        return groundedResult(completePersonalization(), type, details, reason);
     }
-    private static NearbyRestaurantsActivity.PlacesResult groundedResult(JsonObject context, String type, String summary, String reason) {
+    private static NearbyRestaurantsActivity.PlacesResult groundedResult(JsonObject context, String type, String details, String reason) {
         String ref = String.format(java.util.Locale.ROOT, "%064x", 1);
         JsonObject menu = new JsonObject(); menu.addProperty("menuId", "synthetic-menu"); menu.addProperty("name", "synthetic-menu");
         menu.addProperty("portion", "단품 200 g"); menu.addProperty("portionStatus", "KNOWN");
@@ -254,7 +293,15 @@ public final class LiveDiningPersonalizationEvidenceTest {
         JsonArray menus = new JsonArray(); menus.add(menu);
         JsonObject place = new JsonObject(); place.addProperty("placeId", "synthetic-place"); place.addProperty("name", "synthetic-place");
         place.addProperty("menuAvailability", "AVAILABLE"); place.add("recommendedMenus", menus);
+        String summary = "ACTIVITY_CALORIE_PLAN".equals(type)
+                ? details.startsWith("어제") ? "어제 운동과 오늘 식사 기록을 살펴보고, 하루 섭취 목표에 맞춰 골랐어요."
+                : "오늘 운동과 식사 기록을 함께 살펴보고, 하루 섭취 목표에 맞춰 골랐어요."
+                : "PREVIOUS_DAY_PROTEIN_PLAN".equals(type) ? "어제와 오늘 식사 기록을 살펴보고, 단백질을 보탤 수 있는 메뉴를 골랐어요."
+                : details.startsWith("어제") ? "어제 운동 기록도 살펴보고, 오늘은 단백질을 보탤 수 있는 메뉴를 골랐어요."
+                : "운동한 오늘, 하루 목표 안에서 단백질을 보탤 수 있는 메뉴를 골랐어요.";
         JsonObject detail = new JsonObject(); detail.addProperty("type", type); detail.addProperty("summary", summary); detail.add("tradeoffs", new JsonArray());
+        JsonArray calculations = new JsonArray(); for (String line : details.split("\\n")) calculations.add(line);
+        detail.add("details", calculations);
         List<String> reasons = "ACTIVITY_CALORIE_PLAN".equals(type) ? List.of(reason,
                 "오늘 입력한 음식 기록은 400 kcal예요. 입력하지 않은 식사는 포함되지 않아요.",
                 "저장한 하루 목표는 2000 kcal예요. 한 끼의 섭취 제한은 아니에요.", "이 메뉴의 공개 열량은 450.5 kcal예요.")
