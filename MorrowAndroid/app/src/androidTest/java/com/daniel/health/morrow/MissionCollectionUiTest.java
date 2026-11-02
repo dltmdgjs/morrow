@@ -4,9 +4,9 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Rect;
-import android.graphics.drawable.InsetDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.os.SystemClock;
 import android.text.Layout;
 import android.view.ContextThemeWrapper;
@@ -17,6 +17,7 @@ import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import androidx.core.view.ViewCompat;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -119,7 +120,9 @@ public final class MissionCollectionUiTest {
                 String category = activity.getString(categories[index]);
                 assertTrue(containsText(details, activity.getString(R.string.mission_category_details, category)));
                 assertTrue(details.getContentDescription().toString().contains(category));
-                assertTrue(root.findViewWithTag("mission-complete-" + (101 + index)).isEnabled());
+                View check = root.findViewWithTag("mission-complete-" + (101 + index));
+                assertCheckbox(check, false, true);
+                assertEquals("미완료", ViewCompat.getStateDescription(check));
             }
             assertEquals(2, state(activity).missionCollection.basicCount);
             assertEquals(2, state(activity).missionCollection.personalCount);
@@ -177,7 +180,8 @@ public final class MissionCollectionUiTest {
             for (long id : new long[]{101, 102, 103}) assertFalse(collection.item(id).isCompleted());
             assertRows(root(activity), 101, 102, 103, 104);
             assertEquals(activity.getString(R.string.mission_progress, 1, 4), text(root(activity), "mission-progress"));
-            assertEquals(activity.getString(R.string.mission_done), text(root(activity), "mission-complete-104"));
+            assertCheckbox(root(activity).findViewWithTag("mission-complete-104"), true, false);
+            assertEquals(activity.getString(R.string.mission_done), ViewCompat.getStateDescription(root(activity).findViewWithTag("mission-complete-104")));
             assertFalse(root(activity).findViewWithTag("mission-complete-104").isEnabled());
             assertTrue(root(activity).findViewWithTag("mission-complete-103").isEnabled());
         });
@@ -195,13 +199,15 @@ public final class MissionCollectionUiTest {
         onView(withId(android.R.id.button2)).inRoot(isDialog()).check(matches(withText(target.getString(R.string.mission_confirm_cancel))));
         assertDialogHasNoRecordAction();
         captureIfRequested("05-centered-completion-confirmation.png");
+        scenario.onActivity(activity -> assertCheckbox(root(activity).findViewWithTag("mission-complete-102"), false, true));
+        assertEquals("Opening a checkbox confirmation is not completion", 0, responses.completes.get());
         onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click());
         idle();
         scenario.onActivity(activity -> {
             assertEquals(0, state(activity).missionCollection.completedCount);
             for (MissionCollection.Item item : state(activity).missionCollection.items) assertFalse(item.isCompleted());
             assertEquals(activity.getString(R.string.mission_progress, 0, 4), text(root(activity), "mission-progress"));
-            assertTrue(root(activity).findViewWithTag("mission-complete-102").isEnabled());
+            assertCheckbox(root(activity).findViewWithTag("mission-complete-102"), false, true);
         });
         assertEquals(before, responses.current.get());
         assertEquals(0, responses.completes.get());
@@ -325,13 +331,12 @@ public final class MissionCollectionUiTest {
                 for (long id = 101; id <= 105; id++) {
                     View row = card.findViewWithTag("mission-item-" + id);
                     View words = card.findViewWithTag("mission-details-" + id);
-                    TextView action = card.findViewWithTag("mission-complete-" + id);
+                    View action = card.findViewWithTag("mission-complete-" + id);
                     assertTrue(row.getHeight() >= DesignUi.dp(activity, 48));
                     assertTrue(words.getRight() <= action.getLeft());
                     assertTrue(action.getRight() <= row.getWidth());
                     assertTrue(words.getWidth() > 0 && action.getWidth() > 0);
-                    assertCompactAction(action);
-                    assertTrue(action.isEnabled());
+                    assertCheckbox(action, false, true);
                     assertTrue(words.getContentDescription().toString().contains("미션 상세"));
                 }
             });
@@ -342,9 +347,10 @@ public final class MissionCollectionUiTest {
                     true, 105, "", false, listener));
             idle();
             host.onActivity(activity -> {
-                TextView busy = view.get().findViewWithTag("mission-complete-105");
-                assertEquals(activity.getString(R.string.mission_completing), busy.getText().toString());
-                assertFalse(busy.isEnabled());assertCompactAction(busy);
+                View busy = view.get().findViewWithTag("mission-complete-105");
+                assertEquals(activity.getString(R.string.mission_completing), ViewCompat.getStateDescription(busy));
+                assertCheckbox(busy, false, false);
+                busy.performClick();
             });
             JsonObject completed = MissionCollectionFixture.collection(responses.day.get(), 3, 2);
             completed.getAsJsonArray("items").get(4).getAsJsonObject().addProperty("status", "COMPLETED");
@@ -353,9 +359,10 @@ public final class MissionCollectionUiTest {
             host.onActivity(activity -> view.get().update(MissionCollection.parse(completed), false, 0, "", false, listener));
             idle();
             host.onActivity(activity -> {
-                TextView done = view.get().findViewWithTag("mission-complete-105");
-                assertEquals(activity.getString(R.string.mission_done), done.getText().toString());
-                assertFalse(done.isEnabled());assertCompactAction(done);
+                View done = view.get().findViewWithTag("mission-complete-105");
+                assertEquals(activity.getString(R.string.mission_done), ViewCompat.getStateDescription(done));
+                assertCheckbox(done, true, false);
+                done.performClick();
                 assertTextFits(view.get().findViewWithTag("mission-reward"));
                 assertRows(view.get(), 101, 102, 103, 104, 105);
             });
@@ -367,7 +374,7 @@ public final class MissionCollectionUiTest {
         assertNoRecordOrLegacyMutation();
     }
 
-    @Test public void a32DpPillKeeps48DpTouchAndAccessibilityActionsAboveAndBelowItsSurface() {
+    @Test public void a24DpCheckboxKeeps48DpTouchAndAccessibilityActionsAboveAndBelowItsSurface() {
         AtomicReference<MissionCollectionView> card = new AtomicReference<>();
         AtomicInteger completes = new AtomicInteger();AtomicLong selectedId = new AtomicLong();
         MissionCollectionView.Listener listener = new MissionCollectionView.Listener() {
@@ -383,27 +390,27 @@ public final class MissionCollectionUiTest {
                 assertTrue("Three compact mission rows should fit comfortably in the small host",
                         card.get().getHeight() <= DesignUi.dp(activity, 330));
                 for (long id = 101; id <= 103; id++) {
-                    TextView action = card.get().findViewWithTag("mission-complete-" + id);
-                    assertCompactAction(action);
+                    View action = card.get().findViewWithTag("mission-complete-" + id);
+                    assertCheckbox(action, false, true);
                     assertEquals(DesignUi.dp(activity, 48), action.getHeight());
-                    assertTrue("The visible pill should be 32dp, allowing density rounding",
-                            Math.abs(DesignUi.dp(activity, 32) - surfaceBounds(action).height()) <= 1);
+                    assertEquals(DesignUi.dp(activity, 48), action.getWidth());
                     View row = card.get().findViewWithTag("mission-item-" + id);
                     assertTrue("Row spacing must stay compact", row.getHeight() <= DesignUi.dp(activity, 64));
                 }
-                TextView action = card.get().findViewWithTag("mission-complete-102");
+                View action = card.get().findViewWithTag("mission-complete-102");
                 tapLocal(action, DesignUi.dp(activity, 1));
             });
             idle();assertEquals(1, completes.get());assertEquals(102L, selectedId.get());
             host.onActivity(activity -> {
-                TextView action = card.get().findViewWithTag("mission-complete-102");
+                View action = card.get().findViewWithTag("mission-complete-102");
                 tapLocal(action, action.getHeight() - DesignUi.dp(activity, 1));
             });
             idle();assertEquals(2, completes.get());assertEquals(102L, selectedId.get());
             host.onActivity(activity -> {
-                TextView action = card.get().findViewWithTag("mission-complete-103");
+                View action = card.get().findViewWithTag("mission-complete-103");
                 AccessibilityNodeInfo info = action.createAccessibilityNodeInfo();
-                assertEquals("android.widget.Button", info.getClassName().toString());
+                assertEquals("android.widget.CheckBox", info.getClassName().toString());
+                assertTrue(info.isCheckable());assertFalse(info.isChecked());
                 assertTrue(info.isClickable());assertTrue(info.isEnabled());info.recycle();
                 assertTrue(action.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null));
             });
@@ -437,22 +444,41 @@ public final class MissionCollectionUiTest {
         return card;
     }
 
-    private static void assertCompactAction(TextView action) {
-        assertTrue("Use the mission-only button, not the shared 52dp primary action", action instanceof MissionCollectionView.MissionButton);
-        assertTrue("The button itself must retain a 48dp touch area", action.getHeight() >= DesignUi.dp(action.getContext(), 48));
+    private static void assertCheckbox(View action, boolean checked, boolean enabled) {
+        assertNotNull(action);
+        assertFalse("Mission completion is an icon checkbox, not a text pill", action instanceof TextView);
+        int touch = DesignUi.dp(action.getContext(), 48);
+        assertEquals("The checkbox retains a full 48dp touch height", touch, action.getHeight());
+        assertEquals("The checkbox retains a full 48dp touch width", touch, action.getWidth());
         Rect surface = surfaceBounds(action);
-        assertEquals(DesignUi.dp(action.getContext(), 8), surface.top);
-        assertEquals(action.getHeight() - DesignUi.dp(action.getContext(), 8), surface.bottom);
-        assertTrue("The visible pill must leave room for its label, allowing density rounding",
-                surface.height() >= DesignUi.dp(action.getContext(), 32) - 1);
-        assertTextFits(action);
+        int visual = DesignUi.dp(action.getContext(), 24), strokeTolerance = DesignUi.dp(action.getContext(), 2) + 1;
+        assertEquals("The painted checkbox matches the workout's 24dp box including stroke", visual, surface.width(), strokeTolerance);
+        assertEquals(visual, surface.height(), strokeTolerance);
+        assertEquals(action.getWidth() / 2f, surface.exactCenterX(), 1f);
+        assertEquals(action.getHeight() / 2f, surface.exactCenterY(), 1f);
+        AccessibilityNodeInfo info = action.createAccessibilityNodeInfo();
+        try {
+            assertEquals("android.widget.CheckBox", info.getClassName().toString());
+            assertTrue(info.isCheckable());assertEquals(checked, info.isChecked());
+            assertTrue(info.isClickable());assertEquals(enabled, info.isEnabled());
+        } finally { info.recycle(); }
+        assertEquals(enabled, action.isEnabled());
+        assertNotNull("Mission name remains accessible without a button label", action.getContentDescription());
     }
 
-    private static Rect surfaceBounds(TextView action) {
-        assertTrue(action.getBackground() instanceof RippleDrawable);
-        RippleDrawable ripple = (RippleDrawable) action.getBackground();
-        assertTrue(ripple.getDrawable(0) instanceof InsetDrawable);
-        return new Rect(((InsetDrawable) ripple.getDrawable(0)).getDrawable().getBounds());
+    private static Rect surfaceBounds(View action) {
+        Bitmap bitmap = Bitmap.createBitmap(action.getWidth(), action.getHeight(), Bitmap.Config.ARGB_8888);
+        try {
+            action.draw(new Canvas(bitmap));
+            Rect bounds = new Rect(action.getWidth(), action.getHeight(), 0, 0);
+            for (int y = 0; y < bitmap.getHeight(); y++) for (int x = 0; x < bitmap.getWidth(); x++) {
+                if (Color.alpha(bitmap.getPixel(x, y)) == 0) continue;
+                bounds.left = Math.min(bounds.left, x);bounds.top = Math.min(bounds.top, y);
+                bounds.right = Math.max(bounds.right, x + 1);bounds.bottom = Math.max(bounds.bottom, y + 1);
+            }
+            assertFalse("The custom checkbox has a visible surface", bounds.isEmpty());
+            return bounds;
+        } finally { bitmap.recycle(); }
     }
 
     private static void tapLocal(View action, float y) {
