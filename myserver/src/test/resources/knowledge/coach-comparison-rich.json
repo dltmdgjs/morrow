@@ -1,0 +1,842 @@
+{
+  "syntheticOnly": true,
+  "datasetVersion": "rich-28d-v1",
+  "currentDate": "2026-11-03",
+  "profile": {
+    "age": 32,
+    "goalDirection": "WEIGHT_LOSS",
+    "goalWeight": 68,
+    "dailyCalorieGoal": 2000,
+    "constraints": "집에서 운동 가능, 별도 운동기구 없음",
+    "medicalHistory": "미확인"
+  },
+  "coverage": {
+    "startDate": "2026-10-05",
+    "endDate": "2026-11-01",
+    "days": 28,
+    "foodRecords": 112,
+    "exerciseRecords": 18,
+    "weightRecords": 28,
+    "foodRecordedDays": 28,
+    "exerciseRecordedDays": 17,
+    "weightRecordedDays": 28,
+    "notes": "전부 가상 데이터입니다. 매일 아침·점심·저녁·간식을 기록한 앱 자료이며 실제 생활 전체가 관찰됐다는 뜻은 아닙니다. 운동 강도·질환·식품군별 실제 섭취 분량은 미확인입니다. 칼로리는 가상 탄단지의 4/4/9 합계로 산출했습니다. 소모량은 가상 기록값이며 운동 효과·체중 변화의 원인을 입증하지 않습니다."
+  },
+  "summary": {
+    "period": {
+      "startDate": "2026-10-05",
+      "endDate": "2026-11-01"
+    },
+    "recordSummary": {
+      "foodRecordedDays": 28,
+      "exerciseRecordedDays": 17,
+      "weightRecordedDays": 28
+    },
+    "weight": {
+      "startWeight": 72.4,
+      "latestWeight": 71.5,
+      "change": -0.9,
+      "goalWeight": 68
+    },
+    "nutrition": {
+      "averageCaloriesPerRecordedDay": 1962.3571,
+      "averageCarbohydratePerRecordedDay": 250.6786,
+      "averageProteinPerRecordedDay": 87.0714,
+      "averageFatPerRecordedDay": 67.9286,
+      "dailyCalorieGoal": 2000,
+      "totalCalories": 54946,
+      "carbohydrate": 7019,
+      "protein": 2438,
+      "fat": 1902
+    },
+    "exercise": {
+      "totalExerciseCount": 18,
+      "totalMinutes": 490,
+      "totalCaloriesBurned": 2020
+    },
+    "foodRecordCount": 112
+  },
+  "exerciseRecords": {
+    "startDate": "2026-10-05",
+    "endDate": "2026-11-01",
+    "recordCount": 18,
+    "returnedCount": 18,
+    "truncated": false,
+    "records": [
+      {"date":"2026-10-05","exerciseName":"걷기","durationMinutes":30,"caloriesBurned":120,"intensity":null,"workoutRole":"CARDIO"},
+      {"date":"2026-10-07","exerciseName":"실내 자전거","durationMinutes":40,"caloriesBurned":190,"intensity":null,"workoutRole":"CARDIO"},
+      {"date":"2026-10-09","exerciseName":"걷기","durationMinutes":30,"caloriesBurned":120,"intensity":null,"workoutRole":"CARDIO"},
+      {"date":"2026-10-11","exerciseName":"전신 스트레칭","durationMinutes":10,"caloriesBurned":25,"intensity":null,"workoutRole":"MOBILITY"},
+      {"date":"2026-10-13","exerciseName":"걷기","durationMinutes":35,"caloriesBurned":140,"intensity":null,"workoutRole":"CARDIO"},
+      {"date":"2026-10-15","exerciseName":"실내 자전거","durationMinutes":40,"caloriesBurned":190,"intensity":null,"workoutRole":"CARDIO"},
+      {"date":"2026-10-17","exerciseName":"맨몸 스쿼트와 벽밀기","durationMinutes":20,"caloriesBurned":80,"intensity":null,"workoutRole":"STRENGTH"},
+      {"date":"2026-10-18","exerciseName":"전신 스트레칭","durationMinutes":10,"caloriesBurned":25,"intensity":null,"workoutRole":"MOBILITY"},
+      {"date":"2026-10-19","exerciseName":"걷기","durationMinutes":35,"caloriesBurned":140,"intensity":null,"workoutRole":"CARDIO"},
+      {"date":"2026-10-21","exerciseName":"맨몸 스쿼트와 벽밀기","durationMinutes":25,"caloriesBurned":100,"intensity":null,"workoutRole":"STRENGTH"},
+      {"date":"2026-10-23","exerciseName":"실내 자전거","durationMinutes":45,"caloriesBurned":210,"intensity":null,"workoutRole":"CARDIO"},
+      {"date":"2026-10-24","exerciseName":"전신 스트레칭","durationMinutes":10,"caloriesBurned":25,"intensity":null,"workoutRole":"MOBILITY"},
+      {"date":"2026-10-25","exerciseName":"맨몸 스쿼트와 벽밀기","durationMinutes":20,"caloriesBurned":80,"intensity":null,"workoutRole":"STRENGTH"},
+      {"date":"2026-10-27","exerciseName":"걷기","durationMinutes":40,"caloriesBurned":160,"intensity":null,"workoutRole":"CARDIO"},
+      {"date":"2026-10-29","exerciseName":"맨몸 스쿼트와 벽밀기","durationMinutes":25,"caloriesBurned":100,"intensity":null,"workoutRole":"STRENGTH"},
+      {"date":"2026-10-31","exerciseName":"실내 자전거","durationMinutes":45,"caloriesBurned":210,"intensity":null,"workoutRole":"CARDIO"},
+      {"date":"2026-11-01","exerciseName":"맨몸 스쿼트와 벽밀기","durationMinutes":20,"caloriesBurned":80,"intensity":null,"workoutRole":"STRENGTH"},
+      {"date":"2026-11-01","exerciseName":"전신 스트레칭","durationMinutes":10,"caloriesBurned":25,"intensity":null,"workoutRole":"MOBILITY"}
+    ]
+  },
+  "foodRecords": {
+    "startDate": "2026-10-05",
+    "endDate": "2026-11-01",
+    "recordCount": 112,
+    "returnedCount": 112,
+    "truncated": false,
+    "scope": "28일 각각 아침·점심·저녁·간식 4개 앱 기록을 모두 제공. 식품별 수치는 가상이며 실제 메뉴 영양정보나 권장량이 아님.",
+    "records": [
+      {"date":"2026-10-05","foodName":"식빵과 잼","mealType":"BREAKFAST","calories":354,"carbohydrate":58,"protein":8,"fat":10},
+      {"date":"2026-10-05","foodName":"닭고기 비빔밥","mealType":"LUNCH","calories":658,"carbohydrate":88,"protein":36,"fat":18},
+      {"date":"2026-10-05","foodName":"두부 채소비빔밥","mealType":"DINNER","calories":582,"carbohydrate":78,"protein":27,"fat":18},
+      {"date":"2026-10-05","foodName":"삶은 달걀과 고구마","mealType":"SNACK","calories":260,"carbohydrate":37,"protein":10,"fat":8},
+      {"date":"2026-10-06","foodName":"오트밀과 플레인 요거트","mealType":"BREAKFAST","calories":337,"carbohydrate":50,"protein":14,"fat":9},
+      {"date":"2026-10-06","foodName":"제육볶음 정식","mealType":"LUNCH","calories":672,"carbohydrate":82,"protein":32,"fat":24},
+      {"date":"2026-10-06","foodName":"닭고기 채소볶음과 밥","mealType":"DINNER","calories":581,"carbohydrate":72,"protein":35,"fat":17},
+      {"date":"2026-10-06","foodName":"치즈와 통밀 크래커","mealType":"SNACK","calories":274,"carbohydrate":28,"protein":9,"fat":14},
+      {"date":"2026-10-07","foodName":"달걀 토스트","mealType":"BREAKFAST","calories":378,"carbohydrate":48,"protein":15,"fat":14},
+      {"date":"2026-10-07","foodName":"생선구이와 밥","mealType":"LUNCH","calories":652,"carbohydrate":80,"protein":38,"fat":20},
+      {"date":"2026-10-07","foodName":"고등어구이와 밥","mealType":"DINNER","calories":626,"carbohydrate":75,"protein":32,"fat":22},
+      {"date":"2026-10-07","foodName":"바나나와 견과류","mealType":"SNACK","calories":277,"carbohydrate":34,"protein":6,"fat":13},
+      {"date":"2026-10-08","foodName":"밥과 김","mealType":"BREAKFAST","calories":348,"carbohydrate":60,"protein":9,"fat":8},
+      {"date":"2026-10-08","foodName":"소고기 채소덮밥","mealType":"LUNCH","calories":678,"carbohydrate":86,"protein":34,"fat":22},
+      {"date":"2026-10-08","foodName":"달걀 채소볶음밥","mealType":"DINNER","calories":612,"carbohydrate":84,"protein":24,"fat":20},
+      {"date":"2026-10-08","foodName":"그릭 요거트와 사과","mealType":"SNACK","calories":235,"carbohydrate":30,"protein":13,"fat":7},
+      {"date":"2026-10-09","foodName":"식빵과 잼","mealType":"BREAKFAST","calories":354,"carbohydrate":58,"protein":8,"fat":10},
+      {"date":"2026-10-09","foodName":"두부 된장찌개와 밥","mealType":"LUNCH","calories":647,"carbohydrate":90,"protein":29,"fat":19},
+      {"date":"2026-10-09","foodName":"돼지고기 안심과 밥","mealType":"DINNER","calories":594,"carbohydrate":74,"protein":34,"fat":18},
+      {"date":"2026-10-09","foodName":"삶은 달걀과 고구마","mealType":"SNACK","calories":260,"carbohydrate":37,"protein":10,"fat":8},
+      {"date":"2026-10-10","foodName":"오트밀과 플레인 요거트","mealType":"BREAKFAST","calories":337,"carbohydrate":50,"protein":14,"fat":9},
+      {"date":"2026-10-10","foodName":"닭가슴살 샌드위치","mealType":"LUNCH","calories":659,"carbohydrate":78,"protein":35,"fat":23},
+      {"date":"2026-10-10","foodName":"삼겹살과 밥","mealType":"DINNER","calories":932,"carbohydrate":88,"protein":37,"fat":48},
+      {"date":"2026-10-10","foodName":"치즈와 통밀 크래커","mealType":"SNACK","calories":274,"carbohydrate":28,"protein":9,"fat":14},
+      {"date":"2026-10-11","foodName":"달걀 토스트","mealType":"BREAKFAST","calories":378,"carbohydrate":48,"protein":15,"fat":14},
+      {"date":"2026-10-11","foodName":"버섯 불고기 정식","mealType":"LUNCH","calories":657,"carbohydrate":84,"protein":33,"fat":21},
+      {"date":"2026-10-11","foodName":"양념치킨과 밥","mealType":"DINNER","calories":924,"carbohydrate":98,"protein":34,"fat":44},
+      {"date":"2026-10-11","foodName":"바나나와 견과류","mealType":"SNACK","calories":277,"carbohydrate":34,"protein":6,"fat":13},
+      {"date":"2026-10-12","foodName":"식빵과 잼","mealType":"BREAKFAST","calories":354,"carbohydrate":58,"protein":8,"fat":10},
+      {"date":"2026-10-12","foodName":"닭고기 비빔밥","mealType":"LUNCH","calories":658,"carbohydrate":88,"protein":36,"fat":18},
+      {"date":"2026-10-12","foodName":"닭고기 채소볶음과 밥","mealType":"DINNER","calories":581,"carbohydrate":72,"protein":35,"fat":17},
+      {"date":"2026-10-12","foodName":"그릭 요거트와 사과","mealType":"SNACK","calories":235,"carbohydrate":30,"protein":13,"fat":7},
+      {"date":"2026-10-13","foodName":"오트밀과 플레인 요거트","mealType":"BREAKFAST","calories":337,"carbohydrate":50,"protein":14,"fat":9},
+      {"date":"2026-10-13","foodName":"제육볶음 정식","mealType":"LUNCH","calories":672,"carbohydrate":82,"protein":32,"fat":24},
+      {"date":"2026-10-13","foodName":"고등어구이와 밥","mealType":"DINNER","calories":626,"carbohydrate":75,"protein":32,"fat":22},
+      {"date":"2026-10-13","foodName":"삶은 달걀과 고구마","mealType":"SNACK","calories":260,"carbohydrate":37,"protein":10,"fat":8},
+      {"date":"2026-10-14","foodName":"달걀 토스트","mealType":"BREAKFAST","calories":378,"carbohydrate":48,"protein":15,"fat":14},
+      {"date":"2026-10-14","foodName":"생선구이와 밥","mealType":"LUNCH","calories":652,"carbohydrate":80,"protein":38,"fat":20},
+      {"date":"2026-10-14","foodName":"달걀 채소볶음밥","mealType":"DINNER","calories":612,"carbohydrate":84,"protein":24,"fat":20},
+      {"date":"2026-10-14","foodName":"치즈와 통밀 크래커","mealType":"SNACK","calories":274,"carbohydrate":28,"protein":9,"fat":14},
+      {"date":"2026-10-15","foodName":"밥과 김","mealType":"BREAKFAST","calories":348,"carbohydrate":60,"protein":9,"fat":8},
+      {"date":"2026-10-15","foodName":"소고기 채소덮밥","mealType":"LUNCH","calories":678,"carbohydrate":86,"protein":34,"fat":22},
+      {"date":"2026-10-15","foodName":"돼지고기 안심과 밥","mealType":"DINNER","calories":594,"carbohydrate":74,"protein":34,"fat":18},
+      {"date":"2026-10-15","foodName":"바나나와 견과류","mealType":"SNACK","calories":277,"carbohydrate":34,"protein":6,"fat":13},
+      {"date":"2026-10-16","foodName":"식빵과 잼","mealType":"BREAKFAST","calories":354,"carbohydrate":58,"protein":8,"fat":10},
+      {"date":"2026-10-16","foodName":"두부 된장찌개와 밥","mealType":"LUNCH","calories":647,"carbohydrate":90,"protein":29,"fat":19},
+      {"date":"2026-10-16","foodName":"두부 채소비빔밥","mealType":"DINNER","calories":582,"carbohydrate":78,"protein":27,"fat":18},
+      {"date":"2026-10-16","foodName":"그릭 요거트와 사과","mealType":"SNACK","calories":235,"carbohydrate":30,"protein":13,"fat":7},
+      {"date":"2026-10-17","foodName":"오트밀과 플레인 요거트","mealType":"BREAKFAST","calories":337,"carbohydrate":50,"protein":14,"fat":9},
+      {"date":"2026-10-17","foodName":"닭가슴살 샌드위치","mealType":"LUNCH","calories":659,"carbohydrate":78,"protein":35,"fat":23},
+      {"date":"2026-10-17","foodName":"삼겹살과 밥","mealType":"DINNER","calories":914,"carbohydrate":88,"protein":37,"fat":46},
+      {"date":"2026-10-17","foodName":"삶은 달걀과 고구마","mealType":"SNACK","calories":260,"carbohydrate":37,"protein":10,"fat":8},
+      {"date":"2026-10-18","foodName":"달걀 토스트","mealType":"BREAKFAST","calories":378,"carbohydrate":48,"protein":15,"fat":14},
+      {"date":"2026-10-18","foodName":"버섯 불고기 정식","mealType":"LUNCH","calories":657,"carbohydrate":84,"protein":33,"fat":21},
+      {"date":"2026-10-18","foodName":"양념치킨과 밥","mealType":"DINNER","calories":906,"carbohydrate":98,"protein":34,"fat":42},
+      {"date":"2026-10-18","foodName":"치즈와 통밀 크래커","mealType":"SNACK","calories":274,"carbohydrate":28,"protein":9,"fat":14},
+      {"date":"2026-10-19","foodName":"식빵과 잼","mealType":"BREAKFAST","calories":354,"carbohydrate":58,"protein":8,"fat":10},
+      {"date":"2026-10-19","foodName":"닭고기 비빔밥","mealType":"LUNCH","calories":658,"carbohydrate":88,"protein":36,"fat":18},
+      {"date":"2026-10-19","foodName":"고등어구이와 밥","mealType":"DINNER","calories":626,"carbohydrate":75,"protein":32,"fat":22},
+      {"date":"2026-10-19","foodName":"바나나와 견과류","mealType":"SNACK","calories":277,"carbohydrate":34,"protein":6,"fat":13},
+      {"date":"2026-10-20","foodName":"오트밀과 플레인 요거트","mealType":"BREAKFAST","calories":337,"carbohydrate":50,"protein":14,"fat":9},
+      {"date":"2026-10-20","foodName":"제육볶음 정식","mealType":"LUNCH","calories":672,"carbohydrate":82,"protein":32,"fat":24},
+      {"date":"2026-10-20","foodName":"달걀 채소볶음밥","mealType":"DINNER","calories":612,"carbohydrate":84,"protein":24,"fat":20},
+      {"date":"2026-10-20","foodName":"그릭 요거트와 사과","mealType":"SNACK","calories":235,"carbohydrate":30,"protein":13,"fat":7},
+      {"date":"2026-10-21","foodName":"달걀 토스트","mealType":"BREAKFAST","calories":378,"carbohydrate":48,"protein":15,"fat":14},
+      {"date":"2026-10-21","foodName":"생선구이와 밥","mealType":"LUNCH","calories":652,"carbohydrate":80,"protein":38,"fat":20},
+      {"date":"2026-10-21","foodName":"돼지고기 안심과 밥","mealType":"DINNER","calories":594,"carbohydrate":74,"protein":34,"fat":18},
+      {"date":"2026-10-21","foodName":"삶은 달걀과 고구마","mealType":"SNACK","calories":260,"carbohydrate":37,"protein":10,"fat":8},
+      {"date":"2026-10-22","foodName":"밥과 김","mealType":"BREAKFAST","calories":348,"carbohydrate":60,"protein":9,"fat":8},
+      {"date":"2026-10-22","foodName":"소고기 채소덮밥","mealType":"LUNCH","calories":678,"carbohydrate":86,"protein":34,"fat":22},
+      {"date":"2026-10-22","foodName":"두부 채소비빔밥","mealType":"DINNER","calories":582,"carbohydrate":78,"protein":27,"fat":18},
+      {"date":"2026-10-22","foodName":"치즈와 통밀 크래커","mealType":"SNACK","calories":274,"carbohydrate":28,"protein":9,"fat":14},
+      {"date":"2026-10-23","foodName":"식빵과 잼","mealType":"BREAKFAST","calories":354,"carbohydrate":58,"protein":8,"fat":10},
+      {"date":"2026-10-23","foodName":"두부 된장찌개와 밥","mealType":"LUNCH","calories":647,"carbohydrate":90,"protein":29,"fat":19},
+      {"date":"2026-10-23","foodName":"닭고기 채소볶음과 밥","mealType":"DINNER","calories":581,"carbohydrate":72,"protein":35,"fat":17},
+      {"date":"2026-10-23","foodName":"바나나와 견과류","mealType":"SNACK","calories":277,"carbohydrate":34,"protein":6,"fat":13},
+      {"date":"2026-10-24","foodName":"오트밀과 플레인 요거트","mealType":"BREAKFAST","calories":337,"carbohydrate":50,"protein":14,"fat":9},
+      {"date":"2026-10-24","foodName":"닭가슴살 샌드위치","mealType":"LUNCH","calories":659,"carbohydrate":78,"protein":35,"fat":23},
+      {"date":"2026-10-24","foodName":"삼겹살과 밥","mealType":"DINNER","calories":896,"carbohydrate":88,"protein":37,"fat":44},
+      {"date":"2026-10-24","foodName":"그릭 요거트와 사과","mealType":"SNACK","calories":235,"carbohydrate":30,"protein":13,"fat":7},
+      {"date":"2026-10-25","foodName":"달걀 토스트","mealType":"BREAKFAST","calories":378,"carbohydrate":48,"protein":15,"fat":14},
+      {"date":"2026-10-25","foodName":"버섯 불고기 정식","mealType":"LUNCH","calories":657,"carbohydrate":84,"protein":33,"fat":21},
+      {"date":"2026-10-25","foodName":"양념치킨과 밥","mealType":"DINNER","calories":888,"carbohydrate":98,"protein":34,"fat":40},
+      {"date":"2026-10-25","foodName":"삶은 달걀과 고구마","mealType":"SNACK","calories":260,"carbohydrate":37,"protein":10,"fat":8},
+      {"date":"2026-10-26","foodName":"식빵과 잼","mealType":"BREAKFAST","calories":354,"carbohydrate":58,"protein":8,"fat":10},
+      {"date":"2026-10-26","foodName":"닭고기 비빔밥","mealType":"LUNCH","calories":658,"carbohydrate":88,"protein":36,"fat":18},
+      {"date":"2026-10-26","foodName":"달걀 채소볶음밥","mealType":"DINNER","calories":612,"carbohydrate":84,"protein":24,"fat":20},
+      {"date":"2026-10-26","foodName":"치즈와 통밀 크래커","mealType":"SNACK","calories":274,"carbohydrate":28,"protein":9,"fat":14},
+      {"date":"2026-10-27","foodName":"오트밀과 플레인 요거트","mealType":"BREAKFAST","calories":337,"carbohydrate":50,"protein":14,"fat":9},
+      {"date":"2026-10-27","foodName":"제육볶음 정식","mealType":"LUNCH","calories":672,"carbohydrate":82,"protein":32,"fat":24},
+      {"date":"2026-10-27","foodName":"돼지고기 안심과 밥","mealType":"DINNER","calories":594,"carbohydrate":74,"protein":34,"fat":18},
+      {"date":"2026-10-27","foodName":"바나나와 견과류","mealType":"SNACK","calories":277,"carbohydrate":34,"protein":6,"fat":13},
+      {"date":"2026-10-28","foodName":"달걀 토스트","mealType":"BREAKFAST","calories":378,"carbohydrate":48,"protein":15,"fat":14},
+      {"date":"2026-10-28","foodName":"생선구이와 밥","mealType":"LUNCH","calories":652,"carbohydrate":80,"protein":38,"fat":20},
+      {"date":"2026-10-28","foodName":"두부 채소비빔밥","mealType":"DINNER","calories":582,"carbohydrate":78,"protein":27,"fat":18},
+      {"date":"2026-10-28","foodName":"그릭 요거트와 사과","mealType":"SNACK","calories":235,"carbohydrate":30,"protein":13,"fat":7},
+      {"date":"2026-10-29","foodName":"밥과 김","mealType":"BREAKFAST","calories":348,"carbohydrate":60,"protein":9,"fat":8},
+      {"date":"2026-10-29","foodName":"소고기 채소덮밥","mealType":"LUNCH","calories":678,"carbohydrate":86,"protein":34,"fat":22},
+      {"date":"2026-10-29","foodName":"닭고기 채소볶음과 밥","mealType":"DINNER","calories":581,"carbohydrate":72,"protein":35,"fat":17},
+      {"date":"2026-10-29","foodName":"삶은 달걀과 고구마","mealType":"SNACK","calories":260,"carbohydrate":37,"protein":10,"fat":8},
+      {"date":"2026-10-30","foodName":"식빵과 잼","mealType":"BREAKFAST","calories":354,"carbohydrate":58,"protein":8,"fat":10},
+      {"date":"2026-10-30","foodName":"두부 된장찌개와 밥","mealType":"LUNCH","calories":647,"carbohydrate":90,"protein":29,"fat":19},
+      {"date":"2026-10-30","foodName":"고등어구이와 밥","mealType":"DINNER","calories":626,"carbohydrate":75,"protein":32,"fat":22},
+      {"date":"2026-10-30","foodName":"치즈와 통밀 크래커","mealType":"SNACK","calories":274,"carbohydrate":28,"protein":9,"fat":14},
+      {"date":"2026-10-31","foodName":"오트밀과 플레인 요거트","mealType":"BREAKFAST","calories":337,"carbohydrate":50,"protein":14,"fat":9},
+      {"date":"2026-10-31","foodName":"닭가슴살 샌드위치","mealType":"LUNCH","calories":659,"carbohydrate":78,"protein":35,"fat":23},
+      {"date":"2026-10-31","foodName":"삼겹살과 밥","mealType":"DINNER","calories":878,"carbohydrate":88,"protein":37,"fat":42},
+      {"date":"2026-10-31","foodName":"바나나와 견과류","mealType":"SNACK","calories":277,"carbohydrate":34,"protein":6,"fat":13},
+      {"date":"2026-11-01","foodName":"달걀 토스트","mealType":"BREAKFAST","calories":378,"carbohydrate":48,"protein":15,"fat":14},
+      {"date":"2026-11-01","foodName":"버섯 불고기 정식","mealType":"LUNCH","calories":657,"carbohydrate":84,"protein":33,"fat":21},
+      {"date":"2026-11-01","foodName":"양념치킨과 밥","mealType":"DINNER","calories":870,"carbohydrate":98,"protein":34,"fat":38},
+      {"date":"2026-11-01","foodName":"그릭 요거트와 사과","mealType":"SNACK","calories":235,"carbohydrate":30,"protein":13,"fat":7}
+    ]
+  },
+  "weightHistory": {
+    "startDate": "2026-10-05",
+    "endDate": "2026-11-01",
+    "recordCount": 28,
+    "returnedCount": 28,
+    "truncated": false,
+    "firstWeight": 72.4,
+    "latestWeight": 71.5,
+    "change": -0.9,
+    "records": [
+      {"date":"2026-10-05","weight":72.4},
+      {"date":"2026-10-06","weight":72.3},
+      {"date":"2026-10-07","weight":72.4},
+      {"date":"2026-10-08","weight":72.2},
+      {"date":"2026-10-09","weight":72.2},
+      {"date":"2026-10-10","weight":72.3},
+      {"date":"2026-10-11","weight":72.3},
+      {"date":"2026-10-12","weight":72.2},
+      {"date":"2026-10-13","weight":72.1},
+      {"date":"2026-10-14","weight":72.2},
+      {"date":"2026-10-15","weight":72},
+      {"date":"2026-10-16","weight":72},
+      {"date":"2026-10-17","weight":72.2},
+      {"date":"2026-10-18","weight":72.1},
+      {"date":"2026-10-19","weight":72},
+      {"date":"2026-10-20","weight":71.9},
+      {"date":"2026-10-21","weight":72},
+      {"date":"2026-10-22","weight":71.8},
+      {"date":"2026-10-23","weight":71.9},
+      {"date":"2026-10-24","weight":72},
+      {"date":"2026-10-25","weight":71.9},
+      {"date":"2026-10-26","weight":71.8},
+      {"date":"2026-10-27","weight":71.7},
+      {"date":"2026-10-28","weight":71.8},
+      {"date":"2026-10-29","weight":71.6},
+      {"date":"2026-10-30","weight":71.7},
+      {"date":"2026-10-31","weight":71.6},
+      {"date":"2026-11-01","weight":71.5}
+    ]
+  },
+  "dailySummaries": [
+    {
+      "date": "2026-10-05",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 72.4,
+      "nutrition": {
+        "totalCalories": 1854,
+        "carbohydrate": 261,
+        "protein": 81,
+        "fat": 54
+      },
+      "exercise": {
+        "totalDurationMinutes": 30,
+        "totalCaloriesBurned": 120
+      }
+    },
+    {
+      "date": "2026-10-06",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 0,
+      "weight": 72.3,
+      "nutrition": {
+        "totalCalories": 1864,
+        "carbohydrate": 232,
+        "protein": 90,
+        "fat": 64
+      },
+      "exercise": {
+        "totalDurationMinutes": 0,
+        "totalCaloriesBurned": 0
+      }
+    },
+    {
+      "date": "2026-10-07",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 72.4,
+      "nutrition": {
+        "totalCalories": 1933,
+        "carbohydrate": 237,
+        "protein": 91,
+        "fat": 69
+      },
+      "exercise": {
+        "totalDurationMinutes": 40,
+        "totalCaloriesBurned": 190
+      }
+    },
+    {
+      "date": "2026-10-08",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 0,
+      "weight": 72.2,
+      "nutrition": {
+        "totalCalories": 1873,
+        "carbohydrate": 260,
+        "protein": 80,
+        "fat": 57
+      },
+      "exercise": {
+        "totalDurationMinutes": 0,
+        "totalCaloriesBurned": 0
+      }
+    },
+    {
+      "date": "2026-10-09",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 72.2,
+      "nutrition": {
+        "totalCalories": 1855,
+        "carbohydrate": 259,
+        "protein": 81,
+        "fat": 55
+      },
+      "exercise": {
+        "totalDurationMinutes": 30,
+        "totalCaloriesBurned": 120
+      }
+    },
+    {
+      "date": "2026-10-10",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 0,
+      "weight": 72.3,
+      "nutrition": {
+        "totalCalories": 2202,
+        "carbohydrate": 244,
+        "protein": 95,
+        "fat": 94
+      },
+      "exercise": {
+        "totalDurationMinutes": 0,
+        "totalCaloriesBurned": 0
+      }
+    },
+    {
+      "date": "2026-10-11",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 72.3,
+      "nutrition": {
+        "totalCalories": 2236,
+        "carbohydrate": 264,
+        "protein": 88,
+        "fat": 92
+      },
+      "exercise": {
+        "totalDurationMinutes": 10,
+        "totalCaloriesBurned": 25
+      }
+    },
+    {
+      "date": "2026-10-12",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 0,
+      "weight": 72.2,
+      "nutrition": {
+        "totalCalories": 1828,
+        "carbohydrate": 248,
+        "protein": 92,
+        "fat": 52
+      },
+      "exercise": {
+        "totalDurationMinutes": 0,
+        "totalCaloriesBurned": 0
+      }
+    },
+    {
+      "date": "2026-10-13",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 72.1,
+      "nutrition": {
+        "totalCalories": 1895,
+        "carbohydrate": 244,
+        "protein": 88,
+        "fat": 63
+      },
+      "exercise": {
+        "totalDurationMinutes": 35,
+        "totalCaloriesBurned": 140
+      }
+    },
+    {
+      "date": "2026-10-14",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 0,
+      "weight": 72.2,
+      "nutrition": {
+        "totalCalories": 1916,
+        "carbohydrate": 240,
+        "protein": 86,
+        "fat": 68
+      },
+      "exercise": {
+        "totalDurationMinutes": 0,
+        "totalCaloriesBurned": 0
+      }
+    },
+    {
+      "date": "2026-10-15",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 72,
+      "nutrition": {
+        "totalCalories": 1897,
+        "carbohydrate": 254,
+        "protein": 83,
+        "fat": 61
+      },
+      "exercise": {
+        "totalDurationMinutes": 40,
+        "totalCaloriesBurned": 190
+      }
+    },
+    {
+      "date": "2026-10-16",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 0,
+      "weight": 72,
+      "nutrition": {
+        "totalCalories": 1818,
+        "carbohydrate": 256,
+        "protein": 77,
+        "fat": 54
+      },
+      "exercise": {
+        "totalDurationMinutes": 0,
+        "totalCaloriesBurned": 0
+      }
+    },
+    {
+      "date": "2026-10-17",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 72.2,
+      "nutrition": {
+        "totalCalories": 2170,
+        "carbohydrate": 253,
+        "protein": 96,
+        "fat": 86
+      },
+      "exercise": {
+        "totalDurationMinutes": 20,
+        "totalCaloriesBurned": 80
+      }
+    },
+    {
+      "date": "2026-10-18",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 72.1,
+      "nutrition": {
+        "totalCalories": 2215,
+        "carbohydrate": 258,
+        "protein": 91,
+        "fat": 91
+      },
+      "exercise": {
+        "totalDurationMinutes": 10,
+        "totalCaloriesBurned": 25
+      }
+    },
+    {
+      "date": "2026-10-19",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 72,
+      "nutrition": {
+        "totalCalories": 1915,
+        "carbohydrate": 255,
+        "protein": 82,
+        "fat": 63
+      },
+      "exercise": {
+        "totalDurationMinutes": 35,
+        "totalCaloriesBurned": 140
+      }
+    },
+    {
+      "date": "2026-10-20",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 0,
+      "weight": 71.9,
+      "nutrition": {
+        "totalCalories": 1856,
+        "carbohydrate": 246,
+        "protein": 83,
+        "fat": 60
+      },
+      "exercise": {
+        "totalDurationMinutes": 0,
+        "totalCaloriesBurned": 0
+      }
+    },
+    {
+      "date": "2026-10-21",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 72,
+      "nutrition": {
+        "totalCalories": 1884,
+        "carbohydrate": 239,
+        "protein": 97,
+        "fat": 60
+      },
+      "exercise": {
+        "totalDurationMinutes": 25,
+        "totalCaloriesBurned": 100
+      }
+    },
+    {
+      "date": "2026-10-22",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 0,
+      "weight": 71.8,
+      "nutrition": {
+        "totalCalories": 1882,
+        "carbohydrate": 252,
+        "protein": 79,
+        "fat": 62
+      },
+      "exercise": {
+        "totalDurationMinutes": 0,
+        "totalCaloriesBurned": 0
+      }
+    },
+    {
+      "date": "2026-10-23",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 71.9,
+      "nutrition": {
+        "totalCalories": 1859,
+        "carbohydrate": 254,
+        "protein": 78,
+        "fat": 59
+      },
+      "exercise": {
+        "totalDurationMinutes": 45,
+        "totalCaloriesBurned": 210
+      }
+    },
+    {
+      "date": "2026-10-24",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 72,
+      "nutrition": {
+        "totalCalories": 2127,
+        "carbohydrate": 246,
+        "protein": 99,
+        "fat": 83
+      },
+      "exercise": {
+        "totalDurationMinutes": 10,
+        "totalCaloriesBurned": 25
+      }
+    },
+    {
+      "date": "2026-10-25",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 71.9,
+      "nutrition": {
+        "totalCalories": 2183,
+        "carbohydrate": 267,
+        "protein": 92,
+        "fat": 83
+      },
+      "exercise": {
+        "totalDurationMinutes": 20,
+        "totalCaloriesBurned": 80
+      }
+    },
+    {
+      "date": "2026-10-26",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 0,
+      "weight": 71.8,
+      "nutrition": {
+        "totalCalories": 1898,
+        "carbohydrate": 258,
+        "protein": 77,
+        "fat": 62
+      },
+      "exercise": {
+        "totalDurationMinutes": 0,
+        "totalCaloriesBurned": 0
+      }
+    },
+    {
+      "date": "2026-10-27",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 71.7,
+      "nutrition": {
+        "totalCalories": 1880,
+        "carbohydrate": 240,
+        "protein": 86,
+        "fat": 64
+      },
+      "exercise": {
+        "totalDurationMinutes": 40,
+        "totalCaloriesBurned": 160
+      }
+    },
+    {
+      "date": "2026-10-28",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 0,
+      "weight": 71.8,
+      "nutrition": {
+        "totalCalories": 1847,
+        "carbohydrate": 236,
+        "protein": 93,
+        "fat": 59
+      },
+      "exercise": {
+        "totalDurationMinutes": 0,
+        "totalCaloriesBurned": 0
+      }
+    },
+    {
+      "date": "2026-10-29",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 71.6,
+      "nutrition": {
+        "totalCalories": 1867,
+        "carbohydrate": 255,
+        "protein": 88,
+        "fat": 55
+      },
+      "exercise": {
+        "totalDurationMinutes": 25,
+        "totalCaloriesBurned": 100
+      }
+    },
+    {
+      "date": "2026-10-30",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 0,
+      "weight": 71.7,
+      "nutrition": {
+        "totalCalories": 1901,
+        "carbohydrate": 251,
+        "protein": 78,
+        "fat": 65
+      },
+      "exercise": {
+        "totalDurationMinutes": 0,
+        "totalCaloriesBurned": 0
+      }
+    },
+    {
+      "date": "2026-10-31",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 1,
+      "weight": 71.6,
+      "nutrition": {
+        "totalCalories": 2151,
+        "carbohydrate": 250,
+        "protein": 92,
+        "fat": 87
+      },
+      "exercise": {
+        "totalDurationMinutes": 45,
+        "totalCaloriesBurned": 210
+      }
+    },
+    {
+      "date": "2026-11-01",
+      "foodRecordCount": 4,
+      "exerciseRecordCount": 2,
+      "weight": 71.5,
+      "nutrition": {
+        "totalCalories": 2140,
+        "carbohydrate": 260,
+        "protein": 95,
+        "fat": 80
+      },
+      "exercise": {
+        "totalDurationMinutes": 30,
+        "totalCaloriesBurned": 105
+      }
+    }
+  ],
+  "weeklySummaries": [
+    {
+      "period": {
+        "startDate": "2026-10-05",
+        "endDate": "2026-10-11"
+      },
+      "recordSummary": {
+        "foodRecordedDays": 7,
+        "exerciseRecordedDays": 4,
+        "weightRecordedDays": 7
+      },
+      "weight": {
+        "startWeight": 72.4,
+        "latestWeight": 72.3,
+        "change": -0.1,
+        "goalWeight": 68
+      },
+      "nutrition": {
+        "averageCaloriesPerRecordedDay": 1973.8571,
+        "averageCarbohydratePerRecordedDay": 251,
+        "averageProteinPerRecordedDay": 86.5714,
+        "averageFatPerRecordedDay": 69.2857,
+        "dailyCalorieGoal": 2000,
+        "totalCalories": 13817,
+        "carbohydrate": 1757,
+        "protein": 606,
+        "fat": 485
+      },
+      "exercise": {
+        "totalExerciseCount": 4,
+        "totalMinutes": 110,
+        "totalCaloriesBurned": 455
+      },
+      "foodRecordCount": 28
+    },
+    {
+      "period": {
+        "startDate": "2026-10-12",
+        "endDate": "2026-10-18"
+      },
+      "recordSummary": {
+        "foodRecordedDays": 7,
+        "exerciseRecordedDays": 4,
+        "weightRecordedDays": 7
+      },
+      "weight": {
+        "startWeight": 72.2,
+        "latestWeight": 72.1,
+        "change": -0.1,
+        "goalWeight": 68
+      },
+      "nutrition": {
+        "averageCaloriesPerRecordedDay": 1962.7143,
+        "averageCarbohydratePerRecordedDay": 250.4286,
+        "averageProteinPerRecordedDay": 87.5714,
+        "averageFatPerRecordedDay": 67.8571,
+        "dailyCalorieGoal": 2000,
+        "totalCalories": 13739,
+        "carbohydrate": 1753,
+        "protein": 613,
+        "fat": 475
+      },
+      "exercise": {
+        "totalExerciseCount": 4,
+        "totalMinutes": 105,
+        "totalCaloriesBurned": 435
+      },
+      "foodRecordCount": 28
+    },
+    {
+      "period": {
+        "startDate": "2026-10-19",
+        "endDate": "2026-10-25"
+      },
+      "recordSummary": {
+        "foodRecordedDays": 7,
+        "exerciseRecordedDays": 5,
+        "weightRecordedDays": 7
+      },
+      "weight": {
+        "startWeight": 72,
+        "latestWeight": 71.9,
+        "change": -0.1,
+        "goalWeight": 68
+      },
+      "nutrition": {
+        "averageCaloriesPerRecordedDay": 1958,
+        "averageCarbohydratePerRecordedDay": 251.2857,
+        "averageProteinPerRecordedDay": 87.1429,
+        "averageFatPerRecordedDay": 67.1429,
+        "dailyCalorieGoal": 2000,
+        "totalCalories": 13706,
+        "carbohydrate": 1759,
+        "protein": 610,
+        "fat": 470
+      },
+      "exercise": {
+        "totalExerciseCount": 5,
+        "totalMinutes": 135,
+        "totalCaloriesBurned": 555
+      },
+      "foodRecordCount": 28
+    },
+    {
+      "period": {
+        "startDate": "2026-10-26",
+        "endDate": "2026-11-01"
+      },
+      "recordSummary": {
+        "foodRecordedDays": 7,
+        "exerciseRecordedDays": 4,
+        "weightRecordedDays": 7
+      },
+      "weight": {
+        "startWeight": 71.8,
+        "latestWeight": 71.5,
+        "change": -0.3,
+        "goalWeight": 68
+      },
+      "nutrition": {
+        "averageCaloriesPerRecordedDay": 1954.8571,
+        "averageCarbohydratePerRecordedDay": 250,
+        "averageProteinPerRecordedDay": 87,
+        "averageFatPerRecordedDay": 67.4286,
+        "dailyCalorieGoal": 2000,
+        "totalCalories": 13684,
+        "carbohydrate": 1750,
+        "protein": 609,
+        "fat": 472
+      },
+      "exercise": {
+        "totalExerciseCount": 5,
+        "totalMinutes": 140,
+        "totalCaloriesBurned": 575
+      },
+      "foodRecordCount": 28
+    }
+  ],
+  "cases": [
+    {
+      "id": "rich_comprehensive",
+      "question": "내 2026-10-05~2026-11-01 식사·운동·체중 기록을 공식 식사·신체활동 지침과 비교해 보고, 감량 목표와 집에서 기구 없이 운동할 수 있다는 점을 고려해 이번 주에 무엇부터 바꾸면 좋을지 알려줘. 4주 동안 반복된 특징과 최근 변화 중 중요한 것만 골라 식사와 운동에서 각각 한 가지 행동을 제안하고, 기록에 없는 사실이나 체중 변화의 원인은 단정하지 말아줘. 핵심만 700자 이내로 답해줘."
+    }
+  ]
+}

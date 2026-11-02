@@ -66,13 +66,15 @@ public final class CoachComparisonCommand {
 
     public static void main(String[] args) {
         try {
-            if (args.length != 1 || !"YES".equals(System.getenv("COACH_COMPARISON_LIVE")))
+            if ((args.length != 1 && args.length != 2) || !"YES".equals(System.getenv("COACH_COMPARISON_LIVE")))
                 throw new IllegalArgumentException("Explicit live opt-in and new report path required");
+            String dataset = args.length == 2 ? args[1] : "baseline";
+            JsonNode input = fixture(dataset);
             Path target = Path.of(args[0]);
             // Reserve before paid calls; never overwrite an earlier result.
             Files.createDirectories(target.toAbsolutePath().getParent());
             try (var reserved = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW)) {}
-            run(target, System.getenv());
+            run(target, System.getenv(), input, dataset);
         } catch (Exception failure) {
             // Never print provider/JDBC/configuration exception messages or payloads.
             System.err.println("Coach comparison stopped: " + failure.getClass().getSimpleName());
@@ -81,15 +83,23 @@ public final class CoachComparisonCommand {
     }
 
     static JsonNode fixture() throws Exception {
-        try (var stream = new ClassPathResource("knowledge/coach-comparison.json").getInputStream()) {
+        return fixture("baseline");
+    }
+
+    static JsonNode fixture(String dataset) throws Exception {
+        String resource = switch (dataset) {
+            case "baseline" -> "knowledge/coach-comparison.json";
+            case "rich" -> "knowledge/coach-comparison-rich.json";
+            default -> throw new IllegalArgumentException("Only built-in synthetic datasets are allowed");
+        };
+        try (var stream = new ClassPathResource(resource).getInputStream()) {
             JsonNode fixture = JSON.readTree(stream);
             if (!fixture.path("syntheticOnly").asBoolean()) throw new IllegalArgumentException();
             return fixture;
         }
     }
 
-    private static void run(Path target, Map<String, String> env) throws Exception {
-        JsonNode input = fixture();
+    private static void run(Path target, Map<String, String> env, JsonNode input, String dataset) throws Exception {
         String modelName = env.getOrDefault("OPENAI_MODEL", "gpt-5.4-mini");
         var http = new SimpleClientHttpRequestFactory();
         http.setConnectTimeout(8000); http.setReadTimeout(60000);
@@ -121,6 +131,9 @@ public final class CoachComparisonCommand {
         var rows = new ArrayList<Map<String, Object>>();
         report.put("execution", "REAL_OPENAI_AND_READ_ONLY_PGVECTOR_WITH_SYNTHETIC_HEALTH_TOOLS");
         report.put("model", modelName); report.put("maxCompletionTokens", TOKENS);
+        report.put("dataset", dataset);
+        report.put("inputSha256", HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(JSON.writeValueAsBytes(input))));
         report.put("timingLimit", "C reuses B's evidence; C latency excludes retrieval. Fixed A/B/C order, not a speed benchmark.");
         report.put("input", input); report.put("cases", rows);
         report.put("boundaries", Map.of("springBootStarted", false, "mysqlConnected", false,
@@ -223,6 +236,7 @@ public final class CoachComparisonCommand {
             if (candidates != null) candidates.forEach(c -> allowed.add(c.claimId()));
             return Map.of("answer", answer, "elapsedMs", elapsed(start), "providerCalls", 1,
                     "finishReason", finish, "usedCardIds", ids, "citationIdsExist", allowed.containsAll(ids),
+                    "reportedModel", response.getMetadata().getModel(),
                     "usage", response.getMetadata().getUsage());
         } catch (Exception failure) {
             return Map.of("error", failure.getClass().getSimpleName(), "elapsedMs", elapsed(start), "providerCalls", 1);
@@ -243,18 +257,72 @@ public final class CoachComparisonCommand {
                 {"type":"object","properties":{"startDate":{"type":"string"},"endDate":{"type":"string"}},"required":["startDate","endDate"],"additionalProperties":false}
                 """;
         List<ToolCallback> tools = new ArrayList<>();
-        for (var entry : Map.of("getHealthSummary", "summary", "getExerciseRecords", "exerciseRecords", "getFoodRecords", "foodRecords").entrySet()) {
-            tools.add(callback(entry.getKey(), "Read synthetic records for 2026-10-26 through 2026-11-01 only", schema, arguments -> {
+        var available = new LinkedHashMap<String, String>();
+        available.put("getHealthSummary", "summary"); available.put("getExerciseRecords", "exerciseRecords");
+        available.put("getFoodRecords", "foodRecords");
+        if (input.has("weightHistory")) available.put("getWeightHistory", "weightHistory");
+        String start = input.path("summary").path("period").path("startDate").asText();
+        String end = input.path("summary").path("period").path("endDate").asText();
+        for (var entry : available.entrySet()) {
+            tools.add(callback(entry.getKey(), "Read synthetic records within " + start + " through " + end, schema, arguments -> {
                 JsonNode args = parse(arguments);
-                if (!"2026-10-26".equals(args.path("startDate").asText()) || !"2026-11-01".equals(args.path("endDate").asText()))
+                LocalDate from = LocalDate.parse(args.path("startDate").asText());
+                LocalDate to = LocalDate.parse(args.path("endDate").asText());
+                if (from.isBefore(LocalDate.parse(start)) || to.isAfter(LocalDate.parse(end)) || to.isBefore(from))
                     throw new IllegalArgumentException("Outside synthetic fixture interval");
                 // The profile is returned through a read tool, just as B must obtain fresh records.
-                var result = input.path(entry.getValue()).deepCopy();
+                var result = from.toString().equals(start) && to.toString().equals(end)
+                        ? input.path(entry.getValue()).deepCopy() : window(input, entry.getValue(), from, to);
                 ((com.fasterxml.jackson.databind.node.ObjectNode) result).set("profile", input.path("profile"));
                 return json(result);
             }));
         }
         return List.copyOf(tools);
+    }
+
+    static JsonNode window(JsonNode input, String key, LocalDate from, LocalDate to) {
+        var groups = new LinkedHashMap<String, List<JsonNode>>();
+        for (String kind : List.of("foodRecords", "exerciseRecords", "weightHistory")) {
+            List<JsonNode> records = new ArrayList<>();
+            for (var record : input.path(kind).path("records")) {
+                var date = LocalDate.parse(record.path("date").asText());
+                if (!date.isBefore(from) && !date.isAfter(to)) records.add(record);
+            }
+            records.sort(Comparator.comparing(r -> r.path("date").asText())); groups.put(kind, records);
+        }
+        var weights = groups.get("weightHistory");
+        var weight = JSON.createObjectNode();
+        weight.set("goalWeight", input.path("profile").path("goalWeight"));
+        if (!weights.isEmpty()) {
+            double first = weights.get(0).path("weight").asDouble(), last = weights.get(weights.size()-1).path("weight").asDouble();
+            weight.put("startWeight", first).put("latestWeight", last).put("change", Math.round((last-first)*1000)/1000.0);
+        }
+        if (!key.equals("summary")) {
+            var records = groups.get(key); var result = JSON.createObjectNode();
+            result.put("startDate", from.toString()).put("endDate", to.toString()).put("recordCount", records.size())
+                    .put("returnedCount", records.size()).put("truncated", false).set("records", JSON.valueToTree(records));
+            if (key.equals("weightHistory") && !weights.isEmpty()) {
+                result.set("firstWeight", weight.path("startWeight")); result.set("latestWeight", weight.path("latestWeight"));
+                result.set("change", weight.path("change"));
+            }
+            return result;
+        }
+        var result = JSON.createObjectNode(); var counts = result.putObject("recordSummary");
+        result.putObject("period").put("startDate", from.toString()).put("endDate", to.toString());
+        String[] kinds = {"foodRecords", "exerciseRecords", "weightHistory"};
+        String[] names = {"foodRecordedDays", "exerciseRecordedDays", "weightRecordedDays"};
+        for (int i = 0; i < kinds.length; i++) counts.put(names[i], groups.get(kinds[i]).stream().map(r -> r.path("date").asText()).distinct().count());
+        var nutrition = result.putObject("nutrition"); long days = counts.path("foodRecordedDays").asLong();
+        for (var pair : Map.of("calories", "averageCaloriesPerRecordedDay", "carbohydrate", "averageCarbohydratePerRecordedDay",
+                "protein", "averageProteinPerRecordedDay", "fat", "averageFatPerRecordedDay").entrySet()) {
+            if (days == 0) nutrition.putNull(pair.getValue());
+            else nutrition.put(pair.getValue(), groups.get("foodRecords").stream().mapToDouble(r -> r.path(pair.getKey()).asDouble()).sum()/days);
+        }
+        nutrition.set("dailyCalorieGoal", input.path("profile").path("dailyCalorieGoal")); result.set("weight", weight);
+        var exercise = result.putObject("exercise"); var records = groups.get("exerciseRecords");
+        exercise.put("totalExerciseCount", records.size()).put("totalMinutes", records.stream().mapToInt(r -> r.path("durationMinutes").asInt()).sum())
+                .put("totalCaloriesBurned", records.stream().mapToInt(r -> r.path("caloriesBurned").asInt()).sum());
+        return result;
     }
 
     private static ToolCallback callback(String name, String description, String schema, Function<String, String> function) {

@@ -28,6 +28,12 @@ A/C는 동일 기본 코칭 정책이고 지식 레이어만 다르다. B는 기
 COACH_COMPARISON_LIVE=YES ./gradlew coachComparison -PcoachComparisonReport=/private/tmp/NEW_REPORT.json
 ```
 
+기록이 풍부한 비교는 `-PcoachComparisonDataset=rich`를 추가한다. 기본 `baseline` 자료는 그대로 보존한다.
+`rich`는 저장된 가상 JSON으로 2026-10-05~11-01 식사 112건(28일×4끼), 운동 18건, 체중 28건과 일별·주별 집계를 포함한다.
+해당 자료에는 종합 코칭 질문 1개가 있어 세 답변만 생성한다. 세 방식의 프롬프트는 baseline과 동일하다.
+조회 도구는 저장 기간 안의 하위 날짜 범위도 원본 기록에서 필터·재집계하며, 임의 계정이나 외부 파일은 읽지 않는다.
+보고서에 입력 해시를 남겨 같은 자료로 재실행할 수 있다.
+
 필수: `OPENAI_API_KEY`, `KNOWLEDGE_DB_URL`, `KNOWLEDGE_DB_USERNAME`, `KNOWLEDGE_DB_PASSWORD`.
 선택: `OPENAI_MODEL` (기본 gpt-5.4-mini), `OPENAI_EMBEDDING_MODEL`, `OPENAI_EMBEDDING_DIMENSIONS`.
 지식 DB는 기존 로컬 health_knowledge(55432)만 허용하며 PostgreSQL 세션에 읽기 전용을 강제한다.
@@ -40,8 +46,8 @@ Spring Boot·JPA·MySQL·실제 계정 조회·앱 시작·자료 가져오기�
 
 ## 판단 한계
 
-두 질문에서 방식별 한 번만 생성하는 첫 비교다. 품질·안전성·성능의 통계적 결론을 내릴 수 없다.
+기본 자료는 두 질문, rich 자료는 한 질문에서 방식별 한 번만 생성한다. 품질·안전성·성능의 통계적 결론을 내릴 수 없다.
 실행 순서는 A/B/C로 고정돼 있고 C는 B의 검색 자료를 재사용한다. C 시간에 검색 비용이 빠져 있으므로 속도 우열을 주장하면 안 된다.
-가상 식사 상세는 네 날짜의 저녁만 제공하고, 기록일 하루 평균과 구분한다. 운동 강도·질환은 미확인이다.
+기본 가상 식사 상세는 네 날짜의 저녁만 제공하고, 기록일 하루 평균과 구분한다. rich는 매일 네 끼 기록을 제공한다. 운동 강도·질환은 모두 미확인이다.
 기록의 기간 혼동, 없는 음식·습관 생성, 과도한 제한, 지침의 개인 처방화, 인용의 실제 뒷받침 여부를 사람이 확인해야 한다.
 기존 문장 복사 검증을 A/C에 느슨하게 이식해 운영하지 않는다. 사용자가 스타일을 골라도 이러한 오류와 안전 검증은 따로 해결한다.

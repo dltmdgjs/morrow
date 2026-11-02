@@ -91,4 +91,5 @@ tasks.register('coachComparison', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.example.myserver.service.chatguard.CoachComparisonCommand'
     if (project.hasProperty('coachComparisonReport')) args project.property('coachComparisonReport').toString()
+    if (project.hasProperty('coachComparisonDataset')) args project.property('coachComparisonDataset').toString()
 }
