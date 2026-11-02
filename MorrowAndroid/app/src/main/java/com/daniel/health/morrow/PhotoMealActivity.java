@@ -198,7 +198,8 @@ public final class PhotoMealActivity extends AppCompatActivity {
         LinearLayout card = column(this); card.setTag("photo-review-item-" + index);
         card.setPadding(dp(this, 16), dp(this, 12), dp(this, 12), dp(this, 16)); card.setBackground(round(this, WHITE, 18, LINE));
         LinearLayout row = row(this);
-        TextView name = text(this, item.selected == null ? item.detectedName : str(item.selected, "name"), 17, INK, true);
+        boolean confirmed = item.isConfirmed();
+        TextView name = text(this, confirmed ? str(item.selected, "name") : item.detectedName, 17, INK, true);
         name.setTag("photo-review-name-" + index); row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
         IconButton remove = new IconButton(this, "close", "음식 " + (index + 1) + " 삭제", () -> {
             if (state.busy() || state.writeUncertain) return;
@@ -206,11 +207,15 @@ public final class PhotoMealActivity extends AppCompatActivity {
         });
         remove.setTag("photo-review-remove-" + index); remove.setEnabled(!state.busy() && !state.writeUncertain);
         row.addView(remove, new LinearLayout.LayoutParams(dp(this, 48), dp(this, 48))); add(card, row, 0);
-        if (item.selected == null) add(card, text(this, "음식을 직접 선택해주세요. 사진만으로 확정하지 않았어요.", 12, BLUE, false), 2);
+        if (!confirmed) add(card, text(this, "사진에서 찾은 음식 · 확인 전\n실제 먹은 음식과 같은 항목을 선택해주세요.", 12, BLUE, false), 2);
         else add(card, text(this, "사진에서 찾은 이름 · " + item.detectedName + "\n" + FoodCatalogSelection.basis(item.selected), 12, MUTED, false), 3);
-        ActionButton choose = button(this, item.selected == null ? "음식 선택" : "음식 변경", false, () -> chooseFood(item));
+        if (item.preparationRequired && !confirmed) {
+            TextView preparation = text(this, "조리 방법까지 확인해주세요. 삶은 음식과 프라이는 영양정보가 달라요.", 12, MUTED, false);
+            preparation.setTag("photo-review-preparation-" + index); add(card, preparation, 6);
+        }
+        ActionButton choose = button(this, confirmed ? "음식 변경" : "음식 선택", false, () -> chooseFood(item));
         choose.setTag("photo-review-choose-" + index); choose.setEnabled(!state.busy() && !state.writeUncertain); add(card, choose, 8);
-        if (item.selected != null) {
+        if (confirmed) {
             Field amount = field(this, "먹은 양 (" + FoodCatalogSelection.unit(item.selected) + ")", "기본 중량을 먹은 양에 맞게 조절",
                     InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
             amount.input.setTag("photo-review-amount-" + index); amount.input.setText(item.amount);
@@ -231,7 +236,11 @@ public final class PhotoMealActivity extends AppCompatActivity {
         add(page, card, 12);
     }
     private void updateNutrition() {
-        if (nutrition != null && state.review != null && state.validSession()) nutrition.update(state.review.preview(state.member));
+        if (nutrition != null && state.review != null && state.validSession()) {
+            nutrition.update(state.review.preview(state.member));
+            // Never imply a partial/automatic match is this meal's nutrition.
+            nutrition.setVisibility(state.review.ready() ? View.VISIBLE : View.GONE);
+        }
     }
     private void acceptPhoto(Uri uri, File cameraSource) {
         if (state == null || !state.validSession() || state.busy() || state.writeUncertain) { if (state != null) state.discardCapture(cameraSource); return; }
@@ -275,7 +284,10 @@ public final class PhotoMealActivity extends AppCompatActivity {
         String[] labels = new String[choices.size() + 1];
         for (int i = 0; i < choices.size(); i++) labels[i] = FoodCatalogSelection.label(choices.get(i));
         labels[labels.length - 1] = "다른 음식 검색";
-        ChoiceSheet.show(this, "음식 확인", "사진과 실제 먹은 음식을 비교해 선택해주세요.", labels, -1, index -> {
+        String guidance = item.preparationRequired
+                ? "조리 방법까지 확인해주세요. 실제 먹은 음식과 같은 조리 항목을 선택해주세요."
+                : "사진과 실제 먹은 음식을 비교해 선택해주세요. 사진 인식 결과가 검색 항목과 같다는 뜻은 아니에요.";
+        ChoiceSheet.show(this, "음식 확인", guidance, labels, -1, index -> {
             if (!state.contains(item) || state.busy() || state.writeUncertain || !state.validSession()) return;
             if (index == choices.size()) showSearch(item); else select(item, choices.get(index));
         });
@@ -290,6 +302,7 @@ public final class PhotoMealActivity extends AppCompatActivity {
         dismissSearch();
         LinearLayout body = column(this); body.setPadding(dp(this, 24), dp(this, 20), dp(this, 24), dp(this, 36));
         body.setBackground(round(this, WHITE, 24, 0)); add(body, text(this, "음식 검색", 22, INK, true), 0);
+        if (item.preparationRequired) add(body, text(this, "조리 방법까지 확인해주세요. 실제 먹은 음식과 같은 항목을 선택해야 해요.", 13, MUTED, false), 10);
         Field query = field(this, "음식 이름", "먹은 음식 검색", InputType.TYPE_CLASS_TEXT);
         query.input.setTag("photo-search-query"); query.input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(100)});
         if (!"직접 추가".equals(item.detectedName)) query.input.setText(item.detectedName);

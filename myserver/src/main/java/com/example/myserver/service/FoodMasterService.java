@@ -45,9 +45,7 @@ public class FoodMasterService {
             throw new IllegalArgumentException("검색 결과 개수는 1개 이상 20개 이하여야 합니다.");
         }
         String normalized = normalizeKeyword(keyword);
-        Set<Long> reviewedSourceRows = policy.enabled() ? policy.reviewedSourceRows() : Set.of();
-        Set<Long> hiddenSourceRows = reviewedSourceRows.isEmpty() ? Set.of() : policy.hiddenSourceRows(
-                masters.findAllBySourceDatasetAndSourceRowNumberIn(FoodCatalogPolicy.SOURCE_DATASET, reviewedSourceRows));
+        Set<Long> hiddenSourceRows = hiddenSourceRows();
         PageRequest page = PageRequest.of(0, maxResults);
         List<FoodMaster> result = hiddenSourceRows.isEmpty()
                 ? masters.searchComplete(normalized, escapeLike(normalized), page)
@@ -56,6 +54,24 @@ public class FoodMasterService {
         return result.stream()
                 .map(this::response)
                 .toList();
+    }
+
+    /** Photo recognition must never turn an ingredient into an unrelated compound dish. */
+    @Transactional(readOnly = true)
+    public List<FoodMasterSearchResponse> searchForPhoto(String detectedName, int maxResults) {
+        if (maxResults <= 0 || maxResults > MAX_RESULTS) {
+            throw new IllegalArgumentException("검색 결과 개수는 1개 이상 20개 이하여야 합니다.");
+        }
+        FoodVisionCatalogMatchPolicy.MatchRequest match = FoodVisionCatalogMatchPolicy.resolve(detectedName);
+        Set<Long> hiddenSourceRows = hiddenSourceRows();
+        PageRequest page = PageRequest.of(0, maxResults);
+        // Semantic whole-name filtering and reviewed duplicate exclusion happen
+        // in the repository predicate, before applying the candidate limit.
+        List<FoodMaster> result = hiddenSourceRows.isEmpty()
+                ? masters.searchPhotoComplete(match.normalizedName(), match.eligibleSearchNames(), page)
+                : masters.searchPhotoCompleteReviewed(match.normalizedName(), match.eligibleSearchNames(),
+                        FoodCatalogPolicy.SOURCE_DATASET, hiddenSourceRows, page);
+        return result.stream().map(this::response).toList();
     }
 
     @Transactional(readOnly = true)
@@ -102,6 +118,12 @@ public class FoodMasterService {
 
     private static String escapeLike(String keyword) {
         return keyword.replace("!", "!!").replace("%", "!%").replace("_", "!_");
+    }
+
+    private Set<Long> hiddenSourceRows() {
+        Set<Long> reviewedSourceRows = policy.enabled() ? policy.reviewedSourceRows() : Set.of();
+        return reviewedSourceRows.isEmpty() ? Set.of() : policy.hiddenSourceRows(
+                masters.findAllBySourceDatasetAndSourceRowNumberIn(FoodCatalogPolicy.SOURCE_DATASET, reviewedSourceRows));
     }
 
     private FoodMasterSearchResponse response(FoodMaster master) {

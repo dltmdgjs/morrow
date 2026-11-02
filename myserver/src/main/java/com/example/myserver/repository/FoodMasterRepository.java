@@ -49,6 +49,45 @@ public interface FoodMasterRepository extends JpaRepository<FoodMaster, Long> {
             @Param("hiddenSourceRows") Collection<Long> hiddenSourceRows,
             Pageable pageable);
 
+    @Query("""
+            select f from FoodMaster f
+            where f.calories is not null
+              and f.carbohydrate is not null
+              and f.protein is not null
+              and f.fat is not null
+              and f.searchName in :eligibleSearchNames
+            order by
+              case when f.searchName = :keyword then 0 else 1 end,
+              f.searchName asc,
+              f.sourceRowNumber asc,
+              f.id asc
+            """)
+    List<FoodMaster> searchPhotoComplete(
+            @Param("keyword") String keyword,
+            @Param("eligibleSearchNames") Collection<String> eligibleSearchNames,
+            Pageable pageable);
+
+    @Query("""
+            select f from FoodMaster f
+            where f.calories is not null
+              and f.carbohydrate is not null
+              and f.protein is not null
+              and f.fat is not null
+              and f.searchName in :eligibleSearchNames
+              and (f.sourceDataset <> :sourceDataset or f.sourceRowNumber not in :hiddenSourceRows)
+            order by
+              case when f.searchName = :keyword then 0 else 1 end,
+              f.searchName asc,
+              f.sourceRowNumber asc,
+              f.id asc
+            """)
+    List<FoodMaster> searchPhotoCompleteReviewed(
+            @Param("keyword") String keyword,
+            @Param("eligibleSearchNames") Collection<String> eligibleSearchNames,
+            @Param("sourceDataset") String sourceDataset,
+            @Param("hiddenSourceRows") Collection<Long> hiddenSourceRows,
+            Pageable pageable);
+
     List<FoodMaster> findAllBySourceDatasetAndSourceRowNumberIn(
             String sourceDataset, Collection<Long> sourceRowNumbers);
 
