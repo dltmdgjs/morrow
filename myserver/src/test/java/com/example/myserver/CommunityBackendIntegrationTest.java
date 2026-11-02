@@ -82,8 +82,8 @@ class CommunityBackendIntegrationTest {
     }
     @Test void aBlockHidesPostsAndCommentsInBothDirectionsAndDisallowsInteractions()throws Exception{
         Member a=member("회원A"),b=member("회원B"),c=member("회원C");
-        JsonNode aPost=create(a,Map.of("clientRequestId",key(),"category","QUESTION","text","A의 질문"));
-        JsonNode bPost=create(b,Map.of("clientRequestId",key(),"category","QUESTION","text","B의 질문"));
+        JsonNode aPost=create(a,Map.of("clientRequestId",key(),"category","QUESTION","text","A의 질문","anonymous",false));
+        JsonNode bPost=create(b,Map.of("clientRequestId",key(),"category","QUESTION","text","B의 질문","anonymous",false));
         JsonNode cPost=create(c,Map.of("clientRequestId",key(),"category","QUESTION","text","C의 질문"));
         write(b,"POST","/posts/"+cPost.path("id").asLong()+"/comments",Map.of("clientRequestId",key(),"text","B의 댓글"),201);
         write(a,"PUT","/blocks/"+bPost.path("author").path("id").asLong(),Map.of("blocked",true),200);
@@ -122,7 +122,8 @@ class CommunityBackendIntegrationTest {
     @Test void savedPlanSurvivesSourceDeletionAndBlockingAndOnlyCompletionCreatesOneRecipientWeightedExercise()throws Exception{
         Member owner=member("공유자"),reader=member("독자");
         var source=exercises.saveAndFlush(new ExerciseRecord(owner,today(),"수동 걷기 기록",15,9999));
-        var post=create(owner,Map.of("clientRequestId",key(),"category","EXERCISE","text","운동 공유","recordType","EXERCISE","recordId",source.getId(),"shareDuration",true));
+        var post=create(owner,Map.of("clientRequestId",key(),"category","EXERCISE","text","운동 공유","recordType","EXERCISE","recordId",source.getId(),"shareDuration",true,"anonymous",false));
+        create(owner,Map.of("clientRequestId",key(),"category","QUESTION","text","삭제 이후에도 남는 공개 글","anonymous",false));
         long masterId=90_000_000L+reader.getId();
         exerciseMasters.saveAndFlush(new ExerciseMaster(masterId,"확인한 걷기","확인한걷기",ExerciseCategory.CARDIO,new BigDecimal("4"),ExerciseInputType.DURATION,true));
         weights.saveAndFlush(new WeightRecord(reader,today(),new BigDecimal("70")));
@@ -168,7 +169,7 @@ class CommunityBackendIntegrationTest {
     }
     @Test void photosRequireAuthenticationAndVisibilityAndAreUnavailableAfterBlockingOrDeletion()throws Exception{
         Member owner=member("공유자"),reader=member("독자");var bytes=new ByteArrayOutputStream();ImageIO.write(new BufferedImage(4,4,BufferedImage.TYPE_INT_RGB),"png",bytes);
-        var data=new MockMultipartFile("data","data.json","application/json",json.writeValueAsBytes(Map.of("clientRequestId",key(),"category","QUESTION","text","사진 공유")));
+        var data=new MockMultipartFile("data","data.json","application/json",json.writeValueAsBytes(Map.of("clientRequestId",key(),"category","QUESTION","text","사진 공유","anonymous",false)));
         var photo=new MockMultipartFile("image","private-location-name.png","image/png",bytes.toByteArray());
         JsonNode p=json.readTree(mvc.perform(multipart(base(owner)+"/posts").file(data).file(photo).with(asMember(owner.getId()))).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
         String suffix="/posts/"+p.path("id").asLong()+"/image";

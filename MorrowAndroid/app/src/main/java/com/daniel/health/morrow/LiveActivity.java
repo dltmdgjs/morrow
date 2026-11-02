@@ -547,9 +547,10 @@ public final class LiveActivity extends AppCompatActivity {
             if(state.chatOpen && state.chatSession()==session && room!=null && room.equals(state.roomId))state.createWorkoutPlan(sourceMessageId,block.startDate);
         });
     }
-    private void profile(){ChoiceSheet.show(this,str(state.member,"name","내 계정"),str(state.member,"email"),new String[]{"건강 정보와 목표","앱 안내","로그아웃"},-1,i->{
+    private void profile(){ChoiceSheet.show(this,str(state.member,"name","내 계정"),str(state.member,"email"),new String[]{"건강 정보와 목표","커뮤니티 관리","앱 안내","로그아웃"},-1,i->{
         if(i==0){state.prepareRecordEditor();editor.launch(new Intent(this,ProfileActivity.class).putExtra("edit_mode",true));}
-        else if(i==1)ConfirmSheet.info(this,"morrow","식사·운동·체중 기록과 건강 코칭\n개발 버전 "+BuildConfig.VERSION_NAME+"\n코치의 답변은 진단·치료를 대신하지 않습니다.","확인");
+        else if(i==1)ensureCommunityScreen().openManagement();
+        else if(i==2)ConfirmSheet.info(this,"morrow","식사·운동·체중 기록과 건강 코칭\n개발 버전 "+BuildConfig.VERSION_NAME+"\n코치의 답변은 진단·치료를 대신하지 않습니다.","확인");
         else ConfirmSheet.show(this,"로그아웃할까요?","저장한 기록과 채팅은 계정에 남아 있습니다.","로그아웃","취소",false,()->{api.logout(new HealthGateway.Callback<Void>(){public void onSuccess(Void v){auth();}public void onError(ApiError e){if("SESSION_CLEAR_FAILED".equals(e.code))Toast.makeText(getApplicationContext(),e.message,Toast.LENGTH_LONG).show();auth();}});GoogleCredentialClient.clearState(getApplicationContext());});
     });}
     private void navigation(){
@@ -558,12 +559,15 @@ public final class LiveActivity extends AppCompatActivity {
         String[] names={"홈","통계","커뮤니티","코치"},icons={"sun","trend","community","chat"},tags={"nav-today","nav-statistics","nav-community","nav-coach"};int[] tabs={0,1,3,2};
         for(int i=0;i<4;i++){final int index=tabs[i];boolean active=state.tab==index;LinearLayout item=column(this);item.setTag(tags[i]);item.setGravity(Gravity.CENTER);item.setPadding(d(4),d(5),d(4),d(5));item.setBackground(round(this,active?SOFT:Color.TRANSPARENT,18,0));item.addView(new IconView(this,icons[i],active?BLUE:MUTED),new LinearLayout.LayoutParams(d(21),d(21)));TextView label=t(names[i],11,active?BLUE:MUTED,active);label.setGravity(Gravity.CENTER);add(item,label,5);item.setSelected(active);click(item,names[i]+(active?", 선택됨":" 탭"),()->tab(index));nav.addView(item,weighted());}
     }
-    private void renderCommunity(){
-        retainCoachAnswers(false);chatScrollPolicy.reset();dismissChatRooms();composer=null;chatScroll=null;
+    private CommunityScreen ensureCommunityScreen(){
         if(communityScreen==null){communityScreen=new CommunityScreen(this,api,()->communityPhoto.launch("image/*"),this::auth,
                 ()->{state.recordChanged();},()->communityPlans().invalidate());
             communityScreen.setPostOpener(id->communityPost.launch(CommunityPostActivity.intent(this,id)));
         }
+        return communityScreen;
+    }
+    private void renderCommunity(){
+        retainCoachAnswers(false);chatScrollPolicy.reset();dismissChatRooms();composer=null;chatScroll=null;ensureCommunityScreen();
         if(communityScreen.getParent()!=host){if(communityScreen.getParent() instanceof ViewGroup)((ViewGroup)communityScreen.getParent()).removeView(communityScreen);host.removeAllViews();host.addView(communityScreen,new FrameLayout.LayoutParams(-1,-1));}
         renderedTab=3;renderedHomeDate=null;scroll=null;pageRestoreView=null;pageRestorePosition=null;
         nav.setVisibility(View.VISIBLE);navigation();communityScreen.onVisible(true);

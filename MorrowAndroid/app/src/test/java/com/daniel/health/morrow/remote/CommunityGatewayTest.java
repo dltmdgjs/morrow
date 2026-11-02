@@ -53,6 +53,43 @@ public final class CommunityGatewayTest {
         RecordedRequest request = take(); assertEquals("/api/members/17/community/posts/31/comments", request.getPath());
         assertEquals(body.get("clientRequestId"), JsonParser.parseString(request.getBody().readUtf8()).getAsJsonObject().get("clientRequestId"));
     }
+    @Test public void explicitAnonymityChoicesKeepTheirBooleanValueAndDurableKeyOnEveryCreatePath() throws Exception {
+        for (boolean anonymous : new boolean[]{false, true}) {
+            JsonObject body = writeBody(); body.addProperty("category", "QUESTION"); body.addProperty("text", "테스트 질문");
+            body.addProperty("anonymous", anonymous);
+            expectBody("POST", "posts", body, cb -> community.createPost(body, null, cb));
+            expectBody("POST", "posts/31/comments", body, cb -> community.addComment(31, body, cb));
+            expectBody("POST", "groups/8/posts", body, cb -> community.createGroupPost(8, body, null, cb));
+            assertEquals(anonymous, body.get("anonymous").getAsBoolean());
+        }
+    }
+    @Test public void anonymityIsPreservedInPhotoJsonAndOptionalEditPayloads() throws Exception {
+        JsonObject body = writeBody(); body.addProperty("anonymous", false);
+        server.enqueue(json("{\"id\":31}")); Result<JsonObject> post = new Result<>();
+        community.createPost(body, PhotoBytesConverterTest.fixture("image/jpeg"), post); post.success();
+        assertTrue(take().getBody().readUtf8().contains(body.toString()));
+        server.enqueue(json("{\"id\":32}")); Result<JsonObject> group = new Result<>();
+        community.createGroupPost(8, body, PhotoBytesConverterTest.fixture("image/jpeg"), group); group.success();
+        RecordedRequest groupRequest = take(); assertEquals("/api/members/17/community/groups/8/posts", groupRequest.getPath());
+        assertTrue(groupRequest.getBody().readUtf8().contains(body.toString()));
+        JsonObject edit = new JsonObject(); edit.addProperty("text", "수정한 내용"); edit.addProperty("anonymous", true);
+        expectBody("PATCH", "posts/31", edit, cb -> community.editPost(31, edit, cb));
+        expectBody("PATCH", "comments/32", edit, cb -> community.editComment(32, edit, cb));
+        edit.remove("anonymous");
+        expectBody("PATCH", "posts/31", edit, cb -> community.editPost(31, edit, cb));
+        expectBody("PATCH", "comments/32", edit, cb -> community.editComment(32, edit, cb));
+    }
+    @Test public void malformedAnonymityNeverReachesAnyPostOrCommentWriteEndpoint() throws Exception {
+        for (String malformed : new String[]{"null", "\"true\"", "1", "{}", "[]"}) {
+            JsonObject body = writeBody(); body.add("anonymous", JsonParser.parseString(malformed));
+            Result<JsonObject> post = new Result<>(); community.createPost(body, null, post); assertEquals(400, post.failure().status);
+            Result<JsonObject> group = new Result<>(); community.createGroupPost(8, body, null, group); assertEquals(400, group.failure().status);
+            Result<JsonObject> comment = new Result<>(); community.addComment(31, body, comment); assertEquals(400, comment.failure().status);
+            Result<JsonObject> postEdit = new Result<>(); community.editPost(31, body, postEdit); assertEquals(400, postEdit.failure().status);
+            Result<JsonObject> commentEdit = new Result<>(); community.editComment(32, body, commentEdit); assertEquals(400, commentEdit.failure().status);
+        }
+        assertEquals(0, server.getRequestCount());
+    }
     @Test public void photoPostUsesJsonDataAndJpegPartsWithoutCredentialsInItsBody() throws Exception {
         JsonObject body = writeBody(); body.addProperty("category", "MEAL"); body.addProperty("recordType", "FOOD"); body.addProperty("recordId", 22);
         body.addProperty("shareNutrition", false); body.addProperty("shareDuration", false);
@@ -75,6 +112,31 @@ public final class CommunityGatewayTest {
         assertEquals("DELETE", take().getMethod());
         server.enqueue(new MockResponse().setResponseCode(204)); Result<Void> comment = new Result<>(); community.deleteComment(6, comment); comment.success();
         assertEquals("/api/members/17/community/comments/6", take().getPath());
+    }
+    @Test public void privacyHidingUsesContentIdsAndOnlyTheViewersOpaqueRelationForRestore() throws Exception {
+        JsonObject enabled = new JsonObject(); enabled.addProperty("active", true);
+        JsonObject disabled = new JsonObject(); disabled.addProperty("active", false);
+        expectBody("PUT", "posts/5/hidden", enabled, cb -> community.hidePost(5, true, cb));
+        expectBody("PUT", "comments/6/anonymous-hidden", disabled, cb -> community.hideAnonymousComments(6, false, cb));
+        server.enqueue(json("{\"entries\":[{\"id\":99,\"kind\":\"ANONYMOUS_COMMENTS\",\"postId\":5,\"label\":\"익명1의 댓글\"}]}"));
+        Result<JsonObject> hidden = new Result<>(); community.hidden(hidden);
+        JsonObject entry = hidden.success().getAsJsonArray("entries").get(0).getAsJsonObject();
+        assertEquals(99, entry.get("id").getAsLong()); assertFalse(entry.has("authorId"));
+        RecordedRequest listing = take(); assertEquals("GET", listing.getMethod());
+        assertEquals("/api/members/17/community/hidden", listing.getPath());
+        assertEquals("Bearer community-access", listing.getHeader("Authorization"));
+        server.enqueue(new MockResponse().setResponseCode(204)); Result<Void> restored = new Result<>();
+        community.unhide(99, restored); assertNull(restored.success());
+        RecordedRequest restore = take(); assertEquals("DELETE", restore.getMethod());
+        assertEquals("/api/members/17/community/hidden/99", restore.getPath());
+        assertEquals("Bearer community-access", restore.getHeader("Authorization")); assertEquals(0, restore.getBodySize());
+    }
+    @Test public void hidingRejectsInvalidIdsAndNeverUsesMaskedZeroAsAnAuthorId() throws Exception {
+        Result<JsonObject> post = new Result<>(); community.hidePost(0, true, post); assertEquals(400, post.failure().status);
+        Result<JsonObject> comment = new Result<>(); community.hideAnonymousComments(-1, true, comment); assertEquals(400, comment.failure().status);
+        Result<Void> restore = new Result<>(); community.unhide(0, restore); assertEquals(400, restore.failure().status);
+        Result<JsonObject> block = new Result<>(); community.setBlocked(0, true, block); assertEquals(400, block.failure().status);
+        assertEquals(0, server.getRequestCount());
     }
     @Test public void exercisePlanImportRequiresAnExplicitCatalogAndNeverAutoCompletes() throws Exception {
         JsonObject plan = writeBody(); plan.addProperty("date", "2026-10-25"); plan.addProperty("exerciseMasterId", 12); plan.addProperty("durationMinutes", 20);
@@ -188,6 +250,19 @@ public final class CommunityGatewayTest {
         server.enqueue(new MockResponse().setResponseCode(503)); community.feed("ALL", "ALL", null, 20, count(delivered)); take();
         Runnable staleError = callbacks.take(); seed(19, null); staleError.run(); assertEquals(0, delivered.get());
     }
+    @Test public void lateHiddenListMutationAndRestoreCallbacksCannotEnterAnotherLogin() throws Exception {
+        QueuedExecutor callbacks = new QueuedExecutor(); bind(callbacks); AtomicInteger delivered = new AtomicInteger();
+        server.enqueue(json("{\"entries\":[]}")); community.hidden(count(delivered)); take();
+        Runnable oldList = callbacks.take(); seed(18, null); oldList.run(); assertEquals(0, delivered.get());
+        server.enqueue(new MockResponse().setResponseCode(503)); community.hideAnonymousComments(6, true, count(delivered)); take();
+        Runnable oldMutation = callbacks.take(); seed(19, null); oldMutation.run(); assertEquals(0, delivered.get());
+        server.enqueue(new MockResponse().setResponseCode(204));
+        community.unhide(99, new HealthGateway.Callback<Void>() {
+            public void onSuccess(Void value) { delivered.incrementAndGet(); }
+            public void onError(ApiError error) { delivered.incrementAndGet(); }
+        });
+        take(); Runnable oldRestore = callbacks.take(); seed(19, null); oldRestore.run(); assertEquals(0, delivered.get());
+    }
     @Test public void sameMemberReloginBlocksAlreadyQueuedImageAndInvalidatesDecodeGuard() throws Exception {
         QueuedExecutor callbacks = new QueuedExecutor(); bind(callbacks); AtomicInteger delivered = new AtomicInteger();
         java.util.function.BooleanSupplier guard = community.sessionValidity(); assertTrue(guard.getAsBoolean());
@@ -199,10 +274,14 @@ public final class CommunityGatewayTest {
         SessionSnapshot previous = store.current();
         server.enqueue(new MockResponse().setResponseCode(401));
         server.enqueue(json(authentication(17, "rotated").toString())); server.enqueue(json("{\"id\":41}"));
-        JsonObject body = writeBody(); Result<JsonObject> result = new Result<>(); community.createPost(body, null, result); result.success();
+        JsonObject body = writeBody(); body.addProperty("anonymous", false);
+        Result<JsonObject> result = new Result<>(); community.createPost(body, null, result); result.success();
         RecordedRequest first = take(), refresh = take(), replay = take();
         assertEquals("/api/auth/refresh", refresh.getPath()); assertEquals(first.getPath(), replay.getPath());
-        assertEquals(first.getBody().readUtf8(), replay.getBody().readUtf8()); assertTrue(previous.sameSession(store.current()));
+        String firstBody = first.getBody().readUtf8(), replayBody = replay.getBody().readUtf8();
+        assertEquals(firstBody, replayBody); assertEquals(body, JsonParser.parseString(replayBody));
+        assertFalse(JsonParser.parseString(replayBody).getAsJsonObject().get("anonymous").getAsBoolean());
+        assertTrue(previous.sameSession(store.current()));
         assertEquals("Bearer community-access-rotated", replay.getHeader("Authorization")); assertEquals(3, server.getRequestCount());
     }
     @Test public void rejectedRefreshSurfacesAuthFailureWithoutForwardingTheUntrustedBody() throws Exception {
@@ -212,12 +291,23 @@ public final class CommunityGatewayTest {
     }
     @Test public void unauthenticatedRequestsNeverReachNetwork() throws Exception {
         store.clear(); Result<JsonObject> result = new Result<>(); community.me(result); assertTrue(result.failure().isUnauthorized());
+        Result<JsonObject> hidden = new Result<>(); community.hidden(hidden); assertTrue(hidden.failure().isUnauthorized());
+        Result<JsonObject> post = new Result<>(); community.hidePost(5, true, post); assertTrue(post.failure().isUnauthorized());
+        Result<JsonObject> comments = new Result<>(); community.hideAnonymousComments(6, true, comments); assertTrue(comments.failure().isUnauthorized());
+        Result<Void> restore = new Result<>(); community.unhide(99, restore); assertTrue(restore.failure().isUnauthorized());
         assertFalse(community.hasSession()); assertFalse(community.sessionValidity().getAsBoolean()); assertEquals(0, server.getRequestCount());
     }
     private void expect(String method, String suffix, Operation operation) throws Exception {
         server.enqueue(json("{}")); Result<JsonObject> result = new Result<>(); operation.run(result); result.success();
         RecordedRequest request = take(); assertEquals(method, request.getMethod()); assertEquals("/api/members/17/community/" + suffix, request.getPath());
         assertEquals("Bearer community-access", request.getHeader("Authorization"));
+    }
+    private void expectBody(String method, String suffix, JsonObject body, Operation operation) throws Exception {
+        server.enqueue(json("{}")); Result<JsonObject> result = new Result<>(); operation.run(result); result.success();
+        RecordedRequest request = take(); assertEquals(method, request.getMethod());
+        assertEquals("/api/members/17/community/" + suffix, request.getPath());
+        assertEquals("Bearer community-access", request.getHeader("Authorization"));
+        assertEquals(body, JsonParser.parseString(request.getBody().readUtf8()));
     }
     private interface Operation { void run(Result<JsonObject> result); }
     private static JsonObject writeBody() { JsonObject body = new JsonObject(); body.addProperty("clientRequestId", UUID.randomUUID().toString()); return body; }

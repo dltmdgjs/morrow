@@ -61,7 +61,7 @@ public final class CommunityGateway {
     public Call<?> detail(long postId, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.detail(s.memberId, id(postId), s)); }
     public Call<?> createPost(JsonObject body, byte[] jpeg, HealthGateway.Callback<JsonObject> cb) {
         return send(cb, s -> {
-            JsonObject snapshot = idempotent(body);
+            JsonObject snapshot = anonymity(idempotent(body));
             recordSelection(snapshot);
             if (jpeg == null) return api.createPost(s.memberId, snapshot, s);
             return api.createPhotoPost(s.memberId, RequestBody.create(snapshot.toString(), JSON),
@@ -71,7 +71,7 @@ public final class CommunityGateway {
     public Call<?> editPost(long postId, JsonObject body, HealthGateway.Callback<JsonObject> cb) { return editPost(postId, body, null, cb); }
     public Call<?> editPost(long postId, JsonObject body, byte[] jpeg, HealthGateway.Callback<JsonObject> cb) {
         return send(cb, s -> {
-            long target = id(postId); JsonObject snapshot = copy(body); recordSelection(snapshot);
+            long target = id(postId); JsonObject snapshot = anonymity(copy(body)); recordSelection(snapshot);
             if (jpeg == null) return api.editPost(s.memberId, target, snapshot, s);
             return api.editPhotoPost(s.memberId, target, RequestBody.create(snapshot.toString(), JSON), photo(jpeg), s);
         });
@@ -82,12 +82,16 @@ public final class CommunityGateway {
     public Call<?> comments(long postId, Long beforeId, int size, HealthGateway.Callback<JsonObject> cb) {
         return send(cb, s -> { page(beforeId, size); return api.comments(s.memberId, id(postId), beforeId, size, s); });
     }
-    public Call<?> addComment(long postId, JsonObject body, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.addComment(s.memberId, id(postId), idempotent(body), s)); }
-    public Call<?> editComment(long commentId, JsonObject body, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.editComment(s.memberId, id(commentId), copy(body), s)); }
+    public Call<?> addComment(long postId, JsonObject body, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.addComment(s.memberId, id(postId), anonymity(idempotent(body)), s)); }
+    public Call<?> editComment(long commentId, JsonObject body, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.editComment(s.memberId, id(commentId), anonymity(copy(body)), s)); }
     public Call<?> deleteComment(long commentId, HealthGateway.Callback<Void> cb) { return send(cb, s -> api.deleteComment(s.memberId, id(commentId), s), true); }
     public Call<?> report(JsonObject body, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.report(s.memberId, copy(body), s)); }
     public Call<?> blocks(HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.blocks(s.memberId, s)); }
     public Call<?> setBlocked(long authorId, boolean blocked, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.setBlocked(s.memberId, id(authorId), flag("blocked", blocked), s)); }
+    public Call<?> hidePost(long postId, boolean active, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.hidePost(s.memberId, id(postId), flag("active", active), s)); }
+    public Call<?> hideAnonymousComments(long commentId, boolean active, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.hideAnonymousComments(s.memberId, id(commentId), flag("active", active), s)); }
+    public Call<?> hidden(HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.hidden(s.memberId, s)); }
+    public Call<?> unhide(long entryId, HealthGateway.Callback<Void> cb) { return send(cb, s -> api.unhide(s.memberId, id(entryId), s), true); }
     public Call<?> image(long postId, HealthGateway.Callback<byte[]> cb) { return send(cb, s -> api.image(s.memberId, id(postId), s)); }
     public Call<?> plans(LocalDate date, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.plans(s.memberId, Objects.requireNonNull(date).toString(), s)); }
     public Call<?> importPlan(long postId, JsonObject body, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.importPlan(s.memberId, id(postId), idempotent(body), s)); }
@@ -158,7 +162,7 @@ public final class CommunityGateway {
     }
     public Call<?> createGroupPost(long groupId, JsonObject body, byte[] jpeg, HealthGateway.Callback<JsonObject> cb) {
         return send(cb, s -> {
-            long target = id(groupId); JsonObject snapshot = idempotent(body); recordSelection(snapshot);
+            long target = id(groupId); JsonObject snapshot = anonymity(idempotent(body)); recordSelection(snapshot);
             if (jpeg == null) return api.createGroupPost(s.memberId, target, snapshot, s);
             return api.createGroupPhotoPost(s.memberId, target, RequestBody.create(snapshot.toString(), JSON), photo(jpeg), s);
         });
@@ -209,6 +213,12 @@ public final class CommunityGateway {
     private static void page(Long beforeId, int size) { if (beforeId != null) id(beforeId); if (size < 1 || size > 50) throw invalid(); }
     private static JsonObject copy(JsonObject value) { if (value == null) throw invalid(); return value.deepCopy(); }
     private static JsonObject flag(String name, boolean value) { JsonObject body = new JsonObject(); body.addProperty(name, value); return body; }
+    /** Omission keeps the server's safe default; an explicit choice must remain an actual boolean. */
+    private static JsonObject anonymity(JsonObject body) {
+        if (body.has("anonymous") && (!body.get("anonymous").isJsonPrimitive()
+                || !body.getAsJsonPrimitive("anonymous").isBoolean())) throw invalid();
+        return body;
+    }
     private static JsonObject groupBody(JsonObject body) {
         String name = text(body, "name"), topic = text(body, "topic");
         if (name.length() < 2 || name.length() > 40 || name.trim().isEmpty() || !TOPICS.contains(topic)) throw invalid();

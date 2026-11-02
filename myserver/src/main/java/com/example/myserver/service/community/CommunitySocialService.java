@@ -159,18 +159,18 @@ public class CommunitySocialService {
     }
     private AuthorProfile authorResponse(Long memberId,CommunityProfile author){
         boolean mine=author.getMember().getId().equals(memberId);
-        return new AuthorProfile(author(author),mine,!mine&&relations.existsByMemberIdAndKindAndTargetId(memberId,"FOLLOW",author.getId()),!mine,
-                posts.countByAuthorIdAndStatus(author.getId(),"ACTIVE"),relations.countByKindAndTargetId("FOLLOW",author.getId()),relations.countByMemberIdAndKind(author.getMember().getId(),"FOLLOW"));
+        return new AuthorProfile(mine?new Author(author.getId(),author.getMember().getName(),false):community.publicAuthor(author),mine,!mine&&relations.existsByMemberIdAndKindAndTargetId(memberId,"FOLLOW",author.getId()),!mine,
+                posts.countNamedPublications(author.getId()),relations.countByKindAndTargetId("FOLLOW",author.getId()),relations.countByMemberIdAndKind(author.getMember().getId(),"FOLLOW"));
     }
     private CommunityProfile visibleAuthor(Long memberId,Long authorId){
         if(authorId==null||authorId<=0)throw missing();var author=profiles.findById(authorId).orElseThrow(CommunitySocialService::missing);
-        if(community.blocked(memberId,author))throw missing();return author;
+        if(community.blocked(memberId,author)||!author.getMember().getId().equals(memberId)&&!community.hasNamedPublication(author))throw missing();return author;
     }
     private CommunityGroup visibleGroup(Long memberId,Long id,boolean lock){
         if(id==null||id<=0)throw missing();var group=(lock?groups.lock(id):groups.findById(id)).orElseThrow(CommunitySocialService::missing);
         if(community.blocked(memberId,group.getOwner()))throw missing();return group;
     }
-    private Group groupResponse(Long memberId,CommunityGroup group){return new Group(group.getId(),group.getName(),group.getDescription(),group.getTopic(),author(group.getOwner()),group.getOwner().getMember().getId().equals(memberId),memberships.existsByGroupIdAndMemberIdAndActiveTrue(group.getId(),memberId),group.isClosed(),memberships.countByGroupIdAndActiveTrue(group.getId()),group.getCreatedAt());}
+    private Group groupResponse(Long memberId,CommunityGroup group){return new Group(group.getId(),group.getName(),group.getDescription(),group.getTopic(),community.groupOwner(group.getOwner()),group.getOwner().getMember().getId().equals(memberId),memberships.existsByGroupIdAndMemberIdAndActiveTrue(group.getId(),memberId),group.isClosed(),memberships.countByGroupIdAndActiveTrue(group.getId()),group.getCreatedAt());}
     private Challenges challengesResponse(Long memberId){
         LocalDate start=weekStart(),end=start.plusDays(6),through=today();List<Challenge> result=new ArrayList<>();
         for(Template template:TEMPLATES){
@@ -184,7 +184,6 @@ public class CommunitySocialService {
     private LocalDate weekStart(){return today().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));}
     private static Template template(String code){return TEMPLATES.stream().filter(value->value.code.equals(code)).findFirst().orElseThrow(()->bad("존재하지 않는 챌린지예요."));}
     private record Template(String code,String title,String description,String topic,int target,boolean strengthOnly){}
-    private static Author author(CommunityProfile value){return new Author(value.getId(),value.getNickname());}
     private static void requireOwner(Long memberId,CommunityGroup group){if(!group.getOwner().getMember().getId().equals(memberId))throw forbidden("모임 운영자만 변경할 수 있어요.");}
     private static void requireOpen(CommunityGroup group){if(group.isClosed())throw conflict("종료된 모임이에요. 이전 글만 볼 수 있어요.");}
     private static String topic(String code){return choice(code,TOPIC_CODES);}

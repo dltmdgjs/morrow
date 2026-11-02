@@ -6,6 +6,7 @@ import com.daniel.health.morrow.remote.HealthGateway;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -14,6 +15,24 @@ import org.junit.Test;
 
 /** No Android/runtime/HTTP dependency: exercises stale filtering and private cache lifetime. */
 public final class CommunityStateTest {
+    @Test public void restoringAHiddenDetailAllowsItsRefreshedPostBackWithoutRestoringOtherDeletedRows() {
+        Fake source = new Fake(); CommunityState state = state(source);
+        state.removePost(90); state.removePost(80);
+        state.restorePost(90); state.refresh();
+        source.requests.get(0).callback.onSuccess(page(false, null, anonymousPost(90), anonymousPost(80)));
+        assertEquals(List.of(90L), ids(state));
+    }
+    @Test public void restoringAPrivateEntryKeepsOtherNamedAuthorsExcluded() {
+        Fake source = new Fake(); CommunityState state = state(source);
+        state.removeAuthor(3); state.removeAuthor(7);
+        state.replaceBlockedAuthors(java.util.Set.of(7L));
+        JsonObject restored = post(90, "MEAL", false, false);
+        JsonObject stillBlocked = post(80, "MEAL", false, false); stillBlocked.getAsJsonObject("author").addProperty("id", 7);
+        state.upsert(stillBlocked); state.upsert(restored);
+        assertEquals(List.of(90L), ids(state));
+        state.refresh(); source.requests.get(0).callback.onSuccess(page(false, null, restored, stillBlocked, anonymousPost(70)));
+        assertEquals(List.of(90L, 70L), ids(state));
+    }
     @Test public void aFilterChangeCancelsAndIgnoresThePreviousPageAndItsLateError() {
         Fake source = new Fake(); CommunityState state = state(source);
         state.refresh(); Request previous = source.requests.get(0);
@@ -41,6 +60,55 @@ public final class CommunityStateTest {
         state.upsert(changed); assertEquals(List.of(100L, 90L), ids(state)); assertEquals(1, source.requests.size());
         assertTrue(state.posts.get(1).get("cheered").getAsBoolean()); changed.addProperty("cheerCount", 999);
         assertEquals(2, state.posts.get(1).get("cheerCount").getAsInt());
+    }
+    @Test public void explicitlyMaskedAuthorsAndLegacyNamedAuthorsCanShareTheSamePage() {
+        Fake source = new Fake(); CommunityState state = state(source); state.refresh();
+        JsonObject anonymous = anonymousPost(60), named = post(50, "MEAL", false, false), legacy = post(40, "QUESTION", false, false);
+        named.getAsJsonObject("author").addProperty("anonymous", false);
+        source.requests.get(0).callback.onSuccess(page(false, null, anonymous, named, legacy));
+        assertEquals(List.of(60L, 50L, 40L), ids(state)); assertEquals("", state.error);
+        assertTrue(state.posts.get(0).getAsJsonObject("author").get("id").isJsonNull());
+        assertTrue(state.posts.get(0).getAsJsonObject("author").get("anonymous").getAsBoolean());
+        assertFalse(state.posts.get(2).getAsJsonObject("author").has("anonymous"));
+    }
+    @Test public void unmaskedAnonymousAndMalformedNamedAuthorsNeverReplaceAValidVisiblePage() {
+        Fake source = new Fake(); CommunityState state = state(source); state.refresh();
+        source.requests.get(0).callback.onSuccess(page(false, null, anonymousPost(90)));
+        String[] malformed = {
+                "{\"anonymous\":true,\"id\":3}", "{\"anonymous\":true,\"id\":0}", "{\"anonymous\":true}",
+                "{\"anonymous\":false,\"id\":null}", "{\"anonymous\":false,\"id\":0}",
+                "{\"anonymous\":\"true\",\"id\":3}", "{\"anonymous\":null,\"id\":3}",
+                "{\"anonymous\":1,\"id\":3}", "{\"id\":null}", "{\"id\":0}", "{\"id\":-1}",
+                "{\"id\":1.5}", "{\"id\":\"3\"}", "{\"id\":true}", "{\"id\":{}}", "{}", "\"3\"", "[]"
+        };
+        for (String author : malformed) {
+            state.refresh(); JsonObject row = post(80, "MEAL", false, false);
+            row.add("author", JsonParser.parseString(author));
+            source.requests.get(source.requests.size() - 1).callback.onSuccess(page(false, null, row));
+            assertEquals(author, List.of(90L), ids(state)); assertFalse(author, state.error.isEmpty()); assertFalse(state.loading);
+        }
+    }
+    @Test public void anonymousUpdatesStayInPlaceAndZeroNeverBlocksAllAnonymousParticipants() {
+        Fake source = new Fake(); CommunityState state = state(source); state.refresh();
+        JsonObject first = anonymousPost(90), second = anonymousPost(80), named = post(70, "MEAL", false, false);
+        named.getAsJsonObject("author").addProperty("id", 7);
+        source.requests.get(0).callback.onSuccess(page(false, null, first, second, named));
+        JsonObject changed = anonymousPost(80); changed.addProperty("text", "익명 글 수정"); state.upsert(changed);
+        changed.addProperty("text", "호출자가 바꾼 값");
+        assertEquals(List.of(90L, 80L, 70L), ids(state));
+        assertEquals("익명 글 수정", state.posts.get(1).get("text").getAsString());
+        state.refresh(); Request loading = source.requests.get(1); state.removeAuthor(0); state.restoreAuthor(0);
+        assertFalse(loading.cancelled); assertTrue(state.loading); assertEquals(List.of(90L, 80L, 70L), ids(state));
+        loading.callback.onSuccess(page(false, null, first, second, named));
+        state.removeAuthor(7); assertEquals(List.of(90L, 80L), ids(state));
+        state.upsert(anonymousPost(85)); assertEquals(List.of(90L, 85L, 80L), ids(state));
+    }
+    @Test public void malformedAnonymousUpsertsCannotReplaceOrInsertRows() {
+        Fake source = new Fake(); CommunityState state = state(source); state.refresh();
+        source.requests.get(0).callback.onSuccess(page(false, null, anonymousPost(90)));
+        JsonObject existing = anonymousPost(90); existing.getAsJsonObject("author").addProperty("id", 3); state.upsert(existing);
+        JsonObject inserted = post(100, "MEAL", false, false); inserted.getAsJsonObject("author").add("id", JsonNull.INSTANCE); state.upsert(inserted);
+        assertEquals(List.of(90L), ids(state)); assertTrue(state.posts.get(0).getAsJsonObject("author").get("id").isJsonNull());
     }
     @Test public void removingBookmarkRemovesTheRowOnlyFromTheSavedView() {
         Fake source = new Fake(); CommunityState state = state(source); state.setFilter("ALL", "SAVED");
@@ -75,8 +143,9 @@ public final class CommunityStateTest {
         Fake source = new Fake(); CommunityState state = state(source);
         state.reloadMe(); Profile old = source.profiles.get(0); state.reloadMe(); assertTrue(old.cancelled);
         JsonObject oldMe = new JsonObject(); oldMe.addProperty("canModerate", true); old.callback.onSuccess(oldMe); assertNull(state.me);
-        JsonObject me = new JsonObject(); me.add("author", JsonNull.INSTANCE); me.addProperty("canModerate", false);
+        JsonObject me = new JsonObject(); me.add("author", JsonNull.INSTANCE); me.addProperty("canModerate", false); me.addProperty("username", "가상 계정 이름");
         source.profiles.get(1).callback.onSuccess(me); assertNotNull(state.me); assertTrue(state.me.get("author").isJsonNull());
+        assertEquals("가상 계정 이름", state.me.get("username").getAsString());
         state.refresh(); assertNotNull(state.me);
     }
     @Test public void accountReplacementPurgesVisibleRowsAndLateProfileAndFeedData() {
@@ -217,6 +286,10 @@ public final class CommunityStateTest {
     private static JsonObject post(long id, String category, boolean mine, boolean saved) {
         JsonObject row = new JsonObject(); row.addProperty("id", id); row.addProperty("category", category); row.addProperty("mine", mine); row.addProperty("saved", saved);
         JsonObject author = new JsonObject(); author.addProperty("id", 3); author.addProperty("nickname", "가상 사용자"); row.add("author", author); return row;
+    }
+    private static JsonObject anonymousPost(long id) {
+        JsonObject row = post(id, "MEAL", false, false); JsonObject author = row.getAsJsonObject("author");
+        author.add("id", JsonNull.INSTANCE); author.addProperty("nickname", "익명"); author.addProperty("anonymous", true); return row;
     }
     private static JsonObject page(boolean more, Long next, JsonObject... posts) {
         JsonObject page = new JsonObject(); JsonArray rows = new JsonArray(); for (JsonObject post : posts) rows.add(post);

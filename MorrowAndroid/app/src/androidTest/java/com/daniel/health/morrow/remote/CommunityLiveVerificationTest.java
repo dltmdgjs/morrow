@@ -31,6 +31,8 @@ import android.view.View;
 import android.view.ViewParent;
 import android.view.ViewGroup;
 import android.widget.ScrollView;
+import android.widget.EditText;
+import android.widget.TextView;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -179,6 +181,7 @@ public final class CommunityLiveVerificationTest {
 
             phase("ACTUAL_COMMUNITY_FEED_REACTIONS_AND_COMMENTS");
             installMemoryGateway(recipient.session);
+            verifyRecipientFeedBeforeUi();
             scenario = ActivityScenario.launch(LiveActivity.class);
             awaitActivity(); clickActivity("nav-community");
             awaitTag("community-post-" + exercisePostId, false);
@@ -363,6 +366,7 @@ public final class CommunityLiveVerificationTest {
             verifyImportsReportsAndBlocks(planId);
             if ("true".equals(InstrumentationRegistry.getArguments().getString("communitySocialVerification")))
                 verifySocialFeaturesInActualUi();
+            verifyAnonymousParticipationWithoutPublicIdentity();
             report.addProperty("allChecksPassedBeforeCleanup", true);
             passed = true;
         } finally {
@@ -424,7 +428,9 @@ public final class CommunityLiveVerificationTest {
             for (String forbidden : new String[]{"email", "memberId", "recordId", "bodyWeight", "currentWeight", "goalWeight", "accessToken", "refreshToken"})
                 assertFalse("Public payload must omit private field " + forbidden, wire.contains("\"" + forbidden + "\""));
             assertFalse(obj(value, "record").has("date"));
-            assertEquals(source.nickname, str(obj(value, "author"), "nickname"));
+            assertEquals("Named publication uses the member name, not the legacy community nickname",
+                    str(source.session.member, "name"), str(obj(value, "author"), "nickname"));
+            assertFalse(bool(obj(value, "author"), "anonymous"));
         }
         JsonObject theft = post("MEAL", "다른 계정의 기록 연결 시도", "FOOD", sourceFood);
         expect(recipient, "POST", member(recipient, "community/posts"), theft, 404);
@@ -565,11 +571,80 @@ public final class CommunityLiveVerificationTest {
     }
 
     private JsonObject createPhotoPost(Account actor, JsonObject body) {
+        body = body.deepCopy();
+        if (!body.has("anonymous")) body.addProperty("anonymous", false);
         byte[] jpeg = generatedJpeg(Color.rgb(236, 244, 232));
         RequestBody multipart = new MultipartBody.Builder().setType(MultipartBody.FORM)
                 .addFormDataPart("data", null, RequestBody.create(body.toString(), JSON))
                 .addFormDataPart("image", "synthetic.jpg", RequestBody.create(jpeg, MediaType.get("image/jpeg"))).build();
         return execute(actor, "POST", member(actor, "community/posts"), multipart, 201).getAsJsonObject();
+    }
+
+    /** Real server aliases: mock rendering tests cannot establish allocation or deletion safety. */
+    private void verifyAnonymousParticipationWithoutPublicIdentity() {
+        phase("ANONYMOUS_POST_AND_STABLE_PER_THREAD_PARTICIPANTS");
+        JsonObject body = json("clientRequestId", UUID.randomUUID().toString(), "category", "QUESTION",
+                "text", "익명 참여 검증용 글입니다.", "anonymous", true);
+        JsonObject ownPost = scoped(recipient, "POST", "community/posts", body);
+        long postId = id(ownPost); recipient.posts.add(postId);
+        assertAnonymous(obj(ownPost, "author"), "익명");
+        assertEquals(postId, id(scoped(recipient, "POST", "community/posts", body)));
+        assertAnonymous(obj(detail(source, postId), "author"), "익명");
+        JsonObject firstBody = json("clientRequestId", UUID.randomUUID().toString(), "text", "첫 참여", "anonymous", true);
+        JsonObject first = scoped(recipient, "POST", "community/posts/" + postId + "/comments", firstBody);
+        recipient.comments.add(id(first)); assertAnonymous(obj(first, "author"), "익명1");
+        assertEquals(id(first), id(scoped(recipient, "POST", "community/posts/" + postId + "/comments", firstBody)));
+        JsonObject second = scoped(source, "POST", "community/posts/" + postId + "/comments",
+                json("clientRequestId", UUID.randomUUID().toString(), "text", "다른 참여자", "anonymous", true));
+        source.comments.add(id(second)); assertAnonymous(obj(second, "author"), "익명2");
+        JsonObject repeated = scoped(recipient, "POST", "community/posts/" + postId + "/comments",
+                json("clientRequestId", UUID.randomUUID().toString(), "text", "같은 참여자의 이어지는 댓글", "anonymous", true));
+        recipient.comments.add(id(repeated)); assertAnonymous(obj(repeated, "author"), "익명1");
+        JsonObject edited = scoped(recipient, "PATCH", "community/comments/" + id(repeated), json("text", "익명 유지 수정"));
+        assertAnonymous(obj(edited, "author"), "익명1");
+        call(recipient, "DELETE", member(recipient, "community/comments/" + id(first)), null, 204);
+        JsonArray onePage = scoped(source, "GET", "community/posts/" + postId + "/comments?size=1", null).getAsJsonArray("comments");
+        assertEquals(1, onePage.size()); assertAnonymous(obj(onePage.get(0).getAsJsonObject(), "author"), "익명1");
+        JsonObject subsequent = scoped(source, "POST", "community/posts/" + postId + "/comments",
+                json("clientRequestId", UUID.randomUUID().toString(), "text", "삭제 후에도 같은 번호", "anonymous", true));
+        source.comments.add(id(subsequent)); assertAnonymous(obj(subsequent, "author"), "익명2");
+
+        clickActivity("nav-community"); segment("community-sections", 0, false);
+        chooseFeedView("ALL"); chooseFeedCategory("ALL");
+        scenario.onActivity(activity -> ((CommunityScreen) activity.findViewById(android.R.id.content)
+                .findViewWithTag("community-screen")).refresh());
+        awaitTag("community-anonymous-post-author-" + postId, false);
+        scenario.onActivity(activity -> {
+            View author = activity.findViewById(android.R.id.content).findViewWithTag("community-anonymous-post-author-" + postId);
+            assertNotNull(author); assertFalse("Anonymous author must not open a public profile", author.isClickable());
+            assertEquals("익명", ((android.widget.TextView) author).getText().toString());
+        });
+        onView(allOf(tag("community-post-text-" + postId), isDescendantOfA(tag("community-feed-scroll")))).perform(scrollTo(), click());
+        awaitTag("community-anonymous-comment-author-" + id(subsequent), false);
+        onView(tag("community-anonymous-comment-author-" + id(subsequent))).check(
+                androidx.test.espresso.assertion.ViewAssertions.matches(withText("익명2")));
+        capture("community-live-anonymous-participation");
+        tap("community-post-back", false, false);
+
+        // Bypass the named-fixture convenience helper: an old client's omitted field is private.
+        JsonObject omitted = json("clientRequestId", UUID.randomUUID().toString(), "category", "QUESTION", "text", "이전 앱 기본 보호");
+        JsonObject compatibility = execute(recipient, "POST", member(recipient, "community/posts"),
+                RequestBody.create(omitted.toString(), JSON), 201).getAsJsonObject();
+        recipient.posts.add(id(compatibility)); assertAnonymous(obj(compatibility, "author"), "익명");
+        JsonObject newThread = scoped(source, "POST", "community/posts/" + id(compatibility) + "/comments",
+                json("clientRequestId", UUID.randomUUID().toString(), "text", "다른 글 첫 번호", "anonymous", true));
+        source.comments.add(id(newThread)); assertAnonymous(obj(newThread, "author"), "익명1");
+        report.addProperty("anonymousPublicIdsMaskedAndOldClientDefaultsPrivate", true);
+        report.addProperty("anonymousAliasesStableAfterRetryEditDeletionAndPaging", true);
+        report.addProperty("anonymousAliasScopeIsOnePostAndActualUiHasNoProfileAction", true);
+    }
+
+    private static void assertAnonymous(JsonObject author, String alias) {
+        assertTrue("Anonymous state must be explicit", bool(author, "anonymous"));
+        assertTrue("No globally linkable author ID may be disclosed", author.has("id") && author.get("id").isJsonNull());
+        assertEquals(alias, str(author, "nickname"));
+        for (String privateField : new String[]{"memberId", "authorId", "profileId", "name", "email"})
+            assertFalse("Anonymous author must omit " + privateField, author.has(privateField));
     }
 
     /** Extension checks share only these disposable accounts, never normal-app health/session data. */
@@ -804,6 +879,57 @@ public final class CommunityLiveVerificationTest {
             }); return ready.get();
         }, "Actual synthetic LiveActivity did not load");
     }
+    private void verifyRecipientFeedBeforeUi() {
+        JsonObject page = scoped(recipient, "GET", "community/posts?category=ALL&view=ALL&size=20", null);
+        JsonObject evidence = new JsonObject(); report.add("preUiRecipientFeed", evidence);
+        evidence.addProperty("directReadSucceeded", true);
+        evidence.addProperty("expectedExercisePostId", exercisePostId);
+        evidence.addProperty("hasMore", bool(page, "hasMore"));
+        evidence.add("rows", diagnosticRows(page.has("posts") && page.get("posts").isJsonArray()
+                ? page.getAsJsonArray("posts") : new JsonArray()));
+        java.util.concurrent.atomic.AtomicReference<JsonObject> gatewayPage = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<ApiError> gatewayFailure = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.CountDownLatch received = new java.util.concurrent.CountDownLatch(1);
+        retrofit2.Call<?> read = HealthGateway.get(context).community().feed("ALL", "ALL", null, 20, new HealthGateway.Callback<JsonObject>() {
+            @Override public void onSuccess(JsonObject value) { gatewayPage.set(value); received.countDown(); }
+            @Override public void onError(ApiError failure) { gatewayFailure.set(failure); received.countDown(); }
+        });
+        boolean gatewayReturned;
+        try { gatewayReturned = received.await(15, TimeUnit.SECONDS); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); gatewayReturned = false; }
+        finally { if (read != null) read.cancel(); }
+        evidence.addProperty("gatewayCallbackReturned", gatewayReturned);
+        evidence.addProperty("gatewaySuccess", gatewayPage.get() != null);
+        if (gatewayFailure.get() != null) evidence.add("gatewayError", json("status", gatewayFailure.get().status, "message", gatewayFailure.get().message));
+        if (gatewayPage.get() != null) evidence.add("gatewayRows", diagnosticRows(gatewayPage.get().has("posts")
+                && gatewayPage.get().get("posts").isJsonArray() ? gatewayPage.get().getAsJsonArray("posts") : new JsonArray()));
+        writeReport();
+        assertTrue("The actual CommunityGateway/Gson feed callback must complete before the UI is mounted", gatewayReturned);
+        assertNotNull("The actual CommunityGateway feed must not reject a directly readable page", gatewayPage.get());
+        JsonObject parsedPage = gatewayPage.get();
+        // Exercise the production parser separately from Activity attachment/navigation.
+        CommunityState parsed = new CommunityState(new CommunityState.Source() {
+            @Override public CommunityState.Cancelable feed(String category, String view, Long beforeId, int size, HealthGateway.Callback<JsonObject> callback) {
+                callback.onSuccess(parsedPage.deepCopy()); return () -> {};
+            }
+            @Override public CommunityState.Cancelable me(HealthGateway.Callback<JsonObject> callback) { return () -> {}; }
+            @Override public BooleanSupplier sessionValidity() { return () -> true; }
+        }, () -> {});
+        parsed.refresh();
+        evidence.addProperty("productionParserError", parsed.error);
+        evidence.addProperty("productionParserRowCount", parsed.posts.size());
+        boolean containsExpected = parsed.posts.stream().anyMatch(value -> id(value) == exercisePostId);
+        evidence.addProperty("productionParserContainsExpectedPost", containsExpected);
+        writeReport();
+        try {
+            assertEquals("The direct recipient response must satisfy the same parser as the UI", "", parsed.error);
+            assertTrue("The first recipient feed page must contain the upcoming UI fixture", containsExpected);
+            JsonObject expected = parsed.posts.stream().filter(value -> id(value) == exercisePostId).findFirst().orElseThrow();
+            assertEquals(sourceAuthorId, id(obj(expected, "author")));
+            assertFalse(bool(obj(expected, "author"), "anonymous"));
+            assertEquals(str(source.session.member, "name"), str(obj(expected, "author"), "nickname"));
+        } finally { parsed.dispose(); }
+    }
     private void clickActivity(String tag) {
         scenario.onActivity(activity -> {
             View view = activity.findViewById(android.R.id.content).findViewWithTag(tag);
@@ -982,13 +1108,97 @@ public final class CommunityLiveVerificationTest {
     }
     private static Matcher<View> tag(String value) { return withTagValue(is((Object) value)); }
     private void awaitTag(String value, boolean dialog) {
-        await(() -> {
-            try {
-                if (dialog) onView(tag(value)).inRoot(isDialog()).check((view, missing) -> { assertNull(missing); assertNotNull(view); });
-                else onView(tag(value)).check((view, missing) -> { assertNull(missing); assertNotNull(view); });
-                return true;
-            } catch (RuntimeException | AssertionError pending) { return false; }
-        }, "Actual control did not appear: " + value);
+        java.util.concurrent.atomic.AtomicReference<String> lastFailure = new java.util.concurrent.atomic.AtomicReference<>("");
+        try {
+            await(() -> {
+                try {
+                    androidx.test.espresso.ViewInteraction control = onView(tag(value));
+                    if (dialog) control = control.inRoot(isDialog());
+                    control.check((view, missing) -> { if (missing != null) throw missing; assertNotNull(view); });
+                    return true;
+                } catch (RuntimeException | AssertionError pending) {
+                    lastFailure.set(pending.getClass().getSimpleName()); return false;
+                }
+            }, "Actual control did not appear: " + value);
+        } catch (AssertionError timeout) {
+            recordControlTimeout(value, dialog, lastFailure.get());
+            throw timeout;
+        }
+    }
+    private void recordControlTimeout(String target, boolean dialog, String matcherFailure) {
+        JsonObject evidence = json("target", target, "dialog", dialog, "matcherFailureType", matcherFailure);
+        report.add("lastControlTimeout", evidence);
+        try {
+            if (scenario != null) scenario.onActivity(activity -> {
+                LiveState live = new ViewModelProvider(activity).get(LiveState.class);
+                evidence.add("activity", json("tab", live.tab, "loading", live.loading, "unauthorized", live.unauthorized,
+                        "profileRequired", live.profileRequired, "memberPresent", live.member != null, "error", live.error));
+                View root = activity.findViewById(android.R.id.content);
+                JsonArray visible = new JsonArray(); collectDiagnosticViews(root, visible); evidence.add("visibleViews", visible);
+                try {
+                    Field screenField = LiveActivity.class.getDeclaredField("communityScreen"); screenField.setAccessible(true);
+                    CommunityScreen screen = (CommunityScreen) screenField.get(activity);
+                    evidence.addProperty("cachedCommunityScreenExists", screen != null);
+                    if (screen == null) return;
+                    evidence.addProperty("cachedCommunityScreenAttached", screen.isAttachedToWindow());
+                    evidence.addProperty("cachedCommunityScreenShown", screen.isShown());
+                    evidence.addProperty("cachedCommunityScreenInContentTree", root.findViewWithTag("community-screen") == screen);
+                    JsonObject flags = new JsonObject();
+                    for (String field : new String[]{"visible", "loaded", "released", "expired", "detailMode", "section"}) {
+                        Field declared = CommunityScreen.class.getDeclaredField(field); declared.setAccessible(true);
+                        Object actual = declared.get(screen);
+                        if (actual instanceof Boolean) flags.addProperty(field, (Boolean) actual);
+                        else if (actual instanceof Number) flags.addProperty(field, (Number) actual);
+                    }
+                    evidence.add("communityFlags", flags);
+                    Field stateField = CommunityScreen.class.getDeclaredField("state"); stateField.setAccessible(true);
+                    CommunityState state = (CommunityState) stateField.get(screen);
+                    evidence.add("communityState", json("loading", state.loading, "loadingMore", state.loadingMore,
+                            "category", state.category, "view", state.view, "error", state.error, "profileError", state.profileError,
+                            "hasMore", state.hasMore, "nextBeforeId", state.nextBeforeId, "mePresent", state.me != null));
+                    JsonArray rows = new JsonArray(); for (JsonObject post : state.posts) rows.add(post);
+                    evidence.add("communityRows", diagnosticRows(rows));
+                    JsonArray cachedViews = new JsonArray(); collectDiagnosticViews(screen, cachedViews);
+                    evidence.add("cachedCommunityVisibleViews", cachedViews);
+                } catch (ReflectiveOperationException | RuntimeException failure) {
+                    evidence.addProperty("stateInspectionFailureType", failure.getClass().getSimpleName());
+                }
+            });
+        } catch (RuntimeException | AssertionError failure) { evidence.addProperty("activityInspectionFailureType", failure.getClass().getSimpleName()); }
+        try { capture("community-live-timeout-" + target.replaceAll("[^A-Za-z0-9_-]", "-") + (dialog ? "-dialog" : "")); }
+        catch (RuntimeException | AssertionError failure) { evidence.addProperty("screenshotFailureType", failure.getClass().getSimpleName()); }
+        try { writeReport(); } catch (RuntimeException | AssertionError ignored) { /* Keep the original timeout as the test failure. */ }
+    }
+    private static JsonArray diagnosticRows(JsonArray rows) {
+        JsonArray safe = new JsonArray();
+        for (JsonElement item : rows) {
+            if (!item.isJsonObject()) { safe.add(json("object", false)); continue; }
+            JsonObject post = item.getAsJsonObject(), row = new JsonObject();
+            for (String field : new String[]{"id", "category"}) if (post.has(field)) row.add(field, post.get(field).deepCopy());
+            JsonObject author = post.has("author") && post.get("author").isJsonObject() ? post.getAsJsonObject("author") : null;
+            row.addProperty("authorPresent", author != null);
+            if (author != null) {
+                if (author.has("id")) row.add("authorPublicId", author.get("id").deepCopy());
+                if (author.has("anonymous")) row.add("anonymous", author.get("anonymous").deepCopy());
+                row.addProperty("authorDisplayNamePresent", author.has("nickname") && !str(author, "nickname").isBlank());
+            }
+            safe.add(row);
+        }
+        return safe;
+    }
+    private static void collectDiagnosticViews(View root, JsonArray rows) {
+        if (root == null || rows.size() >= 180) return;
+        if (root.isShown() && (root.getTag() != null || root instanceof TextView && !(root instanceof EditText))) {
+            JsonObject view = json("class", root.getClass().getSimpleName(), "tag", root.getTag() == null ? null : root.getTag().toString(),
+                    "attached", root.isAttachedToWindow(), "enabled", root.isEnabled());
+            if (root instanceof TextView && !(root instanceof EditText)) {
+                String text = ((TextView) root).getText().toString();
+                view.addProperty("text", text.length() <= 240 ? text : text.substring(0, 240));
+            }
+            rows.add(view);
+        }
+        if (root instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) root).getChildCount(); i++)
+            collectDiagnosticViews(((ViewGroup) root).getChildAt(i), rows);
     }
     private void tap(String value, boolean dialog, boolean scroll) {
         awaitTag(value, dialog);
@@ -1059,6 +1269,11 @@ public final class CommunityLiveVerificationTest {
     private JsonObject scoped(Account actor, String method, String suffix, JsonObject body) { return call(actor, method, member(actor, suffix), body, 200, 201).getAsJsonObject(); }
     private void expect(Account actor, String method, String path, JsonObject body, int... statuses) { call(actor, method, path, body, statuses); }
     private JsonElement call(Account actor, String method, String path, JsonObject body, int... statuses) {
+        // These are synthetic named-publication fixtures. Production UI requests never pass here.
+        if ("POST".equals(method) && body != null && !body.has("anonymous")
+                && path.matches("api/members/[0-9]+/community/(posts|groups/[0-9]+/posts|posts/[0-9]+/comments)")) {
+            body = body.deepCopy(); body.addProperty("anonymous", false);
+        }
         RequestBody payload = "GET".equals(method) || "DELETE".equals(method) ? null : RequestBody.create(body == null ? "{}" : body.toString(), JSON);
         return execute(actor, method, path, payload, statuses);
     }

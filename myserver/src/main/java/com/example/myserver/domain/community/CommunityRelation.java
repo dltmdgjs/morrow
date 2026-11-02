@@ -13,4 +13,6 @@ public class CommunityRelation {
     protected CommunityRelation(){}
     public CommunityRelation(Member member,String kind,Long targetId){this.member=member;this.kind=kind;this.targetId=targetId;}
     public Long getTargetId(){return targetId;}
+    public Long getId(){return id;}
+    public String getKind(){return kind;}
 }
