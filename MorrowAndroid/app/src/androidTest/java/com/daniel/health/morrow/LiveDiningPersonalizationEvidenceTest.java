@@ -93,6 +93,32 @@ public final class LiveDiningPersonalizationEvidenceTest {
         assertTrue("Malformed report values must fail with a safe assertion", rejected);
     }
 
+    @Test public void anEmptyMenuSelectionNeverCountsAsConcreteExplanationSuccess() {
+        JsonObject report = completeCapture().observeGroundedReasons(result(completePersonalization(), "", List.of()));
+        assertTrue("Own aggregates may match even if no useful menu was selected",
+                report.get("ownGoalAndRecordAggregatesMatch").getAsBoolean());
+        assertTrue("No selected relation must not be reported as a concrete explanation pass",
+                !report.get("allSelectedExplanationsMatchOwnRecords").getAsBoolean()
+                        && report.get("verifiedGoalFoodRelationshipCount").getAsInt() == 0);
+        LiveDiningPersonalizationEvidence.assertGroundedSafe(report);
+    }
+
+    @Test public void legacyFactsAreNotMistakenForNewExplanationsAndRawReportFieldsAreRejected() {
+        JsonObject report = completeCapture().observeGroundedReasons(result(completePersonalization(), "",
+                List.of("저장한 하루 목표는 2000 kcal예요. 한 끼의 섭취 제한은 아니에요.")));
+        assertTrue("A raw goal fact alone is not a concrete record-to-menu explanation",
+                report.get("legacyFactsOnlyCount").getAsInt() == 1
+                        && report.get("verifiedExplanationCount").getAsInt() == 0
+                        && !report.get("allSelectedExplanationsMatchOwnRecords").getAsBoolean());
+        String closed = report.toString();
+        assertTrue("The closed result must not contain synthetic private names or raw numeric goals",
+                !closed.contains("synthetic-one") && !closed.contains("synthetic-run") && !closed.contains("2000"));
+        report.addProperty("rawMenuName", "synthetic-private");
+        boolean rejected = false;
+        try { LiveDiningPersonalizationEvidence.assertGroundedSafe(report); } catch (AssertionError expected) { rejected = true; }
+        assertTrue("The new report allowlist must reject even one raw field", rejected);
+    }
+
     private static boolean selected(JsonObject report, String key) {
         return report.getAsJsonObject(key).get("selectedTypeCount").getAsInt() > 0;
     }

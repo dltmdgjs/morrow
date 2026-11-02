@@ -8,6 +8,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.text.Normalizer;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -15,6 +16,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.Collections;
@@ -33,9 +35,9 @@ final class LiveDiningPersonalizationEvidence {
     private static final Set<String> EVIDENCE_IDS = Set.of("SAVED_GOAL", "WEIGHT_LOSS_GOAL",
             "WEIGHT_GAIN_GOAL", "WEIGHT_MAINTAIN_GOAL", "TODAY_FOOD", "RECENT_FOOD",
             "TODAY_EXERCISE", "RECENT_EXERCISE", "C_GOAL", "C_TODAY", "C_RECENT",
-            "C_COMPOSITION", "C_FOODS", "C_EXERCISES", "C_WEIGHT_GOAL");
+            "C_COMPOSITION", "C_FOODS", "C_EXERCISES", "C_WEIGHT_GOAL", "C_PROTEIN_PLAN");
     private static final Set<String> GOAL_IDS = Set.of("SAVED_GOAL", "WEIGHT_LOSS_GOAL",
-            "WEIGHT_GAIN_GOAL", "WEIGHT_MAINTAIN_GOAL", "C_GOAL", "C_WEIGHT_GOAL");
+            "WEIGHT_GAIN_GOAL", "WEIGHT_MAINTAIN_GOAL", "C_GOAL", "C_WEIGHT_GOAL", "C_PROTEIN_PLAN");
     private static final Set<String> FOOD_IDS = Set.of("TODAY_FOOD", "RECENT_FOOD", "C_TODAY",
             "C_RECENT", "C_COMPOSITION", "C_FOODS");
     private static final Set<String> EXERCISE_IDS = Set.of("TODAY_EXERCISE", "RECENT_EXERCISE", "C_EXERCISES");
@@ -55,15 +57,20 @@ final class LiveDiningPersonalizationEvidence {
     private final FoodSummary food;
     private final ExerciseSummary exercise;
     private final Map<String, String> mealEvidence, menuEvidence;
+    private final List<FoodRow> foodRows;
+    private final List<ExerciseRow> exerciseRows;
 
     private LiveDiningPersonalizationEvidence(LocalDate day, Integer goal, String expectedStatus,
             BigDecimal latestWeight, BigDecimal goalWeight, FoodSummary food, ExerciseSummary exercise,
-            Map<String, String> mealEvidence, Map<String, String> menuEvidence) {
+            Map<String, String> mealEvidence, Map<String, String> menuEvidence,
+            List<FoodRow> foodRows, List<ExerciseRow> exerciseRows) {
         this.day = day; this.goal = goal; this.expectedStatus = expectedStatus;
         this.latestWeight = latestWeight; this.goalWeight = goalWeight;
         this.food = food; this.exercise = exercise;
         this.mealEvidence = Collections.unmodifiableMap(new LinkedHashMap<>(mealEvidence));
         this.menuEvidence = Collections.unmodifiableMap(new LinkedHashMap<>(menuEvidence));
+        this.foodRows = Collections.unmodifiableList(new ArrayList<>(foodRows));
+        this.exerciseRows = Collections.unmodifiableList(new ArrayList<>(exerciseRows));
     }
 
     /** Exactly three read-only requests: member profile, seven-day foods and seven-day exercises. */
@@ -96,7 +103,14 @@ final class LiveDiningPersonalizationEvidence {
             ExerciseSummary exercise = ExerciseSummary.of(exerciseRows, day);
             Map<String, String> meal = mealEvidence(goal, latest, target, food, exercise, foodRows, exerciseRows);
             Map<String, String> menu = menuEvidence(goal, latest, target, food, foodRows, exerciseRows);
-            return new LiveDiningPersonalizationEvidence(day, goal, status, latest, target, food, exercise, meal, menu);
+            if ("READY".equals(status)) {
+                BigDecimal proteinPlan = BigDecimal.valueOf(goal).multiply(new BigDecimal("0.20"))
+                        .divide(new BigDecimal("4"), 1, RoundingMode.HALF_UP);
+                menu.put("C_PROTEIN_PLAN", "앱의 하루 단백질 계획 목표는 " + plain(proteinPlan)
+                        + " g이에요. 저장한 열량 목표에서 배분한 참고값이며 의학적 필요량은 아니에요.");
+            }
+            return new LiveDiningPersonalizationEvidence(day, goal, status, latest, target, food, exercise,
+                    meal, menu, foodRows, exerciseRows);
         } catch (RuntimeException invalid) {
             throw new AssertionError("Read-only profile or record response was invalid");
         }
@@ -156,6 +170,151 @@ final class LiveDiningPersonalizationEvidence {
                 exercise.recordedDays == 0 ? "NOT_APPLICABLE_NO_RECORDS" : matches ? "MATCHED" : "MISMATCH", selected, EXERCISE_IDS));
         assertSafe(report);
         return report;
+    }
+
+    /**
+     * Separate closed explanation audit. Raw own-record values and menu text stay in memory.
+     * This independently reconstructs the public renderer's arithmetic from read-only records;
+     * selected evidence alone is not proof of a concrete record-to-menu explanation.
+     */
+    JsonObject observeGroundedReasons(NearbyRestaurantsActivity.PlacesResult result) {
+        JsonObject oldProof = observe(result);
+        boolean context = oldProof.get("savedGoalAndAggregatesMatch").getAsBoolean();
+        JsonObject out = new JsonObject();
+        JsonArray selections = new JsonArray();
+        int verified = 0, goalFood = 0, nameOnly = 0, limited = 0, legacy = 0;
+        int activityContext = 0, activityConcrete = 0;
+        List<NearbyRestaurantsActivity.MenuComparisonRanking> rankings = result == null
+                ? Collections.emptyList() : result.menuPersonalization.rankings;
+        for (NearbyRestaurantsActivity.MenuComparisonRanking ranking : rankings) {
+            NearbyRestaurantsActivity.Menu menu = null;
+            for (NearbyRestaurantsActivity.Place place : result.places) for (NearbyRestaurantsActivity.Menu candidate : place.menus)
+                if (ranking.comparisonRef.equals(candidate.comparisonRef)) { menu = candidate; break; }
+            NearbyRestaurantsActivity.MenuRecommendationExplanation explanation = ranking.explanation;
+            String type = explanation == null ? "LEGACY_FACTS_ONLY" : explanation.type;
+            boolean resolved = menu != null && menu.publicFactsOnly() && !menu.developmentPreview && menu.eligibleComparisonRef();
+            boolean numeric = resolved && "KNOWN".equals(menu.portionStatus) && !menu.portion.isEmpty() && menu.hasPublishedNutrition();
+            boolean condition = false, exact = false, exerciseSelected = false, exerciseMentioned = false;
+            String expected = null;
+            if (explanation == null) legacy++;
+            else if (resolved) {
+                BigDecimal target = goal != null && "READY".equals(expectedStatus)
+                        ? BigDecimal.valueOf(goal).multiply(new BigDecimal("0.20")).divide(new BigDecimal("4"), 1, RoundingMode.HALF_UP) : null;
+                BigDecimal menuProtein = Double.isFinite(menu.protein) ? BigDecimal.valueOf(menu.protein) : null;
+                BigDecimal menuCalories = Double.isFinite(menu.calories) ? BigDecimal.valueOf(menu.calories) : null;
+                if ("PROTEIN_PLAN_PROGRESS".equals(type) || "ACTIVITY_PROTEIN_PLAN".equals(type)) {
+                    boolean active = "ACTIVITY_PROTEIN_PLAN".equals(type);
+                    condition = numeric && food.todayRecorded && food.todayCount > 0 && food.todayProtein != null
+                            && food.todayProtein.signum() >= 0 && target != null && target.signum() > 0
+                            && menuProtein != null && menuProtein.signum() > 0
+                            && food.todayProtein.compareTo(target) < 0
+                            && food.todayProtein.add(menuProtein).compareTo(target) <= 0
+                            && (!active || exercise.todayRecorded && exercise.todayMinutes != null && exercise.todayMinutes.signum() > 0);
+                    if (condition) expected = "단백질 계획 목표와의 간격을 줄일 수 있어 ‘" + explanationText(menu.name)
+                            + "’를 골랐어요. 오늘 기록한 단백질 " + plain(food.todayProtein) + " g은 앱의 하루 계획 목표 "
+                            + plain(target) + " g에 아직 닿지 않았어요. ‘" + explanationText(menu.name)
+                            + "’의 공개 단백질 " + plain(menuProtein) + " g을 더하면 기록 합계가 "
+                            + plain(food.todayProtein.add(menuProtein)) + " g이 돼요.";
+                    exerciseSelected = active && ranking.reasons.contains(menuEvidence.get("C_EXERCISES"));
+                    exerciseMentioned = exerciseRows.stream().filter(row -> row.date.equals(day) && row.duration > 0)
+                            .anyMatch(row -> explanation.summary.contains(explanationText(row.name))
+                                    && (explanation.summary.contains(row.duration + "분") || explanation.summary.contains(row.duration + " 분")));
+                } else if ("CALORIE_PLAN_FIT".equals(type)) {
+                    condition = numeric && food.todayRecorded && food.todayCount > 0 && food.todayCalories != null
+                            && food.todayCalories.signum() >= 0 && goal != null && goal > 0
+                            && menuCalories != null && menuCalories.signum() > 0
+                            && food.todayCalories.compareTo(BigDecimal.valueOf(goal)) < 0
+                            && food.todayCalories.add(menuCalories).compareTo(BigDecimal.valueOf(goal)) <= 0;
+                    if (condition) expected = "기록한 섭취량에 더해도 저장한 하루 목표 안에서 비교할 수 있어 ‘" + explanationText(menu.name)
+                            + "’를 골랐어요. 오늘 기록 " + plain(food.todayCalories) + " kcal에 공개 열량 " + plain(menuCalories)
+                            + " kcal를 더한 기록 합계는 " + plain(food.todayCalories.add(menuCalories)) + " kcal로 저장한 하루 목표 "
+                            + goal + " kcal 안에 있어요.";
+                } else if ("NAME_VARIETY".equals(type)) {
+                    final String menuName = menu.name;
+                    List<FoodRow> examined = foodRows.stream().sorted(FoodRow.ORDER).limit(20).collect(Collectors.toList());
+                    String previous = examined.stream().map(row -> row.name).filter(name -> !normalizedName(name).isEmpty()).findFirst().orElse(null);
+                    condition = previous != null && examined.stream().noneMatch(row -> normalizedName(row.name).equals(normalizedName(menuName)));
+                    if (condition) expected = "살펴본 음식 기록의 ‘" + explanationText(previous) + "’와 이름이 다른 ‘"
+                            + explanationText(menu.name) + "’를 제안해요. 같은 이름의 메뉴를 다시 고르는 대신 다른 메뉴를 살펴볼 수 있는 대안이에요.";
+                } else if ("INFORMATION_LIMITED".equals(type)) {
+                    condition = true;
+                    expected = "‘" + explanationText(menu.name)
+                            + "’의 확인된 정보는 살펴볼 수 있지만, 현재 기록과 공개 정보만으로 이 메뉴를 더 추천할 구체적인 비교 근거는 부족해요.";
+                }
+                exact = context && condition && expected != null && expected.equals(explanation.summary);
+                if (exact) {
+                    verified++;
+                    if ("NAME_VARIETY".equals(type)) nameOnly++;
+                    else if ("INFORMATION_LIMITED".equals(type)) limited++;
+                    else goalFood++;
+                }
+                if (context && condition && exerciseSelected) activityContext++;
+                if (context && condition && exerciseMentioned) activityConcrete++;
+            }
+            JsonObject item = new JsonObject();
+            item.addProperty("selectionIndex", selections.size()); item.addProperty("type", type);
+            item.addProperty("officialMenuResolved", resolved); item.addProperty("recordAndMenuConditionsMatch", context && condition);
+            item.addProperty("exactOwnRecordExplanationMatches", exact);
+            item.addProperty("exerciseContextActuallySelected", context && exerciseSelected);
+            item.addProperty("exerciseNameAndDurationInVisibleSummary", context && exerciseMentioned);
+            selections.add(item);
+        }
+        out.addProperty("ownGoalAndRecordAggregatesMatch", context);
+        out.addProperty("todayFoodAvailable", food.todayRecorded);
+        out.addProperty("todayExerciseAvailable", exercise.todayRecorded);
+        out.addProperty("recentFoodRecordedDays", food.recordedDays);
+        out.addProperty("selectedMenuCount", rankings.size());
+        out.addProperty("verifiedExplanationCount", verified);
+        out.addProperty("verifiedGoalFoodRelationshipCount", goalFood);
+        out.addProperty("verifiedMenuNameAlternativeCount", nameOnly);
+        out.addProperty("honestInformationLimitedCount", limited);
+        out.addProperty("legacyFactsOnlyCount", legacy);
+        out.addProperty("exerciseContextSelectedCount", activityContext);
+        out.addProperty("concreteExerciseSummaryCount", activityConcrete);
+        out.addProperty("allSelectedExplanationsMatchOwnRecords", context && !rankings.isEmpty() && legacy == 0 && verified == rankings.size());
+        out.add("selections", selections);
+        assertGroundedSafe(out);
+        return out;
+    }
+
+    /** The new explanation report is separately allowlisted; the legacy report contract is unchanged. */
+    static void assertGroundedSafe(JsonObject report) {
+        try {
+            Set<String> booleanKeys = Set.of("ownGoalAndRecordAggregatesMatch", "todayFoodAvailable", "todayExerciseAvailable",
+                    "allSelectedExplanationsMatchOwnRecords");
+            Set<String> countKeys = Set.of("recentFoodRecordedDays", "selectedMenuCount", "verifiedExplanationCount",
+                    "verifiedGoalFoodRelationshipCount", "verifiedMenuNameAlternativeCount", "honestInformationLimitedCount",
+                    "legacyFactsOnlyCount", "exerciseContextSelectedCount", "concreteExerciseSummaryCount");
+            Set<String> expected = new HashSet<>(booleanKeys); expected.addAll(countKeys); expected.add("selections");
+            if (report == null || !report.keySet().equals(expected)) unsafe();
+            for (String key : booleanKeys) if (!isBoolean(report.get(key))) unsafe();
+            for (String key : countKeys) {
+                if (!isNumber(report.get(key)) || report.get(key).getAsDouble() != report.get(key).getAsInt()
+                        || report.get(key).getAsInt() < 0 || report.get(key).getAsInt() > 7) unsafe();
+            }
+            JsonArray rows = report.getAsJsonArray("selections");
+            if (rows == null || rows.size() > 3 || rows.size() != report.get("selectedMenuCount").getAsInt()) unsafe();
+            Set<String> rowKeys = Set.of("selectionIndex", "type", "officialMenuResolved", "recordAndMenuConditionsMatch",
+                    "exactOwnRecordExplanationMatches", "exerciseContextActuallySelected", "exerciseNameAndDurationInVisibleSummary");
+            Set<String> types = Set.of("LEGACY_FACTS_ONLY", "PROTEIN_PLAN_PROGRESS", "ACTIVITY_PROTEIN_PLAN",
+                    "CALORIE_PLAN_FIT", "NAME_VARIETY", "INFORMATION_LIMITED", "PROTEIN_ENERGY_TRADEOFF");
+            for (int index = 0; index < rows.size(); index++) {
+                JsonObject row = rows.get(index).getAsJsonObject();
+                if (!row.keySet().equals(rowKeys) || !types.contains(text(row, "type"))
+                        || !isNumber(row.get("selectionIndex")) || row.get("selectionIndex").getAsInt() != index) unsafe();
+                for (String key : rowKeys) if (!"selectionIndex".equals(key) && !"type".equals(key)
+                        && !isBoolean(row.get(key))) unsafe();
+            }
+        } catch (RuntimeException invalid) { unsafe(); }
+    }
+
+    private static String explanationText(String value) {
+        String cleaned = value == null ? "" : value.replaceAll("[\\p{Cc}\\p{Cf}]", " ").replaceAll("\\s+", " ").strip();
+        return cleaned.codePointCount(0, cleaned.length()) <= 80 ? cleaned
+                : cleaned.substring(0, cleaned.offsetByCodePoints(0, 79)) + "…";
+    }
+    private static String normalizedName(String value) {
+        return value == null ? "" : Normalizer.normalize(value, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
     }
 
     private Selected selected(NearbyRestaurantsActivity.PlacesResult result) {

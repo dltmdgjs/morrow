@@ -394,6 +394,11 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 for (String limitation : meal.limitations) message.append("\n\n• ").append(limitation);
                 if (menuReady) for (MenuComparisonRanking selection : state.result.menuPersonalization.rankings) {
                     message.append("\n\n").append(selection.priorityLabel());
+                    if (selection.explanation != null) {
+                        message.append("\n이 메뉴를 고른 이유\n").append(selection.explanation.summary);
+                        for (String tradeoff : selection.explanation.tradeoffs) message.append("\n• ").append(tradeoff);
+                        message.append("\n비교에 사용한 사실");
+                    }
                     for (String reason : selection.reasons) message.append("\n• ").append(reason);
                     for (String limitation : selection.limitations) message.append("\n• ").append(limitation);
                 }
@@ -838,7 +843,11 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 : "출처에서 확인한 메뉴가 있어 주문할 때 참고할 수 있어요.", 12, INK, false), 6);
         else for (int i = 0; i < Math.min(2, reasons.size()); i++) {
             TextView preview = text(this, "• " + reasons.get(i), 12, INK, false);
-            preview.setMaxLines(3); preview.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            // A selected menu's first reason describes the record-to-menu relationship.
+            // Do not hide its conclusion behind the former three-line facts preview.
+            if (!"RECORD_MENU_GUIDANCE".equals(place.recommendationBasis) || i != 0) {
+                preview.setMaxLines(3); preview.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            }
             add(reason, preview, 6);
         }
         if (!reasons.isEmpty() || !place.menuGuide.isEmpty()) add(reason, button(this, "추천 이유 더 보기", false, () -> {
@@ -962,10 +971,25 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 basis.setTag(tagPrefix + "basis-note");
                 add(annotation, basis, 5);
             }
-            for (int index = 0; index < Math.min(3, comparison.reasons.size()); index++) {
-                TextView reason = text(this, comparison.reasons.get(index), 12, INK, false);
-                reason.setTag(tagPrefix + "reason"); reason.setMaxLines(3);
-                reason.setEllipsize(android.text.TextUtils.TruncateAt.END); add(annotation, reason, 6);
+            if (comparison.explanation != null) {
+                LinearLayout why = column(this);
+                why.setTag(tagPrefix + "explanation");
+                why.addView(text(this, "이 메뉴를 고른 이유", 11, BLUE, true));
+                TextView summary = text(this, comparison.explanation.summary, 13, INK, false);
+                summary.setTag(tagPrefix + "reason");
+                add(why, summary, 5);
+                if (!comparison.explanation.tradeoffs.isEmpty()) {
+                    TextView tradeoff = text(this, comparison.explanation.tradeoffs.get(0), 11, MUTED, false);
+                    tradeoff.setTag(tagPrefix + "tradeoff");
+                    add(why, tradeoff, 5);
+                }
+                add(annotation, why, 9);
+            } else {
+                for (int index = 0; index < Math.min(3, comparison.reasons.size()); index++) {
+                    TextView reason = text(this, comparison.reasons.get(index), 12, INK, false);
+                    reason.setTag(tagPrefix + "reason"); reason.setMaxLines(3);
+                    reason.setEllipsize(android.text.TextUtils.TruncateAt.END); add(annotation, reason, 6);
+                }
             }
             if (!comparison.limitations.isEmpty()) {
                 TextView limitation = text(this, comparison.limitations.get(0), 11, MUTED, false);
@@ -978,6 +1002,11 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 details.setTag(tagPrefix + "details"); details.setMinimumHeight(dp(this, 44)); details.setGravity(Gravity.CENTER_VERTICAL);
                 details.setFocusable(true); details.setOnClickListener(view -> {
                     StringBuilder message = new StringBuilder();
+                    if (selected.explanation != null) {
+                        message.append("이 메뉴를 고른 이유\n").append(selected.explanation.summary).append("\n\n");
+                        for (String tradeoff : selected.explanation.tradeoffs) message.append("• ").append(tradeoff).append("\n\n");
+                        message.append("비교에 사용한 사실\n");
+                    }
                     for (String reason : selected.reasons) message.append("• ").append(reason).append("\n\n");
                     for (String limitation : selected.limitations) message.append("• ").append(limitation).append("\n\n");
                     ConfirmSheet.info(this, "메뉴 비교 · " + menu.name, message.toString().trim(), "확인");
@@ -1532,6 +1561,9 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         static PlacesResult empty() { return new PlacesResult("", Collections.emptyList()); }
         String mealSummary() {
+            if ("COMPARED".equals(menuPersonalization.status) && !menuPersonalization.rankings.isEmpty()
+                    && menuPersonalization.rankings.get(0).explanation != null)
+                return menuPersonalization.rankings.get(0).explanation.summary;
             if (mealGuidance.ready()) return mealGuidance.displaySummary();
             if ("COMPARED".equals(menuPersonalization.status) && !menuPersonalization.rankings.isEmpty()
                     && !menuPersonalization.rankings.get(0).reasons.isEmpty())
@@ -1916,7 +1948,8 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 List<String> reasons = comparisonLines(data, "reasons", true, 5);
                 List<String> limitations = comparisonLines(data, "limitations", false, 3);
                 if (reasons == null || limitations == null) return empty();
-                rankings.add(new MenuComparisonRanking(ref, rankings.size() + 1, basis, reasons, limitations));
+                rankings.add(new MenuComparisonRanking(ref, rankings.size() + 1, basis, reasons, limitations,
+                        MenuRecommendationExplanation.parse(data.get("explanation"))));
             }
             if (rankings.size() > compared) return empty();
             return new MenuComparisonResult(status, input, compared, rankings);
@@ -1942,16 +1975,56 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         final String comparisonRef, comparisonBasis;
         final int priority;
         final List<String> reasons, limitations;
+        final MenuRecommendationExplanation explanation;
         MenuComparisonRanking(String ref, int priority, List<String> reasons, List<String> limitations) {
             this(ref, priority, "", reasons, limitations);
         }
         MenuComparisonRanking(String ref, int priority, String basis, List<String> reasons, List<String> limitations) {
+            this(ref, priority, basis, reasons, limitations, null);
+        }
+        MenuComparisonRanking(String ref, int priority, String basis, List<String> reasons, List<String> limitations,
+                              MenuRecommendationExplanation explanation) {
             this.comparisonRef = ref; this.priority = priority; this.comparisonBasis = basis;
             this.reasons = Collections.unmodifiableList(new ArrayList<>(reasons));
             this.limitations = Collections.unmodifiableList(new ArrayList<>(limitations));
+            this.explanation = explanation;
         }
         String priorityLabel() { return ("MENU_NAME".equals(comparisonBasis) ? "메뉴명 기준 참고" : "내 기록 비교") + " · " + priority + "순위"; }
         String personalizationLabel() { return ("MENU_NAME".equals(comparisonBasis) ? "메뉴명 참고" : "기록 기반 추천") + " · " + priority + "순위"; }
+    }
+
+    /** Optional server-owned relationship explanation; invalid additions retain legacy facts. */
+    static final class MenuRecommendationExplanation {
+        private static final Set<String> TYPES = new LinkedHashSet<>(java.util.Arrays.asList(
+                "PROTEIN_PLAN_PROGRESS", "ACTIVITY_PROTEIN_PLAN", "CALORIE_PLAN_FIT", "NAME_VARIETY",
+                "PROTEIN_ENERGY_TRADEOFF", "INFORMATION_LIMITED"));
+        final String type, summary;
+        final List<String> tradeoffs;
+        private MenuRecommendationExplanation(String type, String summary, List<String> tradeoffs) {
+            this.type = type; this.summary = summary;
+            this.tradeoffs = Collections.unmodifiableList(new ArrayList<>(tradeoffs));
+        }
+        static MenuRecommendationExplanation parse(JsonElement supplied) {
+            if (supplied == null || !supplied.isJsonObject()) return null;
+            JsonObject data = supplied.getAsJsonObject();
+            String type = line(data.get("type"), 80), summary = line(data.get("summary"), 500);
+            if (type == null || !TYPES.contains(type) || summary == null) return null;
+            JsonElement values = data.get("tradeoffs");
+            if (values == null || !values.isJsonArray() || values.getAsJsonArray().size() > 3) return null;
+            List<String> tradeoffs = new ArrayList<>();
+            for (JsonElement value : values.getAsJsonArray()) {
+                String tradeoff = line(value, 300);
+                if (tradeoff == null) return null;
+                tradeoffs.add(tradeoff);
+            }
+            return new MenuRecommendationExplanation(type, summary, tradeoffs);
+        }
+        private static String line(JsonElement supplied, int maximum) {
+            if (supplied == null || !supplied.isJsonPrimitive() || !supplied.getAsJsonPrimitive().isString()) return null;
+            String value = supplied.getAsString().trim();
+            return value.isEmpty() || value.length() > maximum
+                    || value.chars().anyMatch(character -> Character.isISOControl(character) && character != '\n') ? null : value;
+        }
     }
 
     static final class Menu {

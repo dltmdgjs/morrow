@@ -95,7 +95,7 @@ public class DiningRecommendationRanker {
                     card.types(), card.typeHints(), "AVAILABLE", card.menuGuide(),
                     selectedMenus.stream().limit(3).map(DiningRecommendationRanker::discoveryMenu).toList(),
                     card.rating(), card.userRatingCount(), card.photos(), "RECORD_MENU_GUIDANCE",
-                    selection.reasons(), "RECORD_MENU_GUIDANCE", card.orderingTips()));
+                    recommendationExplanation(selection), "RECORD_MENU_GUIDANCE", card.orderingTips()));
         }
         if (promoted.isEmpty()) return withComparison(rankWithMealGuidance(places, context, guidance),
                 MenuComparisonResponse.empty("NO_ELIGIBLE_MENUS", comparison.inputMenuCount()));
@@ -123,6 +123,14 @@ public class DiningRecommendationRanker {
     private static NearbyRecommendationsResponse withComparison(NearbyRecommendationsResponse response, MenuComparisonResponse comparison) {
         return new NearbyRecommendationsResponse(response.provider(), response.attribution(), response.ranking(), response.personalization(),
                 response.restaurants(), response.policy(), response.mealGuidance(), comparison);
+    }
+
+    private static List<String> recommendationExplanation(MenuComparisonResponse.Ranking selection) {
+        if (selection.explanation() == null) return selection.reasons();
+        var reasons = new ArrayList<String>();
+        reasons.add(selection.explanation().summary());
+        reasons.addAll(selection.explanation().tradeoffs());
+        return List.copyOf(reasons);
     }
 
     private static RestaurantRecommendation refreshDiscoveryCard(RestaurantRecommendation card, List<Entry> current) {

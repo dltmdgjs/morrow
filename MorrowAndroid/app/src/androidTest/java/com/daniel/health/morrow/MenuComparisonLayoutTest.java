@@ -43,6 +43,7 @@ import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.ViewMatchers.*;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.allOf;
 import static org.junit.Assert.*;
 
 /**
@@ -160,6 +161,112 @@ public final class MenuComparisonLayoutTest {
                 assertTrue(Double.isNaN(value.result.places.get(1).menus.get(0).carbohydrate));
             });
             assertReadable("화면 검증용 공식 메뉴 2 · 실제 추천 아님");
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    @Test public void relationalWhyIsReadableFirstAndExactFactsRemainInTheDetails() {
+        String summary = "공개 단백질 정보를 식사 기록과 함께 비교한 화면 검증용 설명입니다. "
+                + "숫자를 나열하는 대신 어떤 식사 선택에 참고할 수 있는지 설명합니다. "
+                + "이 문장이 여러 줄로 보이더라도 마지막 결론까지 생략되지 않는지 확인합니다. "
+                + "현재 화면은 합성 자료이며 실제 추천이나 건강 조언이 아닙니다.";
+        JsonObject data = fixture(false, true), automatic = comparison();
+        for (com.google.gson.JsonElement item : automatic.getAsJsonArray("rankings")) {
+            JsonObject selection = item.getAsJsonObject(); selection.addProperty("comparisonBasis", "NUTRITION");
+            selection.add("explanation", explanation("PROTEIN_PLAN_PROGRESS", summary));
+        }
+        data.add("menuPersonalization", automatic);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            host.onActivity(activity -> {
+                NearbyRestaurantsActivity.NearbyState value = state(activity);
+                assertEquals("COMPARED", value.result.menuPersonalization.status);
+                assertEquals(summary, value.result.mealSummary());
+                View root = activity.getWindow().getDecorView();
+                assertNotNull(findTag(root, "menu-personalization-explanation"));
+                assertNotNull(findTag(root, "menu-personalization-reason"));
+                assertNotNull(findText(root, "이 메뉴를 고른 이유"));
+                assertNotNull(findText(root, "검증용 한계 1 · 실제 건강 조언 아님"));
+                assertNull(findText(root, "검증용 한계 2 · 실제 건강 조언 아님"));
+                assertNull(findText(root, "화면 검증용 선택 이유 · 실제 건강 조언 아님"));
+                assertNotNull(findText(root, "열량 450.5 kcal"));
+                assertNotNull(findText(root, "탄수화물 미확인 · 단백질 25.5 g · 지방 미확인"));
+                SurfaceSnapshot surface = new SurfaceSnapshot(activity);
+                value.emitAi(); surface.assertUnchanged(activity);
+            });
+            onView(allOf(withTagValue(is((Object) "menu-personalization-reason")), withText(summary)))
+                    .perform(scrollTo()).check(matches(isDisplayed())).check((view, missing) -> {
+                        if (missing != null) throw missing;
+                        TextView text = (TextView) view; assertNotNull(text.getLayout());
+                        assertTrue("Fixture must exercise the old three-line cutoff", text.getLayout().getLineCount() > 3);
+                        for (int line = 0; line < text.getLayout().getLineCount(); line++)
+                            assertEquals("Relationship conclusion must remain readable", 0, text.getLayout().getEllipsisCount(line));
+                    });
+            onView(withTagValue(is((Object) "menu-personalization-details"))).perform(scrollTo(), click());
+            for (String expected : new String[]{"이 메뉴를 고른 이유", "비교에 사용한 사실", "공식 영양 근거 4",
+                    "검증용 한계 2", "<b>서버 문자열은 문자 그대로 표시</b>"})
+                onView(withText(containsString(expected))).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    @Test public void manualNameOnlyWhyStaysPlainAndDoesNotTurnUnknownValuesIntoZero() {
+        String summary = "<b>확인된 메뉴명을 최근 기록과 대조한 화면 설명</b> · 실제 추천 아님";
+        JsonObject data = fixture(false, true);
+        for (com.google.gson.JsonElement item : data.getAsJsonArray("restaurants")) {
+            JsonObject menu = item.getAsJsonObject().getAsJsonArray("recommendedMenus").get(0).getAsJsonObject();
+            menu.addProperty("portionStatus", "UNKNOWN"); menu.add("portion", com.google.gson.JsonNull.INSTANCE);
+            menu.addProperty("nutritionStatus", "UNAVAILABLE");
+            for (String key : new String[]{"calories", "carbohydrate", "protein", "fat"}) menu.add(key, com.google.gson.JsonNull.INSTANCE);
+        }
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            host.onActivity(activity -> {
+                NearbyRestaurantsActivity.NearbyState value = state(activity);
+                JsonObject comparison = comparison();
+                for (com.google.gson.JsonElement item : comparison.getAsJsonArray("rankings")) {
+                    JsonObject selection = item.getAsJsonObject(); selection.addProperty("comparisonBasis", "MENU_NAME");
+                    selection.add("explanation", explanation("NAME_VARIETY", summary));
+                }
+                SurfaceSnapshot surface = new SurfaceSnapshot(activity);
+                value.aiResult = NearbyRestaurantsActivity.MenuComparisonResult.parse(comparison, value.comparisonRefs());
+                assertEquals("COMPARED", value.aiResult.status);
+                value.aiStage = NearbyRestaurantsActivity.AiStage.COMPARED; value.emitAi(); surface.assertUnchanged(activity);
+                View root = activity.getWindow().getDecorView();
+                assertNotNull(findTag(root, "menu-comparison-explanation"));
+                assertNotNull(findText(root, summary));
+                assertNotNull(findTag(root, "menu-comparison-basis-note"));
+                assertNotNull(findText(root, "분량 미공개"));
+                assertNotNull(findText(root, "영양 정보 미공개 · 메뉴명 참고"));
+                assertNull(findText(root, "열량 0 kcal"));
+                assertTrue(Double.isNaN(value.result.places.get(0).menus.get(0).protein));
+                assertEquals("fixture-first", value.selected.placeId);
+            });
+            onView(withTagValue(is((Object) "menu-comparison-details"))).perform(scrollTo(), click());
+            onView(withText(containsString(summary))).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText(containsString("공식 영양 근거 4"))).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    @Test public void malformedOptionalWhyKeepsLegacyFactsAndExistingMenuDetails() {
+        JsonObject data = fixture(false, true), automatic = comparison();
+        for (com.google.gson.JsonElement item : automatic.getAsJsonArray("rankings")) {
+            JsonObject selection = item.getAsJsonObject(); selection.addProperty("comparisonBasis", "NUTRITION");
+            JsonObject malformed = explanation("UNKNOWN_FUTURE_TYPE", "검수하지 않은 설명");
+            selection.add("explanation", malformed);
+        }
+        data.add("menuPersonalization", automatic);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            host.onActivity(activity -> {
+                assertEquals("COMPARED", state(activity).result.menuPersonalization.status);
+                View root = activity.getWindow().getDecorView();
+                assertNull(findTag(root, "menu-personalization-explanation"));
+                assertNotNull(findTag(root, "menu-personalization-reason"));
+                assertNotNull(findText(root, "화면 검증용 선택 이유 · 실제 건강 조언 아님"));
+                assertNull(findText(root, "검수하지 않은 설명"));
+                assertNotNull(findTag(root, "menu-personalization-details"));
+            });
             assertNoLocationOrProviderRequest(host);
         }
     }
@@ -506,6 +613,12 @@ public final class MenuComparisonLayoutTest {
             selection.add("limitations", limitations); rankings.add(selection);
         }
         result.add("rankings", rankings); return result;
+    }
+    private static JsonObject explanation(String type, String summary) {
+        JsonObject result = new JsonObject(); result.addProperty("type", type); result.addProperty("summary", summary);
+        JsonArray tradeoffs = new JsonArray();
+        tradeoffs.add("검증용 한계 1 · 실제 건강 조언 아님"); tradeoffs.add("검증용 한계 2 · 실제 건강 조언 아님");
+        result.add("tradeoffs", tradeoffs); return result;
     }
     private static String ref(int id) { return String.format(Locale.ROOT, "%064x", id); }
     private static View findTag(View root, String tag) { return find(root, view -> tag.equals(view.getTag())); }
