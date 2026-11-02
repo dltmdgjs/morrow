@@ -90,7 +90,7 @@ public final class RichDiningLayoutTest {
         if (consentContext != null) assertTrue(new NearbyLocationConsent(consentContext).revoke());
     }
 
-    @Test public void photoCreditsRatingAndActualReasonsRenderWithoutFetchingOrInventingMissingFacts() throws Exception {
+    @Test public void photoCreditsRatingAndOfficialMenusRenderWithoutRedundantRestaurantReasons() throws Exception {
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState state = new ViewModelProvider(activity).get(NearbyRestaurantsActivity.NearbyState.class);
@@ -102,7 +102,10 @@ public final class RichDiningLayoutTest {
             readable("사진 제공 · 검증용 사진 제공자");
             readable("★ 4.7 · Google 리뷰 127개");
             readable("목표·기록 참고 메뉴");
-            readable("• 검증용 이유: 출처에 있는 1회 분량과 입력한 목표를 비교한 예시입니다.");
+            // Legacy restaurant-level reasons are not a second recommendation panel.
+            // Verified menu facts and menu-specific explanations remain the result surface.
+            onView(withText("• 검증용 이유: 출처에 있는 1회 분량과 입력한 목표를 비교한 예시입니다."))
+                    .check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
             readable("열량 630 kcal");
             navigateCard("다음 식당", "2 / 2");
             readable("평점 정보 없음 · 리뷰 수 미확인");

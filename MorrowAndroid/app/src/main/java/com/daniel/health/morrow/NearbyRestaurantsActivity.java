@@ -110,8 +110,6 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     private ActionButton mapRetry;
     private final List<RestaurantPhotoPanel> photoPanels = new ArrayList<>();
     private final ExecutorService photoDecoder = Executors.newFixedThreadPool(2);
-    private ActionButton menuComparisonButton;
-    private LinearLayout menuComparisonSection;
     private final List<MenuAnnotationPanel> menuAnnotations = new ArrayList<>();
     private boolean diningConsentPending;
 
@@ -150,7 +148,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         attributionFooter.setBackgroundColor(Color.WHITE);
         screen.root.addView(attributionFooter, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         state.changed.observe(this, ignored -> render());
-        state.aiChanged.observe(this, ignored -> refreshMenuComparison());
+        state.aiChanged.observe(this, ignored -> refreshMenuAnnotations());
     }
 
     private void render() {
@@ -166,8 +164,6 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             ((ViewGroup) mapView.getParent()).removeView(mapView);
         mapSection = cardSection = null;
         cardPosition = null; previousRestaurant = nextRestaurant = null;
-        menuComparisonButton = null;
-        menuComparisonSection = null;
         mapContainer = null; mapStatus = null; mapRetry = null;
         LinearLayout page = screen.content; page.removeAllViews();
         boolean hasCards = state.stage == Stage.RESULTS && !state.result.places.isEmpty();
@@ -253,7 +249,6 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 mapSection.setTag("restaurant-map-section");
                 add(page, mapSection, 0);
                 renderMap(mapSection);
-                renderMenuComparison(page);
                 renderRestaurantCards(page);
             }
             renderPersonalization(page);
@@ -522,91 +517,16 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         if (stopped && state != null && state.stage == Stage.LOCATING) { state.stage = Stage.STOPPED; state.emit(); }
     }
 
-    private void renderMenuComparison(LinearLayout page) {
-        // Manual comparison remains available only where verified menu references exist.
-        // Missing menus are ordinary discovery, not a disabled/error surface.
-        if (state.comparisonRefs().isEmpty()) return;
-        LinearLayout section = column(this);
-        menuComparisonSection = section;
-        section.setTag("restaurant-menu-comparison-section");
-        section.setPadding(dp(this, 14), dp(this, 12), dp(this, 14), dp(this, 12));
-        section.setBackground(round(this, WHITE, 16, LINE));
-        fillMenuComparisonSection(section);
-        add(page, section, 14);
-    }
-
     /** AI-only updates must not recreate photo panels, cards, the radius control or Maps. */
-    private void refreshMenuComparison() {
+    private void refreshMenuAnnotations() {
         if (screen == null || isFinishing() || isDestroyed()) return;
-        if (menuComparisonSection == null || state.stage != Stage.RESULTS) return;
+        if (state.stage != Stage.RESULTS) return;
         int oldY = screen.scroll.getScrollY();
-        menuComparisonSection.removeAllViews();
-        fillMenuComparisonSection(menuComparisonSection);
         for (MenuAnnotationPanel annotation : new ArrayList<>(menuAnnotations))
             renderMenuAnnotations(annotation.view, annotation.menu);
         screen.scroll.post(() -> {
             if (!isFinishing() && !isDestroyed()) screen.scroll.scrollTo(0, oldY);
         });
-    }
-
-    private void fillMenuComparisonSection(LinearLayout section) {
-        section.addView(text(this, "내 기록으로 메뉴 비교", 14, INK, true));
-        List<String> refs = state.comparisonRefs();
-        String message;
-        if (refs.isEmpty()) message = state.unavailableComparisonMessage();
-        else switch (state.aiStage) {
-            case CONSENT: message = "전송 내용을 확인한 뒤 선택해 주세요. 동의하지 않아도 검색할 수 있어요."; break;
-            case COMPARING: message = "목표와 식사 기록을 참고해 메뉴를 비교하고 있어요…"; break;
-            case COMPARED: message = "메뉴 " + state.aiResult.comparedMenuCount + "개를 비교했어요. 선택된 메뉴의 순위와 이유를 카드에서 확인해 주세요."; break;
-            case NO_USEFUL_SELECTION: message = "현재 기록만으로 특정 메뉴를 고르기 어려워요. 공개 메뉴를 둘러보세요."; break;
-            case NO_ELIGIBLE_MENUS: message = "연결된 메뉴 자료를 지금 비교에 사용할 수 없어요. 메뉴 출처를 확인하거나 식당을 다시 검색해 주세요."; break;
-            case REVIEW_REQUIRED: message = "저장한 목표와 식사 기록을 먼저 확인해 주세요. 식당 검색과 메뉴 정보는 그대로 이용할 수 있어요."; break;
-            case UNAVAILABLE: message = "지금은 메뉴를 비교할 수 없어요. 식당 검색과 공식 메뉴 정보는 계속 이용할 수 있어요."; break;
-            case ERROR: message = state.aiError; break;
-            case STOPPED: message = "메뉴 비교를 중단했어요. 원할 때 다시 눌러 비교할 수 있어요."; break;
-            default: message = "NO_USEFUL_SELECTION".equals(state.result.menuPersonalization.status)
-                    ? "현재 기록만으로 특정 메뉴를 고르기 어려워요. 공개 메뉴를 둘러보세요."
-                    : "COMPARED".equals(state.result.menuPersonalization.status)
-                    ? "이번 검색의 추천 메뉴는 이미 목표와 식사·운동 기록을 참고해 골랐어요. 필요하면 메뉴만 다시 비교할 수 있어요."
-                    : refs.size() + "개의 공식 메뉴를 목표와 식사 기록으로 비교해요. 식당 순서는 바뀌지 않아요.";
-        }
-        TextView status = text(this, message, 12, MUTED, false);
-        status.setTag("restaurant-menu-comparison-status");
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        add(section, status, 7);
-        if (!api.hasMenuComparisonConsent()) {
-            TextView settings = text(this, "기록 활용 설정", 12, BLUE, true);
-            settings.setTag("restaurant-menu-comparison-enable"); settings.setMinimumHeight(dp(this, 44));
-            settings.setGravity(Gravity.CENTER_VERTICAL); settings.setFocusable(true);
-            settings.setOnClickListener(view -> showMenuComparisonSettings()); add(section, settings, 2);
-        }
-        menuComparisonButton = button(this, state.aiStage == AiStage.COMPARING ? "비교 중…"
-                : state.aiStage == AiStage.COMPARED ? "다시 비교" : "메뉴 비교", true, this::requestMenuComparison);
-        menuComparisonButton.setTag("restaurant-menu-comparison");
-        menuComparisonButton.setEnabled(!refs.isEmpty() && state.stage == Stage.RESULTS && !state.aiBusy()
-                && state.aiStage != AiStage.NO_ELIGIBLE_MENUS && started && resumed);
-        menuComparisonButton.setMinimumHeight(dp(this, 44));
-        add(section, menuComparisonButton, 9);
-        if (state.aiStage == AiStage.COMPARING) {
-            TextView cancel = text(this, "비교 중단", 12, MUTED, false);
-            cancel.setGravity(Gravity.CENTER); cancel.setMinimumHeight(dp(this, 44)); cancel.setFocusable(true);
-            cancel.setTag("restaurant-menu-comparison-cancel");
-            cancel.setOnClickListener(view -> { state.discardComparison(); state.aiStage = AiStage.STOPPED; state.emitAi(); });
-            add(section, cancel, 0);
-        }
-    }
-
-    private void requestMenuComparison() {
-        if (!started || !resumed || isFinishing() || isDestroyed() || state.stage != Stage.RESULTS || state.aiBusy()) return;
-        if (state.attachAccount(api.memberId())) { state.aiConsented = api.hasMenuComparisonConsent(); state.emit(); return; }
-        List<String> refs = state.comparisonRefs();
-        if (refs.isEmpty()) return;
-        if (state.aiConsented && api.hasMenuComparisonConsent()) { state.compareMenus(api); return; }
-        state.discardComparison();
-        state.aiStage = AiStage.ERROR;
-        state.aiError = api.hasSession() ? "기록 활용 설정에서 메뉴 비교를 허용할 수 있어요."
-                : "메뉴 비교는 로그인한 뒤 사용할 수 있어요.";
-        state.emitAi();
     }
 
     private void showMenuComparisonSettings() {
@@ -626,7 +546,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         final long memberId = api.memberId();
         final BooleanSupplier session = api.sessionValidity();
-        ConfirmSheet.show(this, "메뉴 비교 전송 설정", "직접 메뉴 비교를 누를 때 필요한 식사 기록 요약과 공식 메뉴 정보만 OpenAI에 보냅니다. 동의를 해제하면 진행 중인 비교와 화면의 비교 결과를 지웁니다. 이미 전송된 요청을 되돌리거나 제공자 쪽 자료를 삭제하는 기능은 아닙니다.",
+        ConfirmSheet.show(this, "메뉴 비교 전송 설정", "메뉴 비교에 필요한 식사 기록 요약과 공식 메뉴 정보만 OpenAI에 보냅니다. 동의를 해제하면 진행 중인 비교와 화면의 비교 결과를 지웁니다. 이미 전송된 요청을 되돌리거나 제공자 쪽 자료를 삭제하는 기능은 아닙니다.",
                 "전송 동의 해제", "유지하기", false, () -> {
                     if (!started || !resumed || isFinishing() || isDestroyed() || !session.getAsBoolean()) return;
                     if (api.memberId() != memberId) { state.attachAccount(api.memberId()); state.aiConsented = api.hasMenuComparisonConsent(); state.emit(); return; }
@@ -1262,8 +1182,6 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         if (radiusSlider != null) radiusSlider.setEnabled(!state.busy() && state.stage != Stage.UNAUTHORIZED);
         if (refreshRestaurants != null) refreshRestaurants.setEnabled(state.consented && !state.busy() && state.stage != Stage.UNAUTHORIZED);
         if (cardDeck != null) cardDeck.setEnabled(true); if (mapView != null) mapView.onResume();
-        if (menuComparisonButton != null) menuComparisonButton.setEnabled(!state.comparisonRefs().isEmpty()
-                && state.stage == Stage.RESULTS && !state.aiBusy() && state.aiStage != AiStage.NO_ELIGIBLE_MENUS);
         updateMap(); synchronizeMapVisibility();
         screen.root.post(() -> {
             if (!started || !resumed || isFinishing() || isDestroyed()) return;
@@ -1277,7 +1195,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             state.initialSearchPending = false; requestLocation();
         }
     }
-    @Override protected void onPause() { resumed = false; state.aiForeground = false; state.stopPendingComparison(); if (menuComparisonButton != null) menuComparisonButton.setEnabled(false); if (radiusSlider != null) radiusSlider.setEnabled(false); if (refreshRestaurants != null) refreshRestaurants.setEnabled(false); clearPhotos(); pauseMapTimeout(); if (mapView != null) mapView.onPause(); super.onPause(); }
+    @Override protected void onPause() { resumed = false; state.aiForeground = false; state.stopPendingComparison(); if (radiusSlider != null) radiusSlider.setEnabled(false); if (refreshRestaurants != null) refreshRestaurants.setEnabled(false); clearPhotos(); pauseMapTimeout(); if (mapView != null) mapView.onPause(); super.onPause(); }
     @Override protected void onStop() {
         started = false;
         state.aiForeground = false; state.stopPendingComparison();

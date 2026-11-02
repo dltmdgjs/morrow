@@ -79,11 +79,11 @@ public final class MenuComparisonLayoutTest {
                 assertEquals(NearbyRestaurantsActivity.AiStage.IDLE, state(activity).aiStage);
                 assertNull(state(activity).aiRequest);
             });
-            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo(), click());
+            // Retain the legacy state guard without reintroducing its removed page control.
+            host.onActivity(activity -> state(activity).compareMenus(HealthGateway.get(activity)));
             onView(withText("기록 기반 메뉴 비교 전송 동의")).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
             onView(withTagValue(is((Object) "dining-consent-save"))).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
-            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo(), click());
-            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo()).check(matches(isEnabled()));
+            host.onActivity(activity -> state(activity).compareMenus(HealthGateway.get(activity)));
             host.onActivity(activity -> {
                 assertEquals(NearbyRestaurantsActivity.AiStage.ERROR, state(activity).aiStage);
                 assertFalse(state(activity).aiConsented);
@@ -94,6 +94,37 @@ public final class MenuComparisonLayoutTest {
                 assertNotNull(findTag(activity.getWindow().getDecorView(), "restaurant-refresh"));
                 surface[0].assertUnchanged(activity);
             });
+            assertNoLocationOrProviderRequest(host);
+        }
+    }
+
+    @Test public void standaloneComparisonCardIsAbsentWhileAutomaticMenusAndFooterSettingsRemain() {
+        JsonObject data = fixture(false, true), automatic = comparison();
+        // Automatic v2 responses require an explicit basis, unlike the retained legacy contract.
+        for (com.google.gson.JsonElement item : automatic.getAsJsonArray("rankings"))
+            item.getAsJsonObject().addProperty("comparisonBasis", "NUTRITION");
+        data.addProperty("ranking", "PERSONALIZED_MENU_CHOICES"); data.add("menuPersonalization", automatic);
+        try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
+            host.onActivity(activity -> {
+                View root = activity.getWindow().getDecorView();
+                assertNoStandaloneComparisonCard(root);
+                assertEquals("COMPARED", state(activity).result.menuPersonalization.status);
+                assertEquals("fixture-first", state(activity).selected.placeId);
+                assertNotNull(findTag(root, "menu-personalization-priority"));
+                assertNotNull(findTag(root, "menu-personalization-details"));
+                assertNotNull(findText(root, "열량 450.5 kcal"));
+                SurfaceSnapshot surface = new SurfaceSnapshot(activity);
+                View settings = findTag(root, "restaurant-menu-comparison-settings"); assertNotNull(settings);
+                View map = (View) SurfaceSnapshot.field(activity, "mapSection");
+                View cards = (View) SurfaceSnapshot.field(activity, "cardSection");
+                ViewGroup page = (ViewGroup) map.getParent();
+                assertTrue("Consent settings stay below the restaurant cards", page.indexOfChild(settings) > page.indexOfChild(cards));
+                state(activity).emitAi(); surface.assertUnchanged(activity);
+            });
+            onView(withTagValue(is((Object) "menu-personalization-details"))).perform(scrollTo(), click());
+            openFullMenuEvidence(); assertFullMenuEvidenceContains("공식 영양 근거 4");
+            onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
+            onView(withTagValue(is((Object) "restaurant-menu-comparison-settings"))).perform(scrollTo()).check(matches(isDisplayed()));
             assertNoLocationOrProviderRequest(host);
         }
     }
@@ -502,7 +533,7 @@ public final class MenuComparisonLayoutTest {
         }
     }
 
-    @Test public void noUsefulSelectionShowsAnOrdinaryExplorationHintForAutomaticAndManualResults() {
+    @Test public void noUsefulSelectionKeepsOrdinaryMenusWithoutARedundantComparisonPanel() {
         JsonObject data = fixture(false, true);
         JsonObject empty = comparison(); empty.addProperty("status", "NO_USEFUL_SELECTION");
         empty.addProperty("comparedMenuCount", 0); empty.add("rankings", new JsonArray());
@@ -511,7 +542,7 @@ public final class MenuComparisonLayoutTest {
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState value = state(activity);
                 assertEquals("NO_USEFUL_SELECTION", value.result.menuPersonalization.status);
-                assertNotNull(findText(activity.getWindow().getDecorView(), "현재 기록만으로 특정 메뉴를 고르기 어려워요. 공개 메뉴를 둘러보세요."));
+                assertNoStandaloneComparisonCard(activity.getWindow().getDecorView());
                 assertNotNull(findText(activity.getWindow().getDecorView(), "열량 450.5 kcal"));
                 assertNull(findText(activity.getWindow().getDecorView(), "지금은 메뉴를 비교할 수 없어요. 식당 검색과 공식 메뉴 정보는 계속 이용할 수 있어요."));
                 assertNull(findTag(activity.getWindow().getDecorView(), "menu-personalization-priority"));
@@ -519,7 +550,8 @@ public final class MenuComparisonLayoutTest {
                 value.aiResult = NearbyRestaurantsActivity.MenuComparisonResult.parse(empty, value.comparisonRefs());
                 value.aiStage = NearbyRestaurantsActivity.AiStage.NO_USEFUL_SELECTION; value.emitAi(); surface.assertUnchanged(activity);
                 assertEquals(2, value.aiResult.inputMenuCount); assertTrue(value.aiResult.rankings.isEmpty());
-                assertNotNull(findText(activity.getWindow().getDecorView(), "현재 기록만으로 특정 메뉴를 고르기 어려워요. 공개 메뉴를 둘러보세요."));
+                assertNoStandaloneComparisonCard(activity.getWindow().getDecorView());
+                assertNotNull(findText(activity.getWindow().getDecorView(), "열량 450.5 kcal"));
                 assertNull(findTag(activity.getWindow().getDecorView(), "menu-comparison-priority"));
             });
             assertNoLocationOrProviderRequest(host);
@@ -535,7 +567,7 @@ public final class MenuComparisonLayoutTest {
             for (String key : new String[]{"calories", "carbohydrate", "protein", "fat"}) menu.add(key, com.google.gson.JsonNull.INSTANCE);
         }
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
-            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo()).check(matches(isEnabled()));
+            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState value = state(activity);
                 SurfaceSnapshot surface = new SurfaceSnapshot(activity);
@@ -585,7 +617,7 @@ public final class MenuComparisonLayoutTest {
         SurfaceSnapshot[] surface = {null};
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(fixture(false, true))) {
             host.onActivity(activity -> surface[0] = new SurfaceSnapshot(activity));
-            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo(), click());
+            host.onActivity(activity -> state(activity).compareMenus(HealthGateway.get(activity)));
             onView(withText("동의하고 비교")).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState value = state(activity);
@@ -597,7 +629,7 @@ public final class MenuComparisonLayoutTest {
                 assertTrue(value.aiError.contains("로그인"));
                 surface[0].assertUnchanged(activity);
             });
-            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo()).check(matches(isEnabled()));
+            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
             assertNoLocationOrProviderRequest(host);
         }
     }
@@ -616,7 +648,7 @@ public final class MenuComparisonLayoutTest {
         }
     }
 
-    @Test public void cancellingFromThePageStopsOnlyTheSyntheticComparisonAndKeepsTheSearch() {
+    @Test public void stoppingSyntheticComparisonKeepsSearchWithoutRecreatingRemovedControls() {
         FixtureCall pending = new FixtureCall(); int[] generation = {0};
         SurfaceSnapshot[] surface = {null};
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(fixture(false, true))) {
@@ -626,7 +658,7 @@ public final class MenuComparisonLayoutTest {
                 value.aiStage = NearbyRestaurantsActivity.AiStage.COMPARING; value.aiRequest = pending;
                 generation[0] = value.aiGeneration; value.emitAi(); surface[0].assertUnchanged(activity);
             });
-            onView(withTagValue(is((Object) "restaurant-menu-comparison-cancel"))).perform(scrollTo(), click());
+            host.onActivity(activity -> state(activity).stopPendingComparison());
             assertTrue(pending.isCanceled());
             host.onActivity(activity -> {
                 NearbyRestaurantsActivity.NearbyState value = state(activity);
@@ -637,7 +669,7 @@ public final class MenuComparisonLayoutTest {
                 assertEquals(2, value.result.places.size());
                 surface[0].assertUnchanged(activity);
             });
-            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).perform(scrollTo()).check(matches(isEnabled()));
+            onView(withTagValue(is((Object) "restaurant-menu-comparison"))).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
             assertNoLocationOrProviderRequest(host);
         }
     }
@@ -705,6 +737,7 @@ public final class MenuComparisonLayoutTest {
             value.aiForeground = true;
             value.emit();
             addFixtureBanner(activity);
+            assertNoStandaloneComparisonCard(activity.getWindow().getDecorView());
         });
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         return host;
@@ -772,6 +805,12 @@ public final class MenuComparisonLayoutTest {
     private static View findText(View root, String text) {
         return find(root, view -> view instanceof TextView && text.contentEquals(((TextView) view).getText()));
     }
+    private static void assertNoStandaloneComparisonCard(View root) {
+        for (String tag : new String[]{"restaurant-menu-comparison-section", "restaurant-menu-comparison",
+                "restaurant-menu-comparison-status", "restaurant-menu-comparison-enable", "restaurant-menu-comparison-cancel"})
+            assertNull("Removed comparison controls must not return on result or AI updates: " + tag, findTag(root, tag));
+        assertNull(findText(root, "내 기록으로 메뉴 비교"));
+    }
     private static int countText(View root, String text) {
         int count = root instanceof TextView && text.contentEquals(((TextView) root).getText()) ? 1 : 0;
         if (root instanceof android.view.ViewGroup) {
@@ -803,6 +842,7 @@ public final class MenuComparisonLayoutTest {
             assertNull(state(activity).request); assertNull(state(activity).aiRequest);
             assertTrue(Double.isNaN(state(activity).latitude)); assertTrue(Double.isNaN(state(activity).longitude));
             assertFalse(HealthGateway.get(activity).hasSession()); assertFalse(HealthGateway.get(activity).hasMenuComparisonConsent());
+            assertNoStandaloneComparisonCard(activity.getWindow().getDecorView());
             for (String field : new String[]{"locationAttempt", "mapView"}) {
                 try { Field declared = NearbyRestaurantsActivity.class.getDeclaredField(field); declared.setAccessible(true); assertNull(declared.get(activity)); }
                 catch (ReflectiveOperationException problem) { throw new AssertionError(problem); }
@@ -847,24 +887,30 @@ public final class MenuComparisonLayoutTest {
     }
     /** Proves AI updates annotate the existing result surface instead of rebuilding it. */
     private static final class SurfaceSnapshot {
-        private final Object mapSection, cardDeck, cardSection, radiusSlider, comparisonSection, photoPanels;
+        private final Object mapSection, cardDeck, cardSection, radiusSlider, photoPanels;
         private final View selectedCard;
         private final NearbyRestaurantsActivity.PlacesResult places;
         SurfaceSnapshot(NearbyRestaurantsActivity activity) {
             mapSection = field(activity, "mapSection"); cardDeck = field(activity, "cardDeck");
             cardSection = field(activity, "cardSection"); radiusSlider = field(activity, "radiusSlider");
-            comparisonSection = field(activity, "menuComparisonSection"); photoPanels = field(activity, "photoPanels");
+            photoPanels = field(activity, "photoPanels");
             selectedCard = findTag(activity.getWindow().getDecorView(), "restaurant-swipe-card");
             places = state(activity).result;
             assertNotNull(mapSection); assertNotNull(cardDeck); assertNotNull(cardSection); assertNotNull(radiusSlider);
-            assertNotNull(comparisonSection); assertNotNull(selectedCard);
+            assertNotNull(selectedCard);
+            View map = (View) mapSection, cards = (View) cardSection;
+            assertSame("Map and restaurant cards remain on one surface", map.getParent(), cards.getParent());
+            ViewGroup page = (ViewGroup) map.getParent();
+            assertEquals("Cards must follow the map without a comparison panel between them",
+                    page.indexOfChild(map) + 1, page.indexOfChild(cards));
+            assertNoStandaloneComparisonCard(activity.getWindow().getDecorView());
             assertTrue("No photo fixture may enqueue a provider request", ((java.util.List<?>) photoPanels).isEmpty());
         }
         void assertUnchanged(NearbyRestaurantsActivity activity) {
             assertSame("AI updates must preserve the existing map section", mapSection, field(activity, "mapSection"));
             assertSame("AI updates must preserve swipe selection and the deck", cardDeck, field(activity, "cardDeck"));
             assertSame(cardSection, field(activity, "cardSection")); assertSame(radiusSlider, field(activity, "radiusSlider"));
-            assertSame(comparisonSection, field(activity, "menuComparisonSection"));
+            assertNoStandaloneComparisonCard(activity.getWindow().getDecorView());
             assertSame(selectedCard, findTag(activity.getWindow().getDecorView(), "restaurant-swipe-card"));
             assertSame(places, state(activity).result);
             assertSame(photoPanels, field(activity, "photoPanels"));
