@@ -146,6 +146,54 @@ public final class MealGroupingJourneyTest {
         scrollTo("meal-record-groups"); capture("meal-groups-records.png");
     }
 
+    @Test public void dailyFoodTotalIsOneClearLabelWithoutASecondAddAction() throws Exception {
+        launch(); openRecords();
+        scenario.onActivity(activity -> {
+            View root = root(activity), total = required(root, "records-food-total");
+            assertEquals("식사 총섭취 칼로리 522 kcal", text(required(total, "records-food-total-value")));
+            assertEquals("The daily aggregate must remain one compact label", 1, countTextViews(total));
+            assertEquals("Food entry remains on each meal, not on the aggregate", 0, countClickables(total));
+            assertFalse(allText(total).contains("추가"));
+            assertFalse(allText(total).contains("＋"));
+            assertFalse(allText(total).contains("+"));
+            for (String meal : MEALS) assertTrue(required(root, "meal-add-" + meal).isEnabled());
+            assertTrue(order(root, total) < order(root, required(root, "meal-record-groups")));
+        });
+        scrollTo("records-food-total"); capture("records-food-total.png");
+    }
+
+    @Test public void weightHasOneKilogramValueAndStillOpensTheSelectedExistingRecord() throws Exception {
+        launch(); openRecords();
+        LocalDate selected = fixture.missions.day.get().minusDays(2);
+        scenario.onActivity(activity -> state(activity).select(selected));
+        awaitState(state -> ready(state) && state.dayRecord != null && selected.toString().equals(state.dayRecord.get("date").getAsString()));
+        scenario.onActivity(activity -> {
+            View weight = required(root(activity), "records-weight-section"), row = required(weight, "records-weight-row");
+            TextView value = required(row, "records-weight-value");
+            assertEquals("The section title must not be repeated inside the row", 1, countExactText(weight, "체중"));
+            assertEquals("The weight row needs only its primary kilogram value", 1, countTextViews(row));
+            assertEquals("62.0 kg", value.getText().toString());
+            assertEquals(21, value.getTextSize() / value.getResources().getDisplayMetrics().scaledDensity, .1);
+            assertNull(exactText(row, "체중"));
+            assertEquals(1, countExactText(weight, "62.0 kg"));
+            TextView edit = exactText(weight, "수정"); assertNotNull(edit);
+            assertTrue("The section-level edit action remains available", edit.isClickable());
+            assertTrue("The kilogram row remains an editor entry point", row.isClickable());
+        });
+        scrollTo("records-weight-row"); capture("records-weight-value.png");
+        scenario.onActivity(activity -> assertTrue(required(root(activity), "records-weight-row").performClick()));
+        awaitEditor();
+        onMain(() -> {
+            RecordActivity editor = editor(); assertNotNull(editor);
+            assertEquals("WEIGHT", editor.getIntent().getStringExtra("type"));
+            assertEquals(selected.toString(), editor.getIntent().getStringExtra("date"));
+            JsonObject record = JsonParser.parseString(editor.getIntent().getStringExtra("record")).getAsJsonObject();
+            assertEquals(901, record.get("id").getAsLong());
+            assertEquals(selected.toString(), record.get("date").getAsString());
+            assertEquals(62, record.get("weight").getAsDouble(), .001);
+        });
+    }
+
     @Test public void tappingOneOfTheSameNamedFoodsOpensOnlyThatExistingRecord() {
         fixture.duplicateName = true; launch();
         scenario.onActivity(activity -> assertTrue(required(root(activity), "meal-record-707").performClick()));
@@ -287,6 +335,16 @@ public final class MealGroupingJourneyTest {
     private static int countExactText(View view, String target) {
         int count = view instanceof TextView && target.contentEquals(((TextView) view).getText()) ? 1 : 0;
         if (view instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) view).getChildCount(); index++) count += countExactText(((ViewGroup) view).getChildAt(index), target);
+        return count;
+    }
+    private static int countTextViews(View view) {
+        int count = view instanceof TextView ? 1 : 0;
+        if (view instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) view).getChildCount(); index++) count += countTextViews(((ViewGroup) view).getChildAt(index));
+        return count;
+    }
+    private static int countClickables(View view) {
+        int count = view.isClickable() ? 1 : 0;
+        if (view instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) view).getChildCount(); index++) count += countClickables(((ViewGroup) view).getChildAt(index));
         return count;
     }
     private static int countPrefix(View view, String prefix) {
