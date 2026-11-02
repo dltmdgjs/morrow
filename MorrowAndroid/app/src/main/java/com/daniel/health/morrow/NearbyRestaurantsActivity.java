@@ -46,6 +46,7 @@ import com.daniel.health.morrow.remote.ApiError;
 import com.daniel.health.morrow.remote.HealthGateway;
 import com.daniel.health.morrow.ui.DesignUi;
 import com.daniel.health.morrow.ui.ConfirmSheet;
+import com.daniel.health.morrow.ui.ChoiceSheet;
 import com.daniel.health.morrow.ui.MenuNutritionDetailsSheet;
 import com.daniel.health.morrow.ui.RadiusSlider;
 import com.daniel.health.morrow.ui.SwipeCardDeck;
@@ -238,7 +239,6 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 add(page, text(this, "검색 반경을 넓히거나 Google Maps에서 직접 찾아볼 수 있어요.", 14, MUTED, false), 10);
             } else {
                 // One result surface: the map and swipe cards always share the same selection.
-                renderMealGuidance(page);
                 mapSection = column(this);
                 mapSection.setTag("restaurant-map-section");
                 add(page, mapSection, 0);
@@ -376,49 +376,6 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 });
     }
 
-    private void renderMealGuidance(LinearLayout page) {
-        LinearLayout guidance = column(this);
-        guidance.setTag("restaurant-meal-guidance");
-        guidance.setPadding(dp(this, 14), dp(this, 12), dp(this, 14), dp(this, 12));
-        guidance.setBackground(round(this, SOFT, 16, 0));
-        MealGuidance meal = state.result.mealGuidance;
-        boolean menuReady = "COMPARED".equals(state.result.menuPersonalization.status);
-        LinearLayout heading = row(this);
-        heading.addView(text(this, "이번 식사 선택", 14, INK, true), new LinearLayout.LayoutParams(0, -2, 1));
-        if (meal.ready() || menuReady) {
-            TextView details = text(this, "기준 보기", 12, BLUE, true);
-            details.setTag("restaurant-meal-guidance-details"); details.setGravity(Gravity.CENTER);
-            details.setMinimumHeight(dp(this, 44)); details.setMinWidth(dp(this, 64)); details.setFocusable(true);
-            details.setOnClickListener(view -> {
-                StringBuilder message = new StringBuilder(meal.summary);
-                for (MealDirection direction : meal.directions) message.append("\n\n").append(direction.title).append("\n").append(direction.reason);
-                for (String limitation : meal.limitations) message.append("\n\n• ").append(limitation);
-                if (menuReady) for (MenuComparisonRanking selection : state.result.menuPersonalization.rankings) {
-                    message.append("\n\n").append(selection.priorityLabel());
-                    message.append("\n").append(selection.detailText());
-                }
-                message.append("\n\n공식 메뉴명과 공개된 영양정보만 참고합니다. 미공개 영양값·분량은 비교하지 않으며, 실제 판매 여부는 주문 전에 확인하세요. 식당 유형만 연결한 후보는 메뉴가 확인된 결과가 아니에요.");
-                ConfirmSheet.info(this, "이번 식사 선택 기준", message.toString().trim(), "확인");
-            });
-            heading.addView(details, new LinearLayout.LayoutParams(-2, dp(this, 44)));
-        }
-        guidance.addView(heading);
-        TextView summary = text(this, state.result.mealSummary(), 12, MUTED, false);
-        summary.setTag("restaurant-meal-guidance-summary"); summary.setMaxLines(3);
-        summary.setEllipsize(android.text.TextUtils.TruncateAt.END); add(guidance, summary, 4);
-        if (menuReady) add(guidance, text(this, "공식 메뉴 " + state.result.menuPersonalization.rankings.size() + "개를 내 기록으로 비교", 12, BLUE, true), 5);
-        if (meal.ready()) {
-            LinearLayout labels = row(this);
-            for (MealDirection direction : meal.directions) {
-                TextView label = text(this, direction.title, 12, BLUE, true);
-                label.setSingleLine(true); label.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                label.setPadding(0, dp(this, 4), dp(this, 10), dp(this, 4));
-                labels.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
-            }
-            add(guidance, labels, 5);
-        }
-        add(page, guidance, 14);
-    }
 
     private void revokeLocationConsent() {
         if (!locationConsent.revoke()) { state.externalError = "동의를 해제하지 못했어요. 다시 시도해 주세요."; render(); return; }
@@ -786,15 +743,13 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         tier.setPadding(dp(this, 9), dp(this, 6), dp(this, 9), dp(this, 6));
         tier.setBackground(round(this, matched || typeGuidance || recordMenuGuidance ? SOFT : BG, 9, 0)); badges.addView(tier);
         add(card, badges, 10);
-        if (recordMenuGuidance) renderReasons(card, place);
         renderRating(card, place);
         add(card, text(this, place.address.isEmpty() ? "주소 정보가 없어요" : place.address, 14, MUTED, false), 8);
         String distance = Double.isFinite(place.distanceMeters) ? place.distanceMeters >= 1000
                 ? String.format(Locale.KOREA, "직선 거리 %.1fkm", place.distanceMeters / 1000)
                 : String.format(Locale.KOREA, "직선 거리 %.0fm", place.distanceMeters) : "거리 정보가 없어요";
         add(card, text(this, distance, 13, BLUE, false), 10);
-        if (!place.typeHints.isEmpty()) add(card, text(this, String.join(" · ", place.typeHints), 12, MUTED, false), 8);
-        if (!recordMenuGuidance) renderReasons(card, place);
+        renderDiscoveryNote(card, place);
         if (typeGuidance && !place.orderingTips.isEmpty()) {
             TextView title = text(this, "주문할 때 참고", 12, BLUE, true);
             title.setTag("restaurant-ordering-tips-title"); add(card, title, 14);
@@ -816,6 +771,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         add(card, button(this, "Google Maps에서 보기", false, () -> openMaps(MapLinks.forPlace(place.googleMapsUri, place.name, place.address, place.placeId))), 10);
         for (Attribution item : place.attributions) if (!item.label().isEmpty()) add(card, text(this, item.label(), 12, MUTED, false), 8);
+        if ("AVAILABLE".equals(place.menuAvailability)) renderMenuSources(card, place.menus);
         return card;
     }
 
@@ -826,41 +782,16 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         add(card, facts, 10);
     }
 
-    private void renderReasons(LinearLayout card, Place place) {
-        LinearLayout reason = column(this); reason.setPadding(dp(this, 12), dp(this, 12), dp(this, 12), dp(this, 12));
-        reason.setBackground(round(this, BG, 13, 0));
-        reason.addView(text(this, "GENERAL_DISCOVERY".equals(place.recommendationBasis) ? "탐색 참고"
-                : "RECORD_MENU_GUIDANCE".equals(place.recommendationBasis) ? "내 기록과 메뉴 비교" : "추천 이유", 11, BLUE, true));
-        List<String> reasons = place.recommendationReasons;
-        boolean recordMenuGuidance = "RECORD_MENU_GUIDANCE".equals(place.recommendationBasis);
-        if (recordMenuGuidance) add(reason, text(this, "내 기록을 참고해 고른 메뉴가 있어요.", 12, INK, false), 6);
-        else if (reasons.isEmpty()) add(reason, text(this, "DISCOVERY_ONLY".equals(place.recommendationTier)
-                ? "주변 식당을 둘러보고 실제 메뉴를 확인해 보세요."
-                : "출처에서 확인한 메뉴가 있어 주문할 때 참고할 수 있어요.", 12, INK, false), 6);
-        else for (int i = 0; i < Math.min(1, reasons.size()); i++) {
-            TextView preview = text(this, "• " + reasons.get(i), 12, INK, false);
-            preview.setMaxLines(3); preview.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            add(reason, preview, 6);
+    private void renderDiscoveryNote(LinearLayout card, Place place) {
+        if ("TYPE_GUIDANCE".equals(place.recommendationBasis) && !place.recommendationReasons.isEmpty()) {
+            TextView reason = text(this, place.recommendationReasons.get(0), 12, INK, false);
+            reason.setTag("restaurant-type-reason"); reason.setMaxLines(3);
+            reason.setEllipsize(android.text.TextUtils.TruncateAt.END); add(card, reason, 10);
         }
-        if (!reasons.isEmpty() || !place.menuGuide.isEmpty()) add(reason, button(this, "추천 이유 더 보기", false, () -> {
-            StringBuilder detail = new StringBuilder();
-            LinkedHashSet<String> lines = new LinkedHashSet<>();
-            if (recordMenuGuidance) for (Menu menu : place.menus) {
-                MenuComparisonRanking selection = state.result.menuPersonalization.forRef(menu.comparisonRef);
-                if (selection != null) lines.add(menu.name + "\n" + selection.detailText());
-            }
-            if (lines.isEmpty()) lines.addAll(reasons);
-            for (String value : lines) detail.append(value).append("\n\n");
-            if (recordMenuGuidance) for (String tip : new LinkedHashSet<>(place.orderingTips))
-                detail.append("• ").append(tip).append("\n\n");
-            if (!place.menuGuide.isEmpty()) detail.append(place.menuGuide).append("\n\n");
-            if ("RECORD_MENU_GUIDANCE".equals(place.recommendationBasis)) detail.append("내 목표와 식사·운동 기록을 공식 메뉴와 함께 참고했어요. 메뉴명만 비교한 항목은 영양값·분량을 확인한 결과가 아니에요. 실제 판매 여부는 주문 전에 확인하세요.");
-            else if ("TYPE_GUIDANCE".equals(place.recommendationBasis)) detail.append("식당 유형만 참고한 탐색 안내입니다. 실제 판매 메뉴나 영양값을 확인한 결과는 아니에요.");
-            else if ("DISCOVERY_ONLY".equals(place.recommendationTier)) detail.append("일반 탐색 후보예요. 건강 목표에 맞는 식당이라고 판단한 결과는 아닙니다.");
-            else detail.append("확인된 메뉴와 입력한 목표를 참고한 안내예요. 실제 판매 메뉴와 분량은 주문 전에 확인하세요.");
-            ConfirmSheet.info(this, "추천 이유 · " + place.name, detail.toString().trim(), "확인");
-        }), 4);
-        add(card, reason, 12);
+        if (place.menus.isEmpty()) {
+            TextView missing = text(this, "연결된 공식 메뉴 정보가 없어요.", 12, MUTED, false);
+            missing.setTag("restaurant-menu-info-missing"); add(card, missing, 10);
+        }
     }
 
     private void confirmPhotoExternal(String title, String url) {
@@ -1043,11 +974,44 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         for (String reason : menu.reasons) add(item, text(this, reason, 12, INK, false), 8);
         String checked = dateLabel(menu.checkedAt);
         if (!checked.isEmpty()) add(item, text(this, "정보 확인 " + checked, 11, MUTED, false), 8);
-        if (!menu.sourceUrl.isEmpty()) add(item, button(this, "메뉴 출처 보기", false, () -> confirmMenuSource(menu.sourceUrl)), 8);
-        else add(item, text(this, "확인 가능한 출처 링크가 없어요. 주문 전 매장에 확인하세요.", 12, MUTED, false), 8);
-        if (!menu.nutritionSourceUrl.isEmpty() && !menu.nutritionSourceUrl.equals(menu.sourceUrl))
-            add(item, button(this, "영양 정보 출처 보기", false, () -> confirmMenuSource(menu.nutritionSourceUrl)), 8);
         add(parent, item, 10);
+    }
+
+    private void renderMenuSources(LinearLayout card, List<Menu> menus) {
+        if (menus.isEmpty()) return;
+        RestaurantMenuSources sources = RestaurantMenuSources.from(menus);
+        if (sources.menu.isEmpty() && sources.nutrition.isEmpty()) {
+            TextView missing = text(this, "출처 링크가 제공되지 않았어요.", 12, MUTED, false);
+            missing.setTag("restaurant-menu-sources-missing"); add(card, missing, 12); return;
+        }
+        if (sources.menu.isEmpty() || sources.nutrition.isEmpty()) {
+            TextView missing = text(this, sources.menu.isEmpty() ? "메뉴 출처 링크가 제공되지 않았어요."
+                    : "영양 정보 출처 링크가 제공되지 않았어요.", 12, MUTED, false);
+            missing.setTag("restaurant-menu-sources-missing"); add(card, missing, 10);
+        }
+        LinearLayout footer = row(this); footer.setBaselineAligned(false);
+        footer.setTag("restaurant-menu-sources-footer");
+        if (!sources.menu.isEmpty()) addSourceAction(footer, "메뉴 출처 보기", "restaurant-menu-source-menu", sources.menu, false);
+        if (!sources.nutrition.isEmpty()) addSourceAction(footer, "영양 정보 출처 보기", "restaurant-menu-source-nutrition", sources.nutrition, true);
+        add(card, footer, 12);
+    }
+
+    private void addSourceAction(LinearLayout footer, String label, String tag,
+            List<RestaurantMenuSources.Source> sources, boolean nutrition) {
+        ActionButton action = button(this, label, false, () -> {
+            if (sources.size() == 1) { confirmMenuSource(sources.get(0).url); return; }
+            String[] labels = new String[sources.size()];
+            for (int index = 0; index < sources.size(); index++) labels[index] = sources.get(index).label();
+            ChoiceSheet.show(this, nutrition ? "영양 정보 출처 선택" : "메뉴 출처 선택", null, labels, -1,
+                    index -> { if (index >= 0 && index < sources.size()) confirmMenuSource(sources.get(index).url); });
+        });
+        action.setTag(tag); action.setContentDescription(label);
+        action.setTextSize(12); action.setPadding(dp(this, 10), dp(this, 10), dp(this, 10), dp(this, 10));
+        // MATCH_PARENT height in a wrap-content horizontal row equalizes both measured
+        // buttons without clipping wrapped labels at larger accessibility font sizes.
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1);
+        if (footer.getChildCount() > 0) params.leftMargin = dp(this, 8);
+        footer.addView(action, params);
     }
 
     private void confirmMenuSource(String candidate) {

@@ -27,6 +27,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -41,6 +42,11 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import static org.junit.Assert.*;
 import static com.daniel.health.morrow.LiveBoundMenuPersonalizationVerificationTest.*;
+import static androidx.test.espresso.Espresso.onView;
+import static androidx.test.espresso.action.ViewActions.click;
+import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.matcher.RootMatchers.isDialog;
+import static androidx.test.espresso.matcher.ViewMatchers.withId;
 
 /**
  * Human-approved, opt-in normal current-GPS journey using the existing authenticated debug app.
@@ -565,14 +571,14 @@ public final class LiveCurrentMenuCoverageVerificationTest {
                     && card.boundMenusArePublicFacts && card.sourceProseAbsent);
             assertTrue("The actual card must display factual names, portions and nullable nutrition",
                     card.publicFactsLabelVisible && card.menuNamesVisible && card.portionVisible && card.knownNutritionVisible
-                            && card.menuSourcesVisible && card.namesOnlyNoteCorrect);
+                            && card.menuSourcesVisible && card.namesOnlyNoteCorrect && card.redundantPanelsAbsent);
             if (card.brandStandardMenuPresent) assertTrue("Brand standards must not be presented as confirmed branch sales",
                     card.brandStandardLabelVisible && card.branchVariationNoticeVisible);
             boolean personalized = card.boundCardPersonalized && card.boundSelectionCount > 0;
             if (target.equals(value.selectedReviewedPlace)) assertTrue("The selected card must retain automatic ranking", personalized);
             if (personalized) assertTrue("Personalized selections must display priority and their actual reasons",
                     card.automaticPriorityVisible && card.automaticReasonVisible && card.automaticDetailsVisible);
-            host.onActivity(activity -> verifyDisplayedMenuDetails(activity, state(activity), value));
+            verifyDisplayedMenuDetails(value);
             if (newBrands != null) {
                 for (String brand : newBrands) {
                     value.newlyAddedMenuCardChecks.merge(brand, 1, Integer::sum);
@@ -601,18 +607,27 @@ public final class LiveCurrentMenuCoverageVerificationTest {
         last = value;
     }
 
-    /** Verify actual views without opening source browsers, dialogs or making another request. */
-    private void verifyDisplayedMenuDetails(NearbyRestaurantsActivity activity,
-            NearbyRestaurantsActivity.NearbyState state, Observation observation) {
+    /** Inspect actual native details locally; never follow source links or make another request. */
+    private void verifyDisplayedMenuDetails(Observation observation) {
+        List<DetailCheck> details = new ArrayList<>();
+        host.onActivity(activity -> inspectDisplayedMenuFacts(activity, observation, details));
+        for (DetailCheck detail : details) verifyActualMenuDetailEvidence(detail.item, detail.selection);
+    }
+
+    private void inspectDisplayedMenuFacts(NearbyRestaurantsActivity activity, Observation observation, List<DetailCheck> details) {
+        NearbyRestaurantsActivity.NearbyState state = state(activity);
         View card = find(activity.getWindow().getDecorView(), view -> "restaurant-swipe-card".equals(view.getTag()));
         assertNotNull("The displayed menu card must exist", card);
         assertNotNull("A real result must be selected", state.selected);
+        assertTrue("Every displayed source URL/name binding must remain in the single card footer",
+                consolidatedMenuSourcesMatch(card, state.selected.menus));
+        Set<String> displayedSummaries = new LinkedHashSet<>();
         for (NearbyRestaurantsActivity.Menu menu : state.selected.menus) {
             View title = find(card, view -> view instanceof TextView && menu.name.contentEquals(((TextView) view).getText()));
             View item = title != null && title.getParent() instanceof View ? (View) title.getParent() : null;
             assertNotNull("The actual menu item must be displayed", item);
-            if (!menu.nutritionSourceUrl.isEmpty() && !menu.nutritionSourceUrl.equals(menu.sourceUrl))
-                assertTrue("A separately published nutrition source must remain accessible", exactText(item, "영양 정보 출처 보기"));
+            assertNull("Menu-source actions must not repeat inside each menu", find(item, view -> "restaurant-menu-source-menu".equals(view.getTag())
+                    || "restaurant-menu-source-nutrition".equals(view.getTag())));
             if (menu.hasPublishedNutrition()) {
                 publishedNutritionMenuUiChecks++; observation.publishedNutritionMenuUiChecks++;
             } else {
@@ -624,19 +639,67 @@ public final class LiveCurrentMenuCoverageVerificationTest {
             if (selection == null) continue;
             assertTrue("The comparison basis must be explicit", "NUTRITION".equals(selection.comparisonBasis)
                     || "MENU_NAME".equals(selection.comparisonBasis));
-            for (int index = 0; index < Math.min(3, selection.reasons.size()); index++)
-                assertTrue("Displayed reasons must be the actual validated response reasons", exactText(item, selection.reasons.get(index)));
-            if (!selection.limitations.isEmpty()) assertTrue("The actual comparison limitation must remain displayed",
-                    exactText(item, selection.limitations.get(0)));
+            if (selection.explanation != null) {
+                if (displayedSummaries.add(selection.explanation.summary)) assertTrue("The concise reason must be the actual validated response summary",
+                        exactText(item, selection.explanation.summary));
+                else assertFalse("A repeated conclusion must not be rendered again", exactText(item, selection.explanation.summary));
+            } else assertTrue("Legacy responses must keep their actual first reason", !selection.reasons.isEmpty()
+                    && exactText(item, selection.reasons.get(0)));
+            details.add(new DetailCheck(item, selection));
             if ("NUTRITION".equals(selection.comparisonBasis)) {
                 assertTrue("A nutritional comparison requires published nutrients and a known portion",
                         menu.hasPublishedNutrition() && "KNOWN".equals(menu.portionStatus) && !menu.portion.isEmpty());
                 nutritionSelectionUiChecks++; observation.nutritionSelectionUiChecks++;
             } else {
                 assertTrue("A menu-name comparison must retain its non-nutritional limitation",
-                        exactText(item, "메뉴명만 참고한 안내예요. 영양값과 분량을 비교한 결과는 아니에요."));
+                        selection.detailText().contains("메뉴명만 참고한 안내예요. 영양값과 분량을 비교한 결과는 아니에요."));
                 menuNameSelectionUiChecks++; observation.menuNameSelectionUiChecks++;
             }
+        }
+    }
+
+    private void verifyActualMenuDetailEvidence(View item, NearbyRestaurantsActivity.MenuComparisonRanking selection) {
+        host.onActivity(activity -> {
+            View details = find(item, view -> "menu-personalization-details".equals(view.getTag()));
+            assertNotNull("Each selected menu must retain its own native details action", details);
+            assertTrue("Open details through the actual bound click handler", details.performClick());
+        });
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        try {
+            // Public Espresso dialog matching retains the application's existing minimum API.
+            onView(withId(android.R.id.button1)).inRoot(isDialog()).check((button, missing) -> {
+                assertTrue("The actual native details close action must exist", missing == null && button != null);
+                assertNativeEvidencePreserved(button.getRootView(), selection);
+            });
+        } finally {
+            onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(scrollTo(), click());
+        }
+    }
+
+    private static void assertNativeEvidencePreserved(View root, NearbyRestaurantsActivity.MenuComparisonRanking selection) {
+        assertNotNull("The actual menu-detail window must open", find(root, view -> "menu-detail-sheet".equals(view.getTag())));
+        View evidence = find(root, view -> "menu-detail-evidence-body".equals(view.getTag()));
+        assertTrue("Every original reason and limitation must remain accessible, initially folded", evidence instanceof TextView
+                && evidence.getVisibility() == View.GONE && selection.detailText().contentEquals(((TextView) evidence).getText()));
+        View toggle = find(root, view -> "menu-detail-evidence-toggle".equals(view.getTag()));
+        assertNotNull("Full evidence must be explicitly expandable", toggle);
+        assertTrue("Expand evidence through the actual bound handler", toggle.performClick());
+        assertEquals("The original evidence must be visible after expansion", View.VISIBLE, evidence.getVisibility());
+        String shown = ((TextView) evidence).getText().toString();
+        for (String reason : selection.reasons) assertTrue("No response reason may disappear from native details", shown.contains(reason));
+        for (String limitation : selection.limitations) assertTrue("No response limitation may disappear from native details", shown.contains(limitation));
+        if (selection.explanation != null) {
+            assertTrue("The actual selected conclusion must remain in details", shown.contains(selection.explanation.summary));
+            for (String detail : selection.explanation.details) assertTrue("No calculation detail may disappear", shown.contains(detail));
+            for (String tradeoff : selection.explanation.tradeoffs) assertTrue("No tradeoff may disappear", shown.contains(tradeoff));
+        }
+    }
+
+    private static final class DetailCheck {
+        final View item;
+        final NearbyRestaurantsActivity.MenuComparisonRanking selection;
+        DetailCheck(View item, NearbyRestaurantsActivity.MenuComparisonRanking selection) {
+            this.item = item; this.selection = selection;
         }
     }
 
