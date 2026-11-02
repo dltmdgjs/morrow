@@ -89,7 +89,7 @@ class NearbyMealGuidanceServiceTest {
 
     @Test void noConsentUnsupportedConsentAndAiFailureUseOnePopularitySearchOnly() {
         when(google.searchRecommendationCandidates(any())).thenReturn(places(List.of(place("ordinary", "restaurant", 100))));
-        for (Integer consent : new Integer[]{null, 0, 2}) assertThat(service.recommend(1L, request(1500, consent)).ranking()).isEqualTo("POPULARITY");
+        for (Integer consent : new Integer[]{null, 0, 3}) assertThat(service.recommend(1L, request(1500, consent)).ranking()).isEqualTo("POPULARITY");
         verifyNoInteractions(generator); verify(google, times(3)).searchRecommendationCandidates(any());
         when(generator.generate(any())).thenThrow(new IllegalStateException("fixture"));
         assertThat(service.recommend(1L, request(1500, 1)).mealGuidance().status()).isEqualTo("UNAVAILABLE");

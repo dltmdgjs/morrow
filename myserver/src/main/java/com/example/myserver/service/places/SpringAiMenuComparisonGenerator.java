@@ -18,7 +18,7 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
     static final String SCHEMA = """
         {"type":"object","properties":{"selections":{"type":"array","items":{"type":"object",
         "properties":{"optionId":{"type":"string"},"evidenceIds":{"type":"array","items":{"type":"string"}},
-        "focus":{"type":"string","enum":["MENU_NAME","INFORMATION","CALORIES","PROTEIN","COMPOSITION"]}},
+        "focus":{"type":"string","enum":["MENU_NAME","INFORMATION","CALORIES","PROTEIN","COMPOSITION","MENU_VARIETY","EXERCISE_MEAL"]}},
         "required":["optionId","evidenceIds","focus"],"additionalProperties":false}}},
         "required":["selections"],"additionalProperties":false}
         """;
@@ -39,7 +39,18 @@ public class SpringAiMenuComparisonGenerator implements MenuComparisonGenerator 
         Select evidenceIds EXACTLY from supplied evidence. Each selection needs one context evidence (C_...)
         and evidence for that SAME option. Use 2-4 unique evidenceIds, at most 3 selections.
         MENU_NAME requires Mx_NAME and context evidence only; never add nutrient or portion evidence to it.
-        NAME_ONLY options MUST use MENU_NAME focus. NUTRITION_AVAILABLE options may also use MENU_NAME.
+        Without recordContext, NAME_ONLY options MUST use MENU_NAME focus.
+        NUTRITION_AVAILABLE options may also use MENU_NAME.
+        Separately consented recordContext may be present for automatic v2 recommendations. Only then,
+        consider actual recorded food names/meal types, meal totals, exercise names/durations/burn estimates,
+        the app's planning targets and explicit weightGoalDirection. Do not use a single hard cutoff or
+        reward lowest calories. Consider meaningful alternatives, repetition and the recorded activity.
+        Planning nutrient targets are a product allocation, not medical needs. Burn is an estimate, never
+        extra food allowance. Details may be truncated; missing records are not missing meals.
+        Only when recordContext exists, NAME_ONLY or numeric options may additionally use MENU_VARIETY
+        (requires Mx_NAME and C_FOODS) or EXERCISE_MEAL (requires Mx_NAME and C_EXERCISES).
+        These are qualitative name-level choices, not claims about actual ingredients or nutrient amounts.
+        Do not select several identical menu names to fill the count. Prefer genuinely distinct alternatives.
         INFORMATION requires Mx_PORTION; CALORIES requires Mx_CALORIES; PROTEIN requires Mx_PROTEIN;
         COMPOSITION requires Mx_MACROS. Never use evidence about a different selected or unselected option.
         Select focus and evidence that explain the trade-off of your choice; report uncertainty through facts.

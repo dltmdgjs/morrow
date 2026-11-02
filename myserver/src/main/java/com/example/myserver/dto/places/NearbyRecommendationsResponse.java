@@ -9,7 +9,12 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 public record NearbyRecommendationsResponse(
         String provider, String attribution, String ranking, Personalization personalization,
         List<RestaurantRecommendation> restaurants, RecommendationPolicy policy,
-        @JsonInclude(JsonInclude.Include.NON_NULL) MealGuidance mealGuidance) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) MealGuidance mealGuidance,
+        @JsonInclude(JsonInclude.Include.NON_NULL) MenuComparisonResponse menuPersonalization) {
+    public NearbyRecommendationsResponse(String provider, String attribution, String ranking, Personalization personalization,
+            List<RestaurantRecommendation> restaurants, RecommendationPolicy policy, MealGuidance mealGuidance) {
+        this(provider, attribution, ranking, personalization, restaurants, policy, mealGuidance, null);
+    }
     public NearbyRecommendationsResponse(String provider, String attribution, String ranking, Personalization personalization,
             List<RestaurantRecommendation> restaurants, RecommendationPolicy policy) {
         this(provider, attribution, ranking, personalization, restaurants, policy, null);
@@ -29,7 +34,29 @@ public record NearbyRecommendationsResponse(
             String status, LocalDate asOfDate, Integer dailyCalorieGoal,
             BigDecimal latestWeight, LocalDate latestWeightDate, BigDecimal goalWeight,
             Today today, Recent recent, String proteinComparisonBasis,
-            List<String> guidance, List<String> limitations) {}
+            List<String> guidance, List<String> limitations,
+            @JsonInclude(JsonInclude.Include.NON_NULL) DiningRecordContext diningRecordContext) {
+        public Personalization(String status, LocalDate asOfDate, Integer dailyCalorieGoal,
+                BigDecimal latestWeight, LocalDate latestWeightDate, BigDecimal goalWeight,
+                Today today, Recent recent, String proteinComparisonBasis,
+                List<String> guidance, List<String> limitations) {
+            this(status, asOfDate, dailyCalorieGoal, latestWeight, latestWeightDate, goalWeight,
+                    today, recent, proteinComparisonBasis, guidance, limitations, null);
+        }
+    }
+    /** Bounded observations of this member's stored records, not a complete diet or inferred restaurant facts. */
+    public record DiningRecordContext(DailyTargets targets, List<FoodObservation> foodRecords,
+            long foodRecordCount, boolean foodDetailsTruncated, List<ExerciseObservation> exerciseRecords,
+            long exerciseRecordCount, boolean exerciseDetailsTruncated, List<MealTotals> todayMealTotals) {}
+    /** Same saved-calorie 50:20:30 planning split used by goal setup; not an individual nutrient prescription. */
+    public record DailyTargets(String basis, Integer calories, BigDecimal carbohydrateGrams,
+                               BigDecimal proteinGrams, BigDecimal fatGrams) {}
+    public record FoodObservation(int daysAgo, String mealType, String foodName) {}
+    public record ExerciseObservation(int daysAgo, String exerciseName, Integer durationMinutes,
+                                      Integer caloriesBurned, String category) {}
+    /** An absent meal is omitted. An incomplete nutrient aggregate remains null rather than zero. */
+    public record MealTotals(String mealType, long recordCount, Long calories, BigDecimal carbohydrate,
+                             BigDecimal protein, BigDecimal fat) {}
     public record Today(boolean foodRecorded, int foodRecordCount, Long calories,
                         BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat,
                         boolean exerciseRecorded, Long exerciseMinutes) {}

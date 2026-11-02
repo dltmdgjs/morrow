@@ -2,6 +2,7 @@ package com.daniel.health.morrow.remote;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.Gson;
 import java.net.InetAddress;
 import java.time.Instant;
 import java.util.concurrent.BlockingQueue;
@@ -39,7 +40,7 @@ public final class MealGuidanceGatewayTest {
         assertTrue(gateway.grantMealGuidanceConsent());
         assertTrue(gateway.hasMealGuidanceConsent()); assertFalse(gateway.hasMenuComparisonConsent());
         JsonObject body = search(); assertEquals(5, body.size());
-        assertEquals(1, body.get("mealGuidanceConsentVersion").getAsInt());
+        assertEquals(2, body.get("mealGuidanceConsentVersion").getAsInt());
         for (String forbidden : new String[]{"name", "email", "memberId", "records", "goals", "menus", "photos", "rating"})
             assertFalse(forbidden, body.has(forbidden));
         assertFalse(gateway.currentMember().has("mealGuidanceConsentVersion"));
@@ -56,6 +57,25 @@ public final class MealGuidanceGatewayTest {
         gateway.grantMealGuidanceConsent(); server.enqueue(response()); Result result = new Result();
         gateway.nearbyRestaurantRecommendations(37.5, 127.0, 1000, 8, false, result); result.success();
         assertFalse(body(take()).has("mealGuidanceConsentVersion"));
+    }
+    @Test public void oldVersionOneAgreementRequiresANewExplicitDecisionWithoutLosingTheSession() throws Exception {
+        Gson gson = new Gson();
+        JsonObject previous = gson.toJsonTree(store.current()).getAsJsonObject();
+        previous.addProperty("mealGuidanceConsentVersion", 1);
+        store.replace(gson.fromJson(previous, SessionSnapshot.class));
+        assertTrue(gateway.hasSession());
+        assertFalse(gateway.hasMealGuidanceConsent()); assertFalse(gateway.hasMealGuidanceDecision());
+        assertFalse(search().has("mealGuidanceConsentVersion"));
+        assertEquals(1, store.current().mealGuidanceConsentVersion);
+        assertTrue(gateway.grantMealGuidanceConsent());
+        assertTrue(gateway.hasMealGuidanceConsent()); assertTrue(gateway.hasMealGuidanceDecision());
+        assertEquals(2, search().get("mealGuidanceConsentVersion").getAsInt());
+    }
+    @Test public void aPreviousDeclineRemainsADecisionAndNeverEnablesTheExpandedPurpose() throws Exception {
+        assertTrue(gateway.declineMealGuidanceConsent());
+        assertTrue(gateway.hasMealGuidanceDecision()); assertFalse(gateway.hasMealGuidanceConsent());
+        assertFalse(search().has("mealGuidanceConsentVersion"));
+        assertEquals(-1, store.current().mealGuidanceConsentVersion);
     }
     @Test public void alreadyQueuedReplyIsBlockedAfterWithdrawalAndReagreement() throws Exception {
         QueuedExecutor callbacks = new QueuedExecutor(); gateway = gateway(callbacks);
@@ -75,7 +95,7 @@ public final class MealGuidanceGatewayTest {
         assertEquals(0, delivered.get()); assertFalse(gateway.hasMealGuidanceConsent()); assertFalse(gateway.hasMealGuidanceDecision());
     }
     @Test public void delayedTokenAndProfileWritesPreserveWithdrawalAndManualConsent() {
-        SessionSnapshot before = store.current().withMealGuidanceConsent(1).withMenuComparisonConsent(1); store.replace(before);
+        SessionSnapshot before = store.current().withMealGuidanceConsent(2).withMenuComparisonConsent(1); store.replace(before);
         SessionSnapshot delayed = SessionSnapshot.validate(authentication(17, "rotated"), before);
         assertTrue(store.updateMealGuidanceConsent(before, -1));
         assertTrue(store.replacePreservingMenuComparisonConsent(before, delayed));
@@ -83,9 +103,9 @@ public final class MealGuidanceGatewayTest {
         SessionSnapshot profileBefore = store.current();
         JsonObject profile = profileBefore.member.deepCopy(); profile.addProperty("name", "합성 회원");
         SessionSnapshot oldProfile = profileBefore.withMember(profile);
-        assertTrue(store.updateMealGuidanceConsent(profileBefore, 1));
+        assertTrue(store.updateMealGuidanceConsent(profileBefore, 2));
         assertTrue(store.replacePreservingMenuComparisonConsent(profileBefore, oldProfile));
-        assertEquals(1, store.current().mealGuidanceConsentVersion); assertEquals(1, store.current().menuComparisonConsentVersion);
+        assertEquals(2, store.current().mealGuidanceConsentVersion); assertEquals(1, store.current().menuComparisonConsentVersion);
     }
     @Test public void failedConsentWriteFailsClosedWithoutNetworkOrRestorableAgreement() {
         store.failNextWrite = true; assertFalse(gateway.grantMealGuidanceConsent());

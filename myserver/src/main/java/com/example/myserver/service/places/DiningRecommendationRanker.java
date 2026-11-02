@@ -7,10 +7,13 @@ import com.example.myserver.dto.places.NearbyRecommendationsResponse.MealGuidanc
 import com.example.myserver.dto.places.NearbyRecommendationsResponse.RecommendationPolicy;
 import com.example.myserver.dto.places.NearbyRecommendationsResponse.RestaurantRecommendation;
 import com.example.myserver.dto.places.NearbyRestaurantsResponse;
+import com.example.myserver.dto.places.MenuComparisonResponse;
 import com.example.myserver.service.places.OfficialMenuCatalogProperties.Entry;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -35,6 +38,105 @@ public class DiningRecommendationRanker {
 
     /** Match a separate own-data meal direction to transient Google categories, never nutrient scores. */
     public NearbyRecommendationsResponse rankWithMealGuidance(NearbyRestaurantsResponse places, Personalization context, MealGuidance guidance) {
+        return rankWithMealGuidance(places, context, guidance, GooglePlacesClient.MAX_RECOMMENDATION_CANDIDATES);
+    }
+
+    /**
+     * Apply an upstream validated own-record/menu selection locally. The model never sees these
+     * restaurant identities. Re-resolve each menu against its exact branch before publishing;
+     * missing nutrition stays unknown and never produces a numerical restaurant health score.
+     */
+    public NearbyRecommendationsResponse rankWithPersonalization(NearbyRestaurantsResponse places,
+            Personalization context, MealGuidance guidance, MenuComparisonResponse comparison) {
+        if (comparison == null || !"COMPARED".equals(comparison.status()) || comparison.rankings() == null
+                || comparison.rankings().isEmpty()) {
+            return withComparison(rankWithMealGuidance(places, context, guidance), comparison);
+        }
+        // A supplemental search can bring the eventual selected branch after the original top 20.
+        var all = rankWithMealGuidance(places, context, guidance, GooglePlacesClient.MAX_RECOMMENDATION_CANDIDATES * 2);
+        Map<String, MenuComparisonResponse.Ranking> selections = new LinkedHashMap<>();
+        for (var selection : comparison.rankings()) {
+            if (selection != null && selection.comparisonRef() != null)
+                selections.putIfAbsent(selection.comparisonRef(), selection);
+        }
+        Map<String, List<Entry>> branchMenus = new LinkedHashMap<>();
+        List<RestaurantRecommendation> refreshedCards = new ArrayList<>();
+        for (var card : all.restaurants()) {
+            // Catalog filtering also checks its current clock, including expiry during provider I/O.
+            var currentMenus = catalog.find(card.placeId()).stream()
+                    .filter(menu -> card.placeId().equals(menu.placeId())
+                            && !context.asOfDate().isBefore(menu.checkedAt())
+                            && !context.asOfDate().isAfter(menu.expiresAt()))
+                    .sorted(Comparator.comparing(Entry::menuId)).toList();
+            branchMenus.put(card.placeId(), currentMenus.stream().filter(menu -> !menu.developmentPreview()).toList());
+            // Revalidate unselected cards too: source expiry must not leak through the fallback tail.
+            refreshedCards.add(refreshDiscoveryCard(card, currentMenus));
+        }
+        Map<String, RestaurantRecommendation> promoted = new LinkedHashMap<>();
+        LinkedHashSet<String> validRefs = new LinkedHashSet<>();
+        for (var selection : selections.values()) {
+            for (var card : refreshedCards) {
+                var menus = branchMenus.get(card.placeId());
+                if (menus.stream().noneMatch(menu -> selection.comparisonRef().equals(OfficialMenuCatalog.comparisonRef(menu)))) continue;
+                validRefs.add(selection.comparisonRef());
+                if (promoted.containsKey(card.placeId())) continue;
+                List<Entry> selectedMenus = new ArrayList<>();
+                for (String ref : selections.keySet()) {
+                    menus.stream().filter(menu -> ref.equals(OfficialMenuCatalog.comparisonRef(menu)))
+                            .forEach(menu -> { if (!selectedMenus.contains(menu)) selectedMenus.add(menu); });
+                }
+                menus.stream().filter(menu -> !selectedMenus.contains(menu)).forEach(selectedMenus::add);
+                promoted.put(card.placeId(), new RestaurantRecommendation(card.placeId(), card.name(), card.address(),
+                        card.latitude(), card.longitude(), card.distanceMeters(), card.googleMapsUri(), card.attributions(),
+                        card.types(), card.typeHints(), "AVAILABLE", card.menuGuide(),
+                        selectedMenus.stream().limit(3).map(DiningRecommendationRanker::discoveryMenu).toList(),
+                        card.rating(), card.userRatingCount(), card.photos(), "RECORD_MENU_GUIDANCE",
+                        selection.reasons(), "RECORD_MENU_GUIDANCE", card.orderingTips()));
+            }
+        }
+        if (promoted.isEmpty()) return withComparison(rankWithMealGuidance(places, context, guidance),
+                MenuComparisonResponse.empty("NO_ELIGIBLE_MENUS", comparison.inputMenuCount()));
+        var ordered = new ArrayList<>(promoted.values());
+        refreshedCards.stream().filter(card -> !promoted.containsKey(card.placeId())).forEach(ordered::add);
+        List<RestaurantRecommendation> published = ordered.stream().limit(GooglePlacesClient.MAX_RECOMMENDATION_CANDIDATES).toList();
+        var publishedRefs = published.stream().flatMap(card -> card.recommendedMenus().stream())
+                .map(MenuRecommendation::comparisonRef).filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        var effective = new MenuComparisonResponse(comparison.status(), comparison.provider(), comparison.inputMenuCount(),
+                comparison.comparedMenuCount(), selections.values().stream()
+                        .filter(selection -> validRefs.contains(selection.comparisonRef()) && publishedRefs.contains(selection.comparisonRef())).toList());
+        List<String> criteria = List.of(
+                "목표·식사·운동 기록과 확인된 메뉴를 함께 살펴본 선택지를 먼저 보여드려요. 식당의 건강 점수 순위는 아니에요.",
+                "영양정보가 없는 확인 메뉴도 메뉴명 기준으로 비교하며, 미공개 영양값·재료·조리법은 만들어내지 않아요.",
+                "개인화 선택 뒤의 식당은 기존 식사 방향·거리·평점 탐색 순서를 유지하고, 메뉴 미확인 식당도 살펴볼 수 있어요.",
+                "메뉴 출처·지점 연결·유효기간을 다시 확인한 뒤 최대 20곳을 표시해요. 매장의 현재 판매 여부는 확인해 주세요.",
+                "Google 식당·사진·리뷰·현재 위치는 메뉴 비교 AI에 보내거나 캐시하지 않아요.");
+        int verifiedCount = (int) published.stream().filter(card -> card.recommendedMenus().stream().anyMatch(menu -> !menu.developmentPreview())).count();
+        int comparedCount = (int) published.stream().filter(card -> "RECORD_MENU_GUIDANCE".equals(card.recommendationBasis())).count();
+        return new NearbyRecommendationsResponse(all.provider(), all.attribution(), "PERSONALIZED_MENU_CHOICES", context,
+                published, new RecommendationPolicy("5.0", criteria, verifiedCount, comparedCount), guidance, effective);
+    }
+
+    private static NearbyRecommendationsResponse withComparison(NearbyRecommendationsResponse response, MenuComparisonResponse comparison) {
+        return new NearbyRecommendationsResponse(response.provider(), response.attribution(), response.ranking(), response.personalization(),
+                response.restaurants(), response.policy(), response.mealGuidance(), comparison);
+    }
+
+    private static RestaurantRecommendation refreshDiscoveryCard(RestaurantRecommendation card, List<Entry> current) {
+        List<MenuRecommendation> menus = current.stream().limit(3).map(DiningRecommendationRanker::discoveryMenu).toList();
+        boolean expired = !card.recommendedMenus().isEmpty() && menus.isEmpty();
+        boolean typeGuidance = "TYPE_GUIDANCE".equals(card.recommendationBasis());
+        String basis = expired && !typeGuidance ? "GENERAL_DISCOVERY" : card.recommendationBasis();
+        String tier = expired && !typeGuidance ? "DISCOVERY_ONLY" : card.recommendationTier();
+        List<String> reasons = expired && !typeGuidance
+                ? List.of("선택한 반경 안에서 찾은 식당이에요. 사진·거리·평점을 참고해 살펴보세요.") : card.recommendationReasons();
+        return new RestaurantRecommendation(card.placeId(), card.name(), card.address(), card.latitude(), card.longitude(),
+                card.distanceMeters(), card.googleMapsUri(), card.attributions(), card.types(), card.typeHints(),
+                menus.isEmpty() ? "UNAVAILABLE" : "AVAILABLE", menus.isEmpty() ? "" : card.menuGuide(), menus,
+                card.rating(), card.userRatingCount(), card.photos(), tier, reasons, basis, card.orderingTips());
+    }
+
+    private NearbyRecommendationsResponse rankWithMealGuidance(NearbyRestaurantsResponse places, Personalization context, MealGuidance guidance,
+            int candidateLimit) {
         List<String> relatedTypes = MealGuidanceService.searchTypes(guidance);
         List<NearbyRestaurantsResponse.Restaurant> ordered = places.restaurants();
         boolean hasRelated = ordered.stream().anyMatch(place -> matchesTypes(place.types(), relatedTypes));
@@ -52,7 +154,7 @@ public class DiningRecommendationRanker {
             merged.addAll(mixTypes(related, List.of())); merged.addAll(mixTypes(ordinary, merged)); ordered = List.copyOf(merged);
         }
         // Select the final 20 only AFTER type prioritization, retaining related rows from the one supplemental search.
-        var discovery = rankDiscovery(new NearbyRestaurantsResponse(places.provider(), places.attribution(), places.ranking(), ordered), context);
+        var discovery = rankDiscovery(new NearbyRestaurantsResponse(places.provider(), places.attribution(), places.ranking(), ordered), context, candidateLimit);
         if (!"READY".equals(guidance.status())) return new NearbyRecommendationsResponse(discovery.provider(), discovery.attribution(),
                 discovery.ranking(), context, discovery.restaurants(), discovery.policy(), guidance);
         List<RestaurantRecommendation> cards = new ArrayList<>();
@@ -123,9 +225,13 @@ public class DiningRecommendationRanker {
      * personalized menu comparison is an explicit, separate action, never a restaurant health score.
      */
     public NearbyRecommendationsResponse rankDiscovery(NearbyRestaurantsResponse places, Personalization context) {
+        return rankDiscovery(places, context, GooglePlacesClient.MAX_RECOMMENDATION_CANDIDATES);
+    }
+
+    private NearbyRecommendationsResponse rankDiscovery(NearbyRestaurantsResponse places, Personalization context, int candidateLimit) {
         List<RestaurantRecommendation> restaurants = new ArrayList<>();
         boolean anyPreview = false;
-        for (var place : places.restaurants().stream().limit(GooglePlacesClient.MAX_RECOMMENDATION_CANDIDATES).toList()) {
+        for (var place : places.restaurants().stream().limit(candidateLimit).toList()) {
             List<MenuRecommendation> menus = catalog.find(place.placeId()).stream()
                     .sorted(Comparator.comparing(Entry::menuId)).limit(3)
                     .map(DiningRecommendationRanker::discoveryMenu).toList();

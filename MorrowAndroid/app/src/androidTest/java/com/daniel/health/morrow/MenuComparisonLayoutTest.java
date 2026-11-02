@@ -189,9 +189,9 @@ public final class MenuComparisonLayoutTest {
                 assertNotNull(findText(activity.getWindow().getDecorView(), "메뉴명 기준 참고 · 2순위"));
                 assertNotNull(findTag(activity.getWindow().getDecorView(), "menu-comparison-basis-note"));
                 assertNotNull(findText(activity.getWindow().getDecorView(), "분량 미공개"));
-                assertNotNull(findText(activity.getWindow().getDecorView(), "영양 정보 미확인"));
-                assertNotNull(findText(activity.getWindow().getDecorView(), "열량 미확인"));
-                assertNotNull(findText(activity.getWindow().getDecorView(), "탄수화물 미확인 · 단백질 미확인 · 지방 미확인"));
+                assertNotNull(findText(activity.getWindow().getDecorView(), "영양 정보 미공개 · 메뉴명 참고"));
+                assertNull(findText(activity.getWindow().getDecorView(), "열량 미확인"));
+                assertNull(findText(activity.getWindow().getDecorView(), "탄수화물 미확인 · 단백질 미확인 · 지방 미확인"));
                 assertNull(findText(activity.getWindow().getDecorView(), "열량 0 kcal"));
                 assertNotNull(findText(activity.getWindow().getDecorView(), "메뉴 출처 보기"));
                 assertEquals("fixture-first", value.selected.placeId);

@@ -23,4 +23,12 @@ public interface ExerciseRecordRepository extends JpaRepository<ExerciseRecord,L
          Long memberId, LocalDate start, LocalDate end, Pageable pageable);
  long countByMemberIdAndDateBetween(Long memberId, LocalDate start, LocalDate end);
  Optional<ExerciseRecord> findByIdAndMemberId(Long id, Long memberId);
+ @org.springframework.data.jpa.repository.Query("select e.date as date, e.exerciseName as exerciseName, e.duration as durationMinutes, e.caloriesBurned as caloriesBurned, master.category as category from ExerciseRecord e left join e.exerciseMaster master where e.member.id = :memberId and e.date between :start and :end order by e.date desc, e.id desc")
+ List<DiningExerciseObservation> findDiningObservations(@org.springframework.data.repository.query.Param("memberId") Long memberId,
+         @org.springframework.data.repository.query.Param("start") LocalDate start,
+         @org.springframework.data.repository.query.Param("end") LocalDate end, Pageable pageable);
+ interface DiningExerciseObservation {
+  LocalDate getDate(); String getExerciseName(); Integer getDurationMinutes(); Integer getCaloriesBurned();
+  com.example.myserver.domain.exercise.ExerciseCategory getCategory();
+ }
 }
