@@ -291,6 +291,11 @@ public final class ExerciseWeightRecoveryJourneyTest {
                 if (!"Bearer synthetic-loopback-access".equals(request.getHeader("Authorization")))
                     return violation("Request did not use the disposable memory-only session");
                 String path = request.getRequestUrl().encodedPath();
+                if ("GET".equals(request.getMethod()) && "/api/exercises/search".equals(path)) {
+                    if (!"러닝".equals(request.getRequestUrl().queryParameter("keyword")))
+                        return violation("The recovery fixture only searches its explicitly entered exercise");
+                    return new MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json").setBody("[]");
+                }
                 if ("POST".equals(request.getMethod()) && "/api/members/17/exercises/estimate".equals(path)) {
                     estimates.incrementAndGet();
                     JsonObject body = body(request);

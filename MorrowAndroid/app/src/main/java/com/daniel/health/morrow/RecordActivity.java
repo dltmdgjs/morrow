@@ -15,12 +15,12 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import com.daniel.health.morrow.data.RecordPayloads;
 import com.daniel.health.morrow.data.RecordSaveEvent;
+import com.daniel.health.morrow.data.RecordDateContext;
 import com.daniel.health.morrow.data.FoodCatalogSelection;
 import com.daniel.health.morrow.data.FoodNutritionPreview;
 import com.daniel.health.morrow.data.WeightScaleSeed;
 import com.daniel.health.morrow.remote.*;
 import com.daniel.health.morrow.ui.DesignUi;
-import com.daniel.health.morrow.ui.CalendarSheet;
 import com.daniel.health.morrow.ui.ConfirmSheet;
 import com.daniel.health.morrow.ui.IconButton;
 import com.daniel.health.morrow.ui.FoodNutritionCard;
@@ -49,7 +49,6 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
     private ActionButton exerciseRecordWeight;
     private FrameLayout photoContainer;
     private SegmentControl entryModes,mealControl;
-    private ActionButton dateControl;
     private RecordFeedbackPresenter recordFeedback;
     private final ActivityResultLauncher<Intent> exerciseWeightEditor=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
         if(state==null||!"EXERCISE".equals(state.kind))return;
@@ -74,11 +73,12 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
         recordFeedback=new RecordFeedbackPresenter(this,api);
         if(!state.initialized){
             state.kind=getIntent().getStringExtra("type");if(!Arrays.asList("FOOD","EXERCISE","WEIGHT").contains(state.kind)){finish();return;}
-            try{state.date=LocalDate.parse(getIntent().getStringExtra("date"));}catch(Exception e){state.date=LocalDate.now();}
+            String savedRecord=getIntent().getStringExtra("record");
+            JsonObject record=savedRecord==null?null:JsonParser.parseString(savedRecord).getAsJsonObject();
+            state.date=RecordDateContext.resolve(getIntent().getStringExtra("date"),str(record,"date"),LocalDate.now(java.time.ZoneId.of("Asia/Seoul")));
             String initialMeal=getIntent().getStringExtra("mealType");
             if("FOOD".equals(state.kind)&&Arrays.asList(meals).contains(initialMeal))state.meal=initialMeal;
-            String savedRecord=getIntent().getStringExtra("record");
-            if(savedRecord!=null){JsonObject record=JsonParser.parseString(savedRecord).getAsJsonObject();state.id=id(record);state.meal=str(record,"mealType","BREAKFAST");
+            if(record!=null){state.id=id(record);state.meal=str(record,"mealType","BREAKFAST");
                 if(state.kind.equals("WEIGHT"))state.weightOriginal=record.deepCopy();
                 if(state.kind.equals("FOOD"))state.foodOriginal=record.deepCopy();
                 state.values.put("name",str(record,state.kind.equals("FOOD")?"foodName":"exerciseName"));
@@ -145,19 +145,13 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
         startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();
     }
     private void render(){
-        int y=screen==null?0:screen.scroll.getScrollY();screen=DesignUi.screen(this);fields.clear();foodNutritionCard=null;catalogResults=null;exerciseEstimateValue=null;exerciseEstimateDetail=null;exerciseRecordWeight=null;entryModes=null;mealControl=null;dateControl=null;LinearLayout page=screen.content;
+        int y=screen==null?0:screen.scroll.getScrollY();screen=DesignUi.screen(this);fields.clear();foodNutritionCard=null;catalogResults=null;exerciseEstimateValue=null;exerciseEstimateDetail=null;exerciseRecordWeight=null;entryModes=null;mealControl=null;LinearLayout page=screen.content;
         LinearLayout header=row(this);IconButton backButton=new IconButton(this,"back","기록 화면 나가기",this::back);backButton.setTag("record-back");header.addView(backButton,new LinearLayout.LayoutParams(dp(this,48),dp(this,48)));page.addView(header);
         String title=state.kind.equals("FOOD")?"식사":state.kind.equals("EXERCISE")?"활동":"체중";
         add(page,text(this,title+(state.id>0?" 수정":state.kind.equals("WEIGHT")?" 기록":" 남기기"),26,INK,true),18);
         add(page,text(this,state.kind.equals("WEIGHT")?"측정한 체중을 눈금에 맞춰주세요.":"저장 완료 후 내 기록에 반영됩니다.",14,MUTED,false),12);
         if(!state.error.isEmpty()&&!state.photoMode)add(page,text(this,state.error,14,BLUE,false),16);
-        dateControl=button(this,state.date.toString()+" · 날짜 변경",false,()->{
-            if(inputLocked())return;
-            CalendarSheet.show(this,state.date,selected->{
-                if(inputLocked()||selected.equals(state.date))return;
-                state.date=selected;state.dirty=true;if(state.kind.equals("WEIGHT"))state.startWeight(api,true);else {state.refreshExercisePreview();render();}
-            });
-        });dateControl.setTag("record-date");dateControl.setEnabled(!inputLocked());add(page,dateControl,18);
+        TextView dateContext=text(this,state.date+" 기록",12,MUTED,false);dateContext.setTag("record-date-context");dateContext.setContentDescription("기록 날짜 "+state.date);add(page,dateContext,10);
         if(state.kind.equals("FOOD")){
             add(page,text(this,"식사 시간",13,INK,true),16);
             mealControl=segmented(this,new String[]{"아침","점심","저녁","간식"},Math.max(0,Arrays.asList(meals).indexOf(state.meal)),position->{
@@ -251,7 +245,7 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
         updatePhotoControls();
     }
     private void updatePhotoControls(){
-        boolean enabled=!inputLocked();if(entryModes!=null)entryModes.setEnabled(enabled);if(dateControl!=null)dateControl.setEnabled(enabled);if(mealControl!=null)mealControl.setEnabled(enabled);
+        boolean enabled=!inputLocked();if(entryModes!=null)entryModes.setEnabled(enabled);if(mealControl!=null)mealControl.setEnabled(enabled);
     }
     @Override public void onPhotoStateChanged(){updatePhotoControls();}
     @Override public void onPhotoSaveFeedback(JsonObject feedback){

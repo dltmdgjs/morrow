@@ -128,14 +128,15 @@ public final class UnifiedMealEntryJourneyTest {
         assertEquals("No unrelated API may be called by this editor fixture", 0, unexpected.get());
     }
 
-    @Test public void allThreeEntryModesStayInOneActivityAndOnlyOneDateAndMealControlExist() {
+    @Test public void allThreeEntryModesStayInOneActivityWithOneFixedDateAndMealControl() {
         launch(false); AtomicReference<RecordActivity> initial = new AtomicReference<>();
         host.onActivity(activity -> initial.set(activity));
         assertModeLabels("검색", "사진", "직접 입력"); assertTrue(shown("record-input-query"));
         mode(1); assertTrue(shown("photo-source-gallery")); assertTrue(shown("photo-source-camera"));
         assertFalse(shown("record-input-query")); assertFalse(shown("record-save"));
-        assertFalse("Inline photo does not duplicate the date picker", shown("photo-date"));
-        assertEquals(1, taggedCount("record-date")); assertEquals(1, taggedCount("record-meal"));
+        assertFixedDate("2026-10-01");
+        assertFalse("Inline photo does not duplicate its parent's date caption", shown("photo-date-context"));
+        assertEquals(1, taggedCount("record-date-context")); assertEquals(1, taggedCount("record-meal"));
         assertFalse("The old separate photo entry row is gone", shown("record-photo-entry"));
         mode(2); assertTrue(shown("record-input-name")); assertFalse(shown("photo-source-gallery"));
         mode(0); assertTrue(shown("record-input-query"));
@@ -214,10 +215,9 @@ public final class UnifiedMealEntryJourneyTest {
         assertEquals(0, server.getRequestCount()); assertNoPhotoActivity();
     }
 
-    @Test public void sharedDateAndMealApplyToConfirmedPhotoBatchAndRefreshTheCaller() throws Exception {
-        launch(true); mode(1);
-        clickTag("record-date"); clickTag("record-calendar-day-2026-10-02"); clickTag("record-calendar-confirm");
-        meal(2); assertTrue(textOf("record-date").startsWith("2026-10-02"));
+    @Test public void fixedLaunchDateAndMealApplyToConfirmedPhotoBatchAndRefreshTheCaller() throws Exception {
+        launch(true, "2026-10-02"); mode(1);
+        meal(2); assertFixedDate("2026-10-02");
         File source = prepareSynthetic(); analyze();
         await(() -> shown("photo-review-item-1"), "Two foods should appear inside the existing editor");
         assertEquals(1, taggedCount("photo-review-card")); assertTrue(textOf("photo-review-excluded").contains("김치"));
@@ -253,7 +253,7 @@ public final class UnifiedMealEntryJourneyTest {
         assertEquals(1, analyses.get()); assertEquals(0, writes.get()); assertEquals(0, searches.get()); assertNoPhotoActivity();
     }
 
-    @Test public void analyzingLocksModeDateAndMealUntilTheSingleResponseReturns() throws Exception {
+    @Test public void analyzingLocksModeAndMealWhileDateRemainsANoninteractiveCaption() throws Exception {
         delayedAnalysis = true; launch(false); mode(1); prepareSynthetic(); analyze();
         await(() -> analyses.get() == 1, "Only one synthetic analysis request should start");
         assertCommonControlsLocked(); assertFalse(enabled("photo-analyze"));
@@ -265,7 +265,7 @@ public final class UnifiedMealEntryJourneyTest {
         assertTrue(shown("photo-source-gallery")); assertEquals(1, selected("record-entry-mode"));
         assertEquals(0, selected("record-meal")); assertEquals(0, writes.get());
         analysisGate.countDown(); await(() -> shown("photo-review-item-0"), "Analysis should release the shared controls");
-        assertTrue(enabled("record-date")); assertTrue(enabled("record-entry-mode")); assertTrue(enabled("record-meal"));
+        assertFixedDate("2026-10-01"); assertTrue(enabled("record-entry-mode")); assertTrue(enabled("record-meal"));
         assertEquals(1, analyses.get()); assertNoPhotoActivity();
     }
 
@@ -315,7 +315,10 @@ public final class UnifiedMealEntryJourneyTest {
     }
 
     private void launch(boolean result) {
-        Intent intent = new Intent(context, RecordActivity.class).putExtra("type", "FOOD").putExtra("date", "2026-10-01");
+        launch(result, "2026-10-01");
+    }
+    private void launch(boolean result, String date) {
+        Intent intent = new Intent(context, RecordActivity.class).putExtra("type", "FOOD").putExtra("date", date);
         host = result ? ActivityScenario.launchActivityForResult(intent) : ActivityScenario.launch(intent);
     }
     private void readyPhoto() throws Exception {
@@ -367,7 +370,7 @@ public final class UnifiedMealEntryJourneyTest {
             try { assertFalse("Pending result must release the shared input lock", (Boolean) field(draft(photo(activity)), "pickerPending")); }
             catch (Exception failure) { throw new AssertionError(failure); }
         });
-        assertTrue(enabled("record-entry-mode")); assertTrue(enabled("record-date")); assertTrue(enabled("record-meal"));
+        assertTrue(enabled("record-entry-mode")); assertFixedDate("2026-10-01"); assertTrue(enabled("record-meal"));
     }
     private void analyze() { clickTag("photo-analyze"); onView(withId(android.R.id.button1)).perform(click()); }
     private void saveWithConfirmation() { clickTag("photo-save"); onView(withId(android.R.id.button1)).perform(click()); }
@@ -388,12 +391,26 @@ public final class UnifiedMealEntryJourneyTest {
             for (int i = 0; i < labels.length; i++) assertEquals(labels[i], ((TextView) options.getChildAt(i)).getText().toString()); });
     }
     private void assertCommonControlsLocked() {
-        for (String tag : new String[]{"record-entry-mode", "record-date", "record-meal"}) assertFalse(tag + " must stay locked", enabled(tag));
+        assertFixedDate("2026-10-01");
+        for (String tag : new String[]{"record-entry-mode", "record-meal"}) assertFalse(tag + " must stay locked", enabled(tag));
         host.onActivity(activity -> {
             for (String tag : new String[]{"record-entry-mode", "record-meal"}) {
                 ViewGroup control = activity.getWindow().getDecorView().findViewWithTag(tag);
                 for (int i = 0; i < control.getChildCount(); i++) assertFalse(control.getChildAt(i).isEnabled());
             }
+        });
+    }
+    private void assertFixedDate(String expected) {
+        host.onActivity(activity -> {
+            View root = activity.getWindow().getDecorView();
+            assertNull("The editor no longer owns a date chooser", root.findViewWithTag("record-date"));
+            assertNull("Neither photo mode nor its host may offer another date chooser", root.findViewWithTag("photo-date"));
+            TextView caption = root.findViewWithTag("record-date-context");
+            assertNotNull("The fixed date remains visible to avoid recording under an unnoticed date", caption);
+            assertTrue(caption.isShown()); assertTrue(caption.getText().toString().contains(expected));
+            assertFalse(caption.isClickable()); assertFalse(caption.isLongClickable());
+            assertFalse("A date caption cannot open a calendar", caption.performClick());
+            assertNull(root.findViewWithTag("record-calendar-confirm"));
         });
     }
     private void setInput(String key, String value) { setText("record-input-" + key, value); }
