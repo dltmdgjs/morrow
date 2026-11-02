@@ -15,6 +15,7 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class CasualAnswerValidator {
+    public static final String NO_OFFICIAL_LOOKUP = "공식 권장 수치를 확인하는 기능은 제공하지 않아요.";
     private static final String AMOUNT = "\\d+(?:[.,]\\d+)?\\s*(?:kcal|킬로칼로리|칼로리|mg|밀리그램|g|그램)(?![a-z])";
     private static final Pattern OFFICIAL = pattern(
             "\\b(?:hhs|eatwell|who|kdri|cdc)(?=\\b|에서|에|의|가|는)|세계보건기구|\\[K\\d+]|https?://"
@@ -67,7 +68,8 @@ public class CasualAnswerValidator {
             // Keep the accompanying sentence so no app entries are never confused with no activity.
             String answer = raw.replace("[NO_APP_RECORDS]", "").strip();
             if (answer.isBlank()) reject(audit, false, false);
-            String normalized = Normalizer.normalize(answer, Normalizer.Form.NFKC).replaceAll("\\p{Cf}", "");
+            String normalized = Normalizer.normalize(answer, Normalizer.Form.NFKC).replaceAll("\\p{Cf}", "")
+                    .replace(NO_OFFICIAL_LOOKUP, "");
             if (OFFICIAL.matcher(normalized).find()) reject(audit, true, Pattern.compile("\\d").matcher(normalized).find());
             if (PRECISE_PRESCRIPTION.matcher(normalized).find()) reject(audit, true, true);
             if (EXERCISE_STANDARD.matcher(normalized).find()) reject(audit, true, true);

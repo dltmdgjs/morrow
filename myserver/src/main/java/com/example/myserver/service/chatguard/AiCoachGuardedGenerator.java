@@ -11,17 +11,13 @@ import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.ai.tool.metadata.ToolMetadata;
-import org.springframework.context.annotation.Primary;
 import org.springframework.lang.Nullable;
-import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import org.springframework.beans.factory.annotation.Autowired;
 
-/** Same persistence/SSE contracts; only validated output leaves this server-side boundary. */
-@Service
-@Primary
+/** Archived RAG implementation for explicit historical tests/experiments only; never a runtime bean. */
 public class AiCoachGuardedGenerator implements AiChatGenerator, AiChatStreamingGenerator, AiChatPreflight {
     private final ChatScopeGuard scopes;
     private final KnowledgeSearchIntentPlanner intents;

@@ -28,6 +28,16 @@ public final class ChatIntentPlanner {
     private static final Pattern NORMATIVE = pattern("해야|하는\\s*게|권장|성인|\\b(?:should|adults?|recommended|need)\\b");
     private static final Pattern QUANTITY_FOLLOWUP = pattern("^(?:그럼|그러면|그렇다면)\\s*(?:일주일|하루|한\\s*주)?(?:에는|에|는)?\\s*(?:몇\\s*(?:번|분|회|일)|며칠|얼마나)(?:이야|인가요|일까요|해야\\s*(?:해|하나요))?[.!?~ ]*$|^(?:then|and)\\s+how\\s+(?:many\\s+(?:days?|minutes?|times?)(?:\\s+(?:per|a)\\s+(?:week|day))?|often|much)[.!? ]*$");
     private static final Pattern COACH_FOLLOWUP = pattern("^(?:(?:그럼|그러면|그렇다면)\\s*)?(?:다른\\s*(?:거|것|메뉴|운동)|또\\s*다른\\s*거).{0,14}(?:추천(?:해\\s*줘|해주세요)?|알려(?:줘|주세요)?|있어|있을까|어때)[.!?~ ]*$|^(?:then |and )?(?:another|a different|other) (?:one|option|meal|idea)(?: please)?[.!? ]*$|^(?:then |and )?(?:can you |could you )?(?:suggest|recommend) (?:something else|another (?:one|option|meal|idea))[.!? ]*$");
+    private static final String RATIONALE_TARGET = "(?:(?:이|그)\\s*)?(?:운동|식단|메뉴|음식|식사)";
+    private static final String RATIONALE_RECOMMENDED = "추천(?:했어|했어요|하셨나요|한\\s*거야|한\\s*건가요)";
+    private static final Pattern COACH_RATIONALE_FOLLOWUP = pattern(
+            "^(?:(?:그럼|그러면|그렇다면)\\s*)?(?:"
+                    + "왜\\s*(?:" + RATIONALE_TARGET + "(?:을|를)?\\s*)?" + RATIONALE_RECOMMENDED
+                    + "|" + RATIONALE_TARGET + "(?:은|는)?\\s*왜\\s*" + RATIONALE_RECOMMENDED
+                    + "|(?:" + RATIONALE_TARGET + "(?:을|를)?\\s*)?추천(?:한|해\\s*준)\\s*(?:이유|근거)(?:가|는|를)?\\s*"
+                    + "(?:뭐야|뭐예요|뭔가요|무엇인가요|알려\\s*줘|알려\\s*주세요)"
+                    + "|why (?:did you|do you) recommend (?:(?:this|that) (?:exercise|workout|meal|food|menu)|this|that)"
+                    + ")[.!?~ ]*$");
     private static final Pattern RECORD_FOLLOWUP = pattern("^(?:러닝|달리기|걷기|수영|자전거|스쿼트|running|ran|walking|walked|swimming|cycling).{0,12}\\d+(?:[.]\\d+)?\\s*(?:분|시간|minutes?|mins?|hours?)(?:\\s*(?:했어|했어요|했음))?[.!? ]*$");
     // A referenced record is not necessarily the requested recommendation. Keep these
     // direct target patterns narrow: "식사 기록을 참고해서 운동을 추천" targets exercise,
@@ -71,6 +81,61 @@ public final class ChatIntentPlanner {
             } else resolved = resolve(user.content(), resolved);
         }
         return resolved == null ? direct(current) : resolved;
+    }
+
+    /** Runtime policy: official wording never selects document retrieval. The original planner
+     * remains available to archived RAG experiments, while record/privacy intent is preserved. */
+    public ChatIntentDecision planRecordFirst(List<ChatMessageContext> history, ScopeDecision scope) {
+        if (scope.blocksChat()) return withoutKnowledge(plan(history, scope));
+        ChatIntentDecision resolved = null;
+        for (var turn : AssistantChoiceContinuation.userTurns(history)) {
+            if (resolved != null && (resolved.intent() == CASUAL_COACHING || resolved.intent() == PERSONAL_COACHING)
+                    && AssistantChoiceContinuation.matches(turn.content(), turn.previousAssistant()))
+                resolved = new ChatIntentDecision(resolved.intent(), resolved.recordType(), true,
+                        resolved.resolvedQuestion() + "\n" + turn.content());
+            else if (continuesPersonalRationale(turn, resolved))
+                resolved = new ChatIntentDecision(PERSONAL_RECORD_QUERY, resolved.recordType(), true,
+                        resolved.resolvedQuestion() + "\n" + turn.content());
+            else resolved = withoutKnowledge(resolve(turn.content(), resolved));
+        }
+        return resolved == null ? withoutKnowledge(plan(history, scope)) : resolved;
+    }
+
+    private static boolean continuesPersonalRationale(AssistantChoiceContinuation.UserTurn turn, ChatIntentDecision prior) {
+        if (prior == null || !isPersonalRecommendationOrRationale(prior) || turn.content().length() > 160
+                || turn.previousAssistant() == null || turn.previousAssistant().isBlank()
+                || !COACH_RATIONALE_FOLLOWUP.matcher(normalize(turn.content())).matches()) return false;
+        var target = type(turn.content());
+        // A new named subject is not an implicit request to read the previous subject's records.
+        return target == ChatIntentDecision.RecordType.UNKNOWN
+                || prior.recordType() == ChatIntentDecision.RecordType.UNKNOWN || target == prior.recordType();
+    }
+
+    private static boolean isPersonalRecommendationOrRationale(ChatIntentDecision prior) {
+        if (prior.intent() == PERSONAL_COACHING) return true;
+        if (prior.intent() != PERSONAL_RECORD_QUERY || !prior.continuation()) return false;
+        String previousTurn = prior.resolvedQuestion().substring(prior.resolvedQuestion().lastIndexOf('\n') + 1);
+        return COACH_RATIONALE_FOLLOWUP.matcher(normalize(previousTurn)).matches();
+    }
+
+    private static ChatIntentDecision withoutKnowledge(ChatIntentDecision planned) {
+        if (!planned.requiresKnowledge()) return planned;
+        String query = normalize(planned.resolvedQuestion());
+        // The noun in "compare with official recommendations" is not a request to
+        // propose a new workout. Keep explicit recommend/suggest verbs and Korean actions.
+        String action = query.replaceAll("\\b(?:recommendations?|recommended)\\b", "");
+        ChatIntent intent = planned.needsHealthTools()
+                ? COACHING.matcher(action).find() ? PERSONAL_COACHING : PERSONAL_RECORD_QUERY
+                : GENERAL_HEALTH_CHAT;
+        var recordType = planned.recordType();
+        if (intent == PERSONAL_COACHING) {
+            boolean food = FOOD_RECOMMENDATION.matcher(query).find();
+            boolean exercise = EXERCISE_RECOMMENDATION.matcher(query).find();
+            if (food && exercise || COMBINED_RECOMMENDATION.matcher(query).find()) recordType = ChatIntentDecision.RecordType.UNKNOWN;
+            else if (exercise) recordType = EXERCISE;
+            else if (food) recordType = FOOD;
+        }
+        return new ChatIntentDecision(intent, recordType, planned.continuation(), planned.resolvedQuestion());
     }
 
     private ChatIntentDecision resolve(String current, ChatIntentDecision prior) {
