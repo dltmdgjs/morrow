@@ -8,7 +8,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
-import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -57,6 +56,7 @@ public final class InitialDiningConsentFlowTest {
         assertEquals("com.daniel.health.morrow.e2e", target.getPackageName());
         assertEquals("http://10.0.2.2:18090/", BuildConfig.API_BASE_URL);
         assertFalse(BuildConfig.MAPS_CONFIGURED);
+        assertTrue("Initial personalized-consent journeys require the feature-enabled e2e build", BuildConfig.MEAL_GUIDANCE_ENABLED);
         assertFalse("Never replace an authenticated device session", HealthGateway.get(target).hasSession());
         assertEquals(PackageManager.PERMISSION_DENIED, target.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION));
         assertEquals(PackageManager.PERMISSION_DENIED, target.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION));
@@ -90,7 +90,7 @@ public final class InitialDiningConsentFlowTest {
         }
     }
 
-    @Test public void optionalChoicesAreAbsentForGuestsAndUncheckedForTheFirstAuthenticatedEntry() {
+    @Test public void oneOptionalChoiceIsAbsentForGuestsAndUncheckedForTheFirstAuthenticatedEntry() {
         SessionSnapshot authenticated = store.clear();
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             onView(withText("현재 위치를 사용할까요?")).check(matches(isDisplayed()));
@@ -101,9 +101,9 @@ public final class InitialDiningConsentFlowTest {
         store.replace(authenticated);
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             onView(withText("현재 위치를 사용할까요?")).check(matches(isDisplayed()));
-            assertChoiceUnchecked("dining-consent-manual", false);
-            if (BuildConfig.MEAL_GUIDANCE_ENABLED) assertChoiceUnchecked("dining-consent-guidance", false);
-            else onView(withTagValue(is((Object) "dining-consent-guidance"))).check(doesNotExist());
+            onView(withTagValue(is((Object) "dining-consent-manual"))).check(doesNotExist());
+            assertChoiceUnchecked("dining-consent-guidance", false);
+            assertUnifiedFooter();
             assertFalse(gateway.hasMenuComparisonConsent());
             assertFalse(gateway.hasMenuComparisonDecision());
             assertFalse(new NearbyLocationConsent(context).isGranted());
@@ -111,19 +111,19 @@ public final class InitialDiningConsentFlowTest {
         }
     }
 
-    @Test public void firstLocationAgreementSavesTheExplicitManualChoiceOnceWithoutGrantingGuidance() {
+    @Test public void firstLocationAgreementSavesOnlyTheExplicitAutomaticChoiceOnce() {
+        SessionSnapshot before = store.current();
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
-            assertChoiceUnchecked("dining-consent-manual", false);
-            onView(withTagValue(is((Object) "dining-consent-manual"))).perform(scrollTo(), click());
-            assertChoiceUnchecked("dining-consent-manual", true);
+            assertChoiceUnchecked("dining-consent-guidance", false);
+            onView(withTagValue(is((Object) "dining-consent-guidance"))).perform(scrollTo(), click());
+            assertChoiceUnchecked("dining-consent-guidance", true);
             onView(withText("동의하고 현재 위치 확인")).perform(scrollTo(), click());
             dismissPermissionWithoutGranting(host);
             assertTrue(new NearbyLocationConsent(context).isGranted());
-            assertTrue(gateway.hasMenuComparisonDecision());
-            assertTrue(gateway.hasMenuComparisonConsent());
-            assertFalse("A separate optional purpose must not be silently granted", gateway.hasMealGuidanceConsent());
-            assertEquals("Only an offered purpose receives a saved choice", BuildConfig.MEAL_GUIDANCE_ENABLED,
-                    gateway.hasMealGuidanceDecision());
+            assertTrue(gateway.hasMealGuidanceDecision());
+            assertTrue(gateway.hasMealGuidanceConsent());
+            assertFalse("Retiring a manual UI must not create its old consent", gateway.hasMenuComparisonDecision());
+            assertLegacyAndProfileUnchanged(before);
             host.recreate();
             onView(withText("주변 식당 이용 설정")).check(doesNotExist());
             onView(withText("현재 위치를 사용할까요?")).check(doesNotExist());
@@ -132,16 +132,18 @@ public final class InitialDiningConsentFlowTest {
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             dismissPermissionWithoutGranting(host);
             onView(withText("주변 식당 이용 설정")).check(doesNotExist());
-            assertTrue(gateway.hasMenuComparisonConsent());
+            assertTrue(gateway.hasMealGuidanceConsent());
+            assertLegacyAndProfileUnchanged(before);
             assertNoLocationOrNetwork(host);
         }
     }
 
-    @Test public void existingLocationAgreementAsksUnaskedManualPurposeOnceAndRemembersUncheckedSave() {
+    @Test public void existingLocationAgreementAsksOnlyTheUnaskedAutomaticPurposeAndRemembersUncheckedSave() {
         assertTrue(new NearbyLocationConsent(context).grant());
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             onView(withText("주변 식당 이용 설정")).inRoot(isDialog()).check(matches(isDisplayed()));
-            assertChoiceUnchecked("dining-consent-manual", false);
+            assertChoiceUnchecked("dining-consent-guidance", false);
+            onView(withTagValue(is((Object) "dining-consent-manual"))).check(doesNotExist());
             assertNoLocationOrNetwork(host);
             onView(withTagValue(is((Object) "dining-consent-save"))).inRoot(isDialog()).perform(scrollTo(), click());
             dismissPermissionWithoutGranting(host);
@@ -175,11 +177,12 @@ public final class InitialDiningConsentFlowTest {
         assertTrue(new NearbyLocationConsent(context).grant());
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             onView(withText("주변 식당 이용 설정")).inRoot(isDialog()).check(matches(isDisplayed()));
-            assertFalse(gateway.hasMenuComparisonDecision());
+            assertFalse(gateway.hasMealGuidanceDecision());
             host.recreate();
             onView(withText("주변 식당 이용 설정")).inRoot(isDialog()).check(matches(isDisplayed()));
-            assertChoiceUnchecked("dining-consent-manual", false);
-            assertFalse("Recreation is not an agreement or refusal", gateway.hasMenuComparisonDecision());
+            assertChoiceUnchecked("dining-consent-guidance", false);
+            assertFalse("Recreation is not an agreement or refusal", gateway.hasMealGuidanceDecision());
+            assertFalse(gateway.hasMenuComparisonDecision());
             assertNoLocationOrNetwork(host);
             onView(withTagValue(is((Object) "dining-consent-decline"))).inRoot(isDialog()).perform(scrollTo(), click());
             dismissPermissionWithoutGranting(host);
@@ -190,26 +193,29 @@ public final class InitialDiningConsentFlowTest {
 
     @Test public void withdrawnDecisionDoesNotPromptAutomaticallyButExplicitSettingsCanEnableItAgain() {
         assertTrue(new NearbyLocationConsent(context).grant());
-        assertTrue(gateway.grantMenuComparisonConsent());
-        assertTrue(gateway.revokeMenuComparisonConsent());
-        if (BuildConfig.MEAL_GUIDANCE_ENABLED) assertTrue(gateway.declineMealGuidanceConsent());
+        assertTrue(gateway.grantMealGuidanceConsent());
+        assertTrue(gateway.revokeMealGuidanceConsent());
         assertDeclined();
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             dismissPermissionWithoutGranting(host);
             onView(withText("주변 식당 이용 설정")).check(doesNotExist());
-            onView(withTagValue(is((Object) "restaurant-menu-comparison-settings"))).perform(scrollTo(), click());
+            onView(withTagValue(is((Object) "restaurant-meal-guidance-settings"))).perform(scrollTo(), click());
             onView(withText("주변 식당 이용 설정")).inRoot(isDialog()).check(matches(isDisplayed()));
-            assertFalse(gateway.hasMenuComparisonConsent());
-            assertChoiceUnchecked("dining-consent-manual", false);
-            onView(withTagValue(is((Object) "dining-consent-guidance"))).check(doesNotExist());
-            onView(withTagValue(is((Object) "dining-consent-manual"))).inRoot(isDialog()).perform(scrollTo(), click());
+            assertFalse(gateway.hasMealGuidanceConsent());
+            assertChoiceUnchecked("dining-consent-guidance", false);
+            onView(withTagValue(is((Object) "dining-consent-manual"))).check(doesNotExist());
+            onView(withTagValue(is((Object) "dining-consent-guidance"))).inRoot(isDialog()).perform(scrollTo(), click());
             onView(withTagValue(is((Object) "dining-consent-save"))).inRoot(isDialog()).perform(scrollTo(), click());
-            assertTrue(gateway.hasMenuComparisonConsent());
-            assertTrue(gateway.hasMenuComparisonDecision());
+            // Enabling automatic recommendations resumes search, unlike the retired manual
+            // setting. Dismiss its new OS request before asking Android to recreate this host.
+            dismissPermissionWithoutGranting(host);
+            assertTrue(gateway.hasMealGuidanceConsent());
+            assertTrue(gateway.hasMealGuidanceDecision());
+            assertEquals(0, store.current().menuComparisonConsentVersion);
             assertNoLocationOrNetwork(host);
             host.recreate();
             onView(withText("주변 식당 이용 설정")).check(doesNotExist());
-            assertTrue(gateway.hasMenuComparisonConsent());
+            assertTrue(gateway.hasMealGuidanceConsent());
         }
     }
 
@@ -217,31 +223,74 @@ public final class InitialDiningConsentFlowTest {
         assertTrue(new NearbyLocationConsent(context).grant());
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
             onView(withText("주변 식당 이용 설정")).inRoot(isDialog()).check(matches(isDisplayed()));
-            onView(withTagValue(is((Object) "dining-consent-manual"))).inRoot(isDialog()).perform(scrollTo(), click());
+            onView(withTagValue(is((Object) "dining-consent-guidance"))).inRoot(isDialog()).perform(scrollTo(), click());
             store.replace(account(23, "replacement-account-never-consented"));
             onView(withTagValue(is((Object) "dining-consent-save"))).inRoot(isDialog()).perform(scrollTo(), click());
             assertEquals(23, gateway.memberId());
-            assertFalse("The prior account's visible choice must not authorize another account", gateway.hasMenuComparisonConsent());
+            assertFalse("The prior account's visible choice must not authorize another account", gateway.hasMealGuidanceConsent());
             assertFalse(gateway.hasMenuComparisonDecision());
-            assertFalse(gateway.hasMealGuidanceConsent());
+            assertFalse(gateway.hasMealGuidanceDecision());
             assertNoLocationOrNetwork(host);
         }
     }
 
     @Test public void explicitSettingsBeforeLocationRebuildsTheUnsubmittedInitialChoices() {
         try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
-            assertChoiceUnchecked("dining-consent-manual", false);
-            onView(withTagValue(is((Object) "restaurant-menu-comparison-settings"))).perform(scrollTo(), click());
-            onView(withTagValue(is((Object) "dining-consent-manual"))).inRoot(isDialog()).perform(scrollTo(), click());
+            assertChoiceUnchecked("dining-consent-guidance", false);
+            onView(withTagValue(is((Object) "restaurant-meal-guidance-settings"))).perform(scrollTo(), click());
+            onView(withTagValue(is((Object) "dining-consent-guidance"))).inRoot(isDialog()).perform(scrollTo(), click());
             onView(withTagValue(is((Object) "dining-consent-save"))).inRoot(isDialog()).perform(scrollTo(), click());
-            assertTrue(gateway.hasMenuComparisonConsent());
-            onView(withTagValue(is((Object) "dining-consent-manual"))).check(doesNotExist());
+            assertTrue(gateway.hasMealGuidanceConsent());
+            onView(withTagValue(is((Object) "dining-consent-guidance"))).check(doesNotExist());
             assertFalse(new NearbyLocationConsent(context).isGranted());
             onView(withText("동의하고 현재 위치 확인")).perform(scrollTo(), click());
             dismissPermissionWithoutGranting(host);
-            assertTrue("An old unchecked draft must not overwrite an explicit saved choice", gateway.hasMenuComparisonConsent());
+            assertTrue("An old unchecked draft must not overwrite an explicit saved choice", gateway.hasMealGuidanceConsent());
+            assertEquals(0, store.current().menuComparisonConsentVersion);
             assertNoLocationOrNetwork(host);
         }
+    }
+
+    @Test public void everyLegacyChoicePreservesKnownAutomaticDecisionsAndNeverPromotesManualOnlyConsent() {
+        assertTrue(new NearbyLocationConsent(context).grant());
+        for (int manual : new int[]{0, HealthGateway.MENU_COMPARISON_CONSENT_VERSION, -1}) {
+            for (int automatic : new int[]{0, HealthGateway.MEAL_GUIDANCE_CONSENT_VERSION, -1}) {
+                SessionSnapshot before = account(17, "migration-" + manual + "-" + automatic)
+                        .withMenuComparisonConsent(manual).withMealGuidanceConsent(automatic);
+                store.replace(before);
+                try (ActivityScenario<NearbyRestaurantsActivity> host = ActivityScenario.launch(NearbyRestaurantsActivity.class)) {
+                    if (automatic == 0) {
+                        onView(withText("주변 식당 이용 설정")).inRoot(isDialog()).check(matches(isDisplayed()));
+                        assertChoiceUnchecked("dining-consent-guidance", false);
+                        assertFalse("Legacy agreement alone never enables automatic transmission", gateway.hasMealGuidanceConsent());
+                        assertEquals(0, store.current().mealGuidanceConsentVersion);
+                        onView(withTagValue(is((Object) "dining-consent-decline"))).inRoot(isDialog()).perform(scrollTo(), click());
+                    }
+                    // Known v2 decisions immediately enter the OS permission gate. Espresso
+                    // needs this host resumed before querying the absence of an app dialog.
+                    dismissPermissionWithoutGranting(host);
+                    onView(withText("주변 식당 이용 설정")).check(doesNotExist());
+                    assertEquals(automatic == 0 ? -1 : automatic, store.current().mealGuidanceConsentVersion);
+                    assertLegacyAndProfileUnchanged(before);
+                    assertUnifiedFooter(); assertNoLocationOrNetwork(host);
+                }
+            }
+        }
+    }
+
+    private void assertLegacyAndProfileUnchanged(SessionSnapshot before) {
+        assertEquals("No UI migration may write the legacy manual decision", before.menuComparisonConsentVersion,
+                store.current().menuComparisonConsentVersion);
+        assertTrue("Consent updates must not replace the login", before.sameTokens(store.current()));
+        assertEquals("Consent updates must not mutate the saved profile", before.member, store.current().member);
+    }
+
+    private static void assertUnifiedFooter() {
+        onView(withTagValue(is((Object) "restaurant-menu-comparison-settings"))).check(doesNotExist());
+        onView(withText("메뉴 비교 전송 설정")).check(doesNotExist());
+        onView(withText("식사 선택 안내 전송 설정")).check(doesNotExist());
+        onView(withTagValue(is((Object) "restaurant-meal-guidance-settings"))).perform(scrollTo())
+                .check(matches(withText("맞춤 식당·메뉴 추천")));
     }
 
     private void assertReentryDoesNotAskAgain() {
@@ -254,9 +303,10 @@ public final class InitialDiningConsentFlowTest {
     }
 
     private void assertDeclined() {
-        assertTrue("An unchecked/declined choice must be remembered", gateway.hasMenuComparisonDecision());
-        assertFalse("A remembered decline never authorizes transmission", gateway.hasMenuComparisonConsent());
-        assertEquals(-1, store.current().menuComparisonConsentVersion);
+        assertTrue("An unchecked/declined choice must be remembered", gateway.hasMealGuidanceDecision());
+        assertFalse("A remembered decline never authorizes transmission", gateway.hasMealGuidanceConsent());
+        assertEquals(-1, store.current().mealGuidanceConsentVersion);
+        assertEquals("Automatic decisions never write the retired purpose", 0, store.current().menuComparisonConsentVersion);
     }
 
     private static void assertChoiceUnchecked(String tag, boolean checked) {
