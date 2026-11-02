@@ -142,7 +142,7 @@ public class CommunitySocialService {
         // Existing creator validates owned records, disclosure, image decoding, replay and daily caps.
         Post created=community.create(memberId,request,image);
         if(previous.isEmpty())groupPosts.saveAndFlush(new CommunityGroupPost(group,posts.getReferenceById(created.id())));
-        return created;
+        return community.detail(memberId,created.id());
     }
     private Topics topicsResponse(Long memberId){return new Topics(TOPICS,selectedTopics(memberId));}
     private List<String> selectedTopics(Long memberId){
@@ -155,7 +155,7 @@ public class CommunitySocialService {
     private Posts feed(Long memberId,Long beforeId,int size,boolean following,boolean allTopics,List<String> categories,List<String> topics,Long groupId){
         page(beforeId,size);var found=posts.socialFeed(memberId,beforeId,following,allTopics,nonempty(categories),nonempty(topics),groupId,PageRequest.of(0,size+1));
         boolean more=found.size()>size;var shown=found.subList(0,Math.min(size,found.size()));
-        return new Posts(shown.stream().map(value->community.detail(memberId,value.getId())).toList(),more,more?shown.get(shown.size()-1).getId():null);
+        return new Posts(community.postPage(memberId,shown),more,more?shown.get(shown.size()-1).getId():null);
     }
     private AuthorProfile authorResponse(Long memberId,CommunityProfile author){
         boolean mine=author.getMember().getId().equals(memberId);

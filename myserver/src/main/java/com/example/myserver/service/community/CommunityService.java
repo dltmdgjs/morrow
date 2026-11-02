@@ -30,6 +30,7 @@ public class CommunityService {
     private final CommunityCommentRepository comments;private final CommunityRelationRepository relations;
     private final CommunityImageRepository images;private final CommunityReportRepository reports;
     private final CommunityWorkoutPlanRepository plans;private final CommunityImportRepository imports;
+    private final CommunityGroupPostRepository groupPosts;
     private final FoodRecordRepository foodRows;private final ExerciseRecordRepository exerciseRows;
     private final MemberService members;private final GamificationService gamification;
     private final ExerciseRecordService exercises;
@@ -38,12 +39,13 @@ public class CommunityService {
     public CommunityService(CommunityProfileRepository profiles,CommunityPostRepository posts,
             CommunityCommentRepository comments,CommunityRelationRepository relations,CommunityImageRepository images,
             CommunityReportRepository reports,CommunityWorkoutPlanRepository plans,CommunityImportRepository imports,
+            CommunityGroupPostRepository groupPosts,
             FoodRecordRepository foodRows,ExerciseRecordRepository exerciseRows,MemberService members,
             GamificationService gamification,ExerciseRecordService exercises,
             ExerciseMasterService exerciseMasters,ObjectMapper json,CommunityImageSanitizer sanitizer,Clock clock,
             @Value("${app.community.moderator-member-ids:}")String moderatorIds){
         this.profiles=profiles;this.posts=posts;this.comments=comments;this.relations=relations;this.images=images;
-        this.reports=reports;this.plans=plans;this.imports=imports;this.foodRows=foodRows;this.exerciseRows=exerciseRows;
+        this.reports=reports;this.plans=plans;this.imports=imports;this.groupPosts=groupPosts;this.foodRows=foodRows;this.exerciseRows=exerciseRows;
         this.members=members;this.gamification=gamification;this.exercises=exercises;
         this.exerciseMasters=exerciseMasters;this.json=json;this.sanitizer=sanitizer;this.clock=clock;
         Set<Long> configured=new HashSet<>();
@@ -63,7 +65,7 @@ public class CommunityService {
         String filter=choice(view==null?"ALL":view,Set.of("ALL","SAVED","MINE"));int limit=page(beforeId,size);
         var found=posts.feed(memberId,beforeId,kind,filter,PageRequest.of(0,limit+1));boolean more=found.size()>limit;
         var shown=found.subList(0,Math.min(limit,found.size()));
-        return new Posts(shown.stream().map(post->post(post,memberId)).toList(),more,more?shown.get(shown.size()-1).getId():null);
+        return new Posts(postPage(memberId,shown),more,more?shown.get(shown.size()-1).getId():null);
     }
     @Transactional(readOnly=true) public Post detail(Long memberId,Long postId){members.require(memberId);return post(visiblePost(memberId,postId,false),memberId);}
     @Transactional public Post create(Long memberId,CreatePostRequest request,MultipartFile upload){
@@ -253,9 +255,23 @@ public class CommunityService {
         return profiles.findByMemberId(memberId).map(me->relations.existsByMemberIdAndKindAndTargetId(author.getMember().getId(),"BLOCK",me.getId())).orElse(false);
     }
     private Author author(CommunityProfile value){return new Author(value.getId(),value.getNickname());}
+    /** Rows are already authorized by feed/socialFeed; batch optional origin metadata for this page. */
+    List<Post> postPage(Long memberId,List<CommunityPost> values){
+        Map<Long,GroupSummary> origins=groupSummaries(memberId,values.stream().map(CommunityPost::getId).toList());
+        return values.stream().map(value->post(value,memberId,origins.get(value.getId()))).toList();
+    }
+    private Map<Long,GroupSummary> groupSummaries(Long memberId,List<Long> postIds){
+        Map<Long,GroupSummary> result=new HashMap<>();
+        if(!postIds.isEmpty())for(var origin:groupPosts.findVisibleOrigins(memberId,postIds))
+            result.put(origin.getPostId(),new GroupSummary(origin.getGroupId(),origin.getGroupName()));
+        return result;
+    }
     private Post post(CommunityPost value,Long memberId){
+        return post(value,memberId,groupSummaries(memberId,List.of(value.getId())).get(value.getId()));
+    }
+    private Post post(CommunityPost value,Long memberId,GroupSummary group){
         List<RecordSnapshot> snapshots=decode(value.getRecordSnapshot());
-        return new Post(value.getId(),value.getCategory(),value.getText(),value.getCreatedAt(),value.getUpdatedAt(),author(value.getAuthor()),value.getAuthor().getMember().getId().equals(memberId),value.isImageAvailable(),snapshots.isEmpty()?null:snapshots.get(0),relations.countByKindAndTargetId("CHEER",value.getId()),comments.visibleCount(memberId,value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"CHEER",value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"SAVE",value.getId()),snapshots);
+        return new Post(value.getId(),value.getCategory(),value.getText(),value.getCreatedAt(),value.getUpdatedAt(),author(value.getAuthor()),value.getAuthor().getMember().getId().equals(memberId),value.isImageAvailable(),snapshots.isEmpty()?null:snapshots.get(0),relations.countByKindAndTargetId("CHEER",value.getId()),comments.visibleCount(memberId,value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"CHEER",value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"SAVE",value.getId()),snapshots,group);
     }
     private Comment comment(CommunityComment value,Long memberId){return new Comment(value.getId(),value.getText(),value.getCreatedAt(),author(value.getAuthor()),value.getAuthor().getMember().getId().equals(memberId));}
     private Blocks blocksResponse(Long memberId){return new Blocks(relations.findByMemberIdAndKindOrderByIdDesc(memberId,"BLOCK").stream().map(value->profiles.findById(value.getTargetId()).map(this::author).orElse(null)).filter(Objects::nonNull).toList());}

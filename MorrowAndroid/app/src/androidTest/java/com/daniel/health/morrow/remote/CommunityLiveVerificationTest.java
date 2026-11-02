@@ -10,9 +10,11 @@ import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.RootMatchers.isPlatformPopup;
 import static androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom;
+import static androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.allOf;
 import static org.junit.Assert.*;
 import static org.junit.Assume.assumeTrue;
 
@@ -661,7 +663,9 @@ public final class CommunityLiveVerificationTest {
             assertEquals(groupId, id(scoped(source, "POST", "community/groups", groupBody)));
             JsonObject groupPostBody = json("clientRequestId", UUID.randomUUID().toString(),
                     "category", "EXERCISE", "text", "공개 모임에서 가볍게 걸어요.");
-            long initialGroupPost = id(scoped(source, "POST", "community/groups/" + groupId + "/posts", groupPostBody));
+            JsonObject createdGroupPost = scoped(source, "POST", "community/groups/" + groupId + "/posts", groupPostBody);
+            assertGroupOrigin(createdGroupPost, groupId, str(group, "name"));
+            long initialGroupPost = id(createdGroupPost);
             source.posts.add(initialGroupPost);
             expect(recipient, "POST", member(recipient, "community/groups/" + groupId + "/posts"),
                     json("clientRequestId", UUID.randomUUID().toString(), "category", "QUESTION", "text", "가입 전 작성 시도"), 403);
@@ -681,8 +685,10 @@ public final class CommunityLiveVerificationTest {
                     .getAsJsonArray("posts").get(0).getAsJsonObject();
             recipient.posts.add(id(ownGroupPost));
             assertEquals(id(ownGroupPost), id(detail(source, id(ownGroupPost))));
+            assertGroupOrigin(ownGroupPost, groupId, str(group, "name"));
             assertTrue(CommunityRecords.list(ownGroupPost).isEmpty());
             capture("community-live-group-posts");
+            verifyGroupOriginInMainFeed(id(ownGroupPost), groupId, str(group, "name"));
             tap("community-group-back", false, false);
             tap("community-group-create", false, false);
             String ownGroupName = "함께 근력 " + UUID.randomUUID().toString().substring(0, 6);
@@ -819,6 +825,61 @@ public final class CommunityLiveVerificationTest {
             visible.set(view != null && view.isShown() && view.getAlpha() > .95f);
         });
         return visible.get();
+    }
+    private static void assertGroupOrigin(JsonObject post, long groupId, String groupName) {
+        JsonObject origin = obj(post, "group");
+        assertEquals(groupId, id(origin)); assertEquals(groupName, str(origin, "name"));
+        assertEquals("Only public group identity belongs in the post origin", 2, origin.size());
+    }
+    private void verifyGroupOriginInMainFeed(long postId, long groupId, String groupName) {
+        JsonArray page = scoped(recipient, "GET", "community/posts?size=20", null).getAsJsonArray("posts");
+        JsonObject publicGroupPost = page.asList().stream().map(JsonElement::getAsJsonObject)
+                .filter(post -> id(post) == postId).findFirst().orElseThrow(AssertionError::new);
+        assertGroupOrigin(publicGroupPost, groupId, groupName);
+        JsonObject ordinary = page.asList().stream().map(JsonElement::getAsJsonObject)
+                .filter(post -> !post.has("group") || post.get("group").isJsonNull())
+                .findFirst().orElseThrow(AssertionError::new);
+        JsonObject ordinaryDetail = detail(recipient, id(ordinary));
+        assertFalse("A normal post must not claim a group", ordinaryDetail.has("group")
+                && !ordinaryDetail.get("group").isJsonNull());
+
+        segment("community-sections", 0, false);
+        scenario.onActivity(activity -> {
+            ScrollView feed = activity.findViewById(android.R.id.content).findViewWithTag("community-feed-scroll");
+            assertNotNull(feed); feed.scrollTo(0, 0);
+        });
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        onView(tag("community-feed-scroll")).perform(swipeDown());
+        awaitTag("community-post-group-name-" + postId, false);
+        await(() -> feedReady("ALL", "ALL", true), "Group posts must keep the normal feed selection");
+        assertGroupLabel(postId, groupName);
+        onView(tag("community-post-" + id(ordinary))).check((post, missing) -> {
+            assertNull(missing); View label = post.findViewWithTag("community-post-group-" + id(ordinary));
+            assertTrue("Normal posts must not show group origin decoration", label == null || label.getVisibility() == View.GONE);
+        });
+        capture("community-live-group-name-in-feed");
+
+        onView(allOf(tag("community-post-text-" + postId),
+                isDescendantOfA(tag("community-feed-scroll")))).perform(scrollTo(), click());
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        awaitTag("community-post-detail", false); assertGroupLabel(postId, groupName);
+        capture("community-live-group-name-in-detail");
+        tap("community-post-back", false, false);
+        awaitTag("community-post-group-name-" + postId, false); assertGroupLabel(postId, groupName);
+        segment("community-sections", 2, false);
+        awaitTag("community-group-detail", false);
+        report.addProperty("groupOriginMetadataAndVisibleFeedLabelVerified", true);
+        report.addProperty("regularPostsRemainWithoutGroupLabel", true);
+        report.addProperty("groupNameRetainedInPostDetailAndAfterFeedBack", true);
+    }
+    private void assertGroupLabel(long postId, String groupName) {
+        onView(tag("community-post-group-" + postId)).check((view, missing) -> {
+            assertNull(missing); assertTrue("The group name must be visible on the real card", view.isShown());
+        });
+        onView(tag("community-post-group-name-" + postId)).check((view, missing) -> {
+            assertNull(missing); assertTrue(view instanceof android.widget.TextView);
+            assertEquals(groupName, ((android.widget.TextView) view).getText().toString());
+        });
     }
     private void assertCommentClearOfFloatingArrow(long postId) {
         AtomicBoolean covered = new AtomicBoolean();
