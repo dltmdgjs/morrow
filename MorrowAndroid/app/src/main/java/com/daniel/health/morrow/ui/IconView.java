@@ -60,6 +60,19 @@ public final class IconView extends View {
         canvas.scale(size / 24f, size / 24f);
         path.reset();
         switch (icon) {
+            case "community":
+                canvas.drawCircle(9,7,3,paint);canvas.drawCircle(17.5f,8,2.5f,paint);
+                path.moveTo(2.5f,21);path.lineTo(2.5f,18);path.cubicTo(2.5f,11.5f,15.5f,11.5f,15.5f,18);path.lineTo(15.5f,21);
+                path.moveTo(17,13);path.cubicTo(22,13,22,17,22,20);canvas.drawPath(path,paint);break;
+            case "heart":
+                path.moveTo(12,21);path.cubicTo(9,18,2.5f,13.5f,2.5f,8);path.cubicTo(2.5f,2,9,1.5f,12,6);
+                path.cubicTo(15,1.5f,21.5f,2,21.5f,8);path.cubicTo(21.5f,13.5f,15,18,12,21);canvas.drawPath(path,paint);break;
+            case "bookmark":
+                path.moveTo(5,3);path.lineTo(19,3);path.lineTo(19,22);path.lineTo(12,17);path.lineTo(5,22);path.close();canvas.drawPath(path,paint);break;
+            case "more":
+                canvas.drawCircle(5,12,.8f,paint);canvas.drawCircle(12,12,.8f,paint);canvas.drawCircle(19,12,.8f,paint);break;
+            case "flag":
+                line(canvas,5,3,5,22);path.moveTo(5,4);path.cubicTo(11,0,14,8,21,4);path.lineTo(21,14);path.cubicTo(14,18,11,10,5,14);canvas.drawPath(path,paint);break;
             case "camera":
                 path.moveTo(3,7);path.lineTo(7,7);path.lineTo(9,4);path.lineTo(15,4);path.lineTo(17,7);path.lineTo(21,7);
                 path.lineTo(21,20);path.lineTo(3,20);path.close();canvas.drawPath(path,paint);

@@ -1,0 +1,149 @@
+package com.daniel.health.morrow.data;
+
+import static org.junit.Assert.*;
+import com.daniel.health.morrow.remote.ApiError;
+import com.daniel.health.morrow.remote.HealthGateway;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import org.junit.Test;
+
+/** No Android/runtime/HTTP dependency: exercises stale filtering and private cache lifetime. */
+public final class CommunityStateTest {
+    @Test public void aFilterChangeCancelsAndIgnoresThePreviousPageAndItsLateError() {
+        Fake source = new Fake(); CommunityState state = state(source);
+        state.refresh(); Request previous = source.requests.get(0);
+        state.setFilter("MEAL", "SAVED"); assertTrue(previous.cancelled);
+        previous.callback.onSuccess(page(false, null, post(99, "QUESTION", true, false)));
+        previous.callback.onError(new ApiError(503, "fixture", "old failure"));
+        assertTrue(state.posts.isEmpty()); assertEquals("", state.error); assertTrue(state.loading);
+        Request current = source.requests.get(1); assertEquals("MEAL", current.category); assertEquals("SAVED", current.view);
+        current.callback.onSuccess(page(false, null, post(90, "MEAL", false, true)));
+        assertEquals(90, state.posts.get(0).get("id").getAsLong()); assertFalse(state.loading);
+    }
+    @Test public void loadingMoreUsesTheReturnedCursorAndAppendsWithoutReplacingExistingRows() {
+        Fake source = new Fake(); CommunityState state = state(source); state.refresh();
+        source.requests.get(0).callback.onSuccess(page(true, 90L, post(100, "MEAL", true, false), post(90, "QUESTION", false, false)));
+        state.loadMore(); Request request = source.requests.get(1); assertEquals(Long.valueOf(90), request.before); assertTrue(state.loadingMore);
+        state.loadMore(); assertEquals(2, source.requests.size());
+        request.callback.onSuccess(page(false, null, post(80, "EXERCISE", false, false)));
+        assertEquals(List.of(100L, 90L, 80L), ids(state)); assertFalse(state.hasMore); assertNull(state.nextBeforeId);
+        state.loadMore(); assertEquals(2, source.requests.size());
+    }
+    @Test public void reactionUpdatesReplaceTheSameRowWithoutRefetchOrReorder() {
+        Fake source = new Fake(); CommunityState state = state(source); state.refresh();
+        source.requests.get(0).callback.onSuccess(page(false, null, post(100, "MEAL", true, false), post(90, "QUESTION", false, false)));
+        JsonObject changed = post(90, "QUESTION", false, false); changed.addProperty("cheered", true); changed.addProperty("cheerCount", 2);
+        state.upsert(changed); assertEquals(List.of(100L, 90L), ids(state)); assertEquals(1, source.requests.size());
+        assertTrue(state.posts.get(1).get("cheered").getAsBoolean()); changed.addProperty("cheerCount", 999);
+        assertEquals(2, state.posts.get(1).get("cheerCount").getAsInt());
+    }
+    @Test public void removingBookmarkRemovesTheRowOnlyFromTheSavedView() {
+        Fake source = new Fake(); CommunityState state = state(source); state.setFilter("ALL", "SAVED");
+        source.requests.get(0).callback.onSuccess(page(false, null, post(50, "MEAL", false, true)));
+        state.upsert(post(50, "MEAL", false, false)); assertTrue(state.posts.isEmpty());
+        state.setFilter("ALL", "ALL"); source.requests.get(1).callback.onSuccess(page(false, null, post(50, "MEAL", false, true)));
+        state.upsert(post(50, "MEAL", false, false)); assertEquals(1, state.posts.size());
+    }
+    @Test public void categoryAndMineFiltersAlsoApplyToLocalWriteResults() {
+        Fake source = new Fake(); CommunityState state = state(source); state.setFilter("MEAL", "MINE");
+        source.requests.get(0).callback.onSuccess(page(false, null));
+        state.upsert(post(50, "QUESTION", true, true)); state.upsert(post(49, "MEAL", false, true)); assertTrue(state.posts.isEmpty());
+        state.upsert(post(48, "MEAL", true, true)); assertEquals(List.of(48L), ids(state));
+    }
+    @Test public void refreshFailureKeepsVisibleRowsAndAllowsAUserRetry() {
+        Fake source = new Fake(); CommunityState state = state(source); state.refresh();
+        source.requests.get(0).callback.onSuccess(page(false, null, post(50, "MEAL", false, false)));
+        state.refresh(); assertEquals(1, state.posts.size());
+        source.requests.get(1).callback.onError(new ApiError(503, "fixture", "잠시 뒤 확인해 주세요."));
+        assertEquals(List.of(50L), ids(state)); assertFalse(state.loading); assertEquals("잠시 뒤 확인해 주세요.", state.error);
+        state.refresh(); assertEquals("", state.error); assertTrue(state.loading);
+    }
+    @Test public void malformedOrNonAdvancingPagesNeverReplaceVisibleRows() {
+        Fake source = new Fake(); CommunityState state = state(source); state.refresh();
+        source.requests.get(0).callback.onSuccess(page(true, 50L, post(50, "MEAL", false, false)));
+        state.loadMore(); source.requests.get(1).callback.onSuccess(page(true, 50L, post(50, "QUESTION", false, false)));
+        assertEquals(List.of(50L), ids(state)); assertFalse(state.error.isEmpty()); assertFalse(state.loadingMore);
+        state.refresh(); source.requests.get(2).callback.onSuccess(page(true, null));
+        assertEquals(List.of(50L), ids(state)); assertFalse(state.error.isEmpty());
+    }
+    @Test public void profileReadsHaveAnIndependentGenerationAndNullableAuthorIsValid() {
+        Fake source = new Fake(); CommunityState state = state(source);
+        state.reloadMe(); Profile old = source.profiles.get(0); state.reloadMe(); assertTrue(old.cancelled);
+        JsonObject oldMe = new JsonObject(); oldMe.addProperty("canModerate", true); old.callback.onSuccess(oldMe); assertNull(state.me);
+        JsonObject me = new JsonObject(); me.add("author", JsonNull.INSTANCE); me.addProperty("canModerate", false);
+        source.profiles.get(1).callback.onSuccess(me); assertNotNull(state.me); assertTrue(state.me.get("author").isJsonNull());
+        state.refresh(); assertNotNull(state.me);
+    }
+    @Test public void accountReplacementPurgesVisibleRowsAndLateProfileAndFeedData() {
+        Fake source = new Fake(); AtomicInteger changes = new AtomicInteger(); CommunityState state = new CommunityState(source, changes::incrementAndGet);
+        state.refresh(); source.requests.get(0).callback.onSuccess(page(false, null, post(50, "MEAL", false, true)));
+        state.refresh(); state.reloadMe(); source.valid = false;
+        int before = changes.get(); source.requests.get(1).callback.onSuccess(page(false, null, post(49, "MEAL", false, true)));
+        source.profiles.get(0).callback.onSuccess(new JsonObject());
+        assertTrue(state.posts.isEmpty()); assertNull(state.me); assertFalse(state.loading); assertFalse(state.hasMore);
+        assertEquals(before + 1, changes.get());
+        source.valid = true; state.refresh(); assertEquals(2, source.requests.size()); // A bound old screen cannot adopt a new login.
+    }
+    @Test public void disposalCancelsAndPurgesWithoutDeliveringFurtherViewChanges() {
+        Fake source = new Fake(); AtomicInteger changes = new AtomicInteger(); CommunityState state = new CommunityState(source, changes::incrementAndGet);
+        state.refresh(); state.reloadMe(); int before = changes.get(); state.dispose();
+        source.requests.get(0).callback.onSuccess(page(false, null, post(50, "MEAL", false, true)));
+        source.profiles.get(0).callback.onSuccess(new JsonObject());
+        assertTrue(source.requests.get(0).cancelled); assertTrue(source.profiles.get(0).cancelled);
+        assertTrue(state.posts.isEmpty()); assertNull(state.me); assertEquals(before, changes.get());
+    }
+    @Test public void blockingAnAuthorRemovesOnlyThatAuthorsRows() {
+        Fake source = new Fake(); CommunityState state = state(source); state.refresh();
+        JsonObject first = post(50, "MEAL", false, false), second = post(40, "MEAL", false, false);
+        first.getAsJsonObject("author").addProperty("id", 7); second.getAsJsonObject("author").addProperty("id", 8);
+        source.requests.get(0).callback.onSuccess(page(false, null, first, second));
+        state.removeAuthor(7); assertEquals(List.of(40L), ids(state)); state.removePost(40); assertTrue(state.posts.isEmpty());
+    }
+    @Test public void aBlockInvalidatesInFlightReadsAndLateWriteResultsUntilExplicitUnblock() {
+        Fake source = new Fake(); CommunityState state = state(source); state.refresh();
+        JsonObject blockedPost = post(50, "MEAL", false, false); blockedPost.getAsJsonObject("author").addProperty("id", 7);
+        Request old = source.requests.get(0); state.removeAuthor(7); assertTrue(old.cancelled);
+        old.callback.onSuccess(page(false, null, blockedPost)); state.upsert(blockedPost); assertTrue(state.posts.isEmpty());
+        state.refresh(); source.requests.get(1).callback.onSuccess(page(false, null, blockedPost)); assertTrue(state.posts.isEmpty());
+        state.restoreAuthor(7); state.refresh(); source.requests.get(2).callback.onSuccess(page(false, null, blockedPost));
+        assertEquals(List.of(50L), ids(state));
+    }
+    @Test public void deletingAPostInvalidatesOldReadsAndPreventsLateReactionResultsResurrectingIt() {
+        Fake source = new Fake(); CommunityState state = state(source); state.refresh();
+        JsonObject deleted = post(50, "MEAL", true, false);
+        source.requests.get(0).callback.onSuccess(page(false, null, deleted)); state.refresh();
+        Request old = source.requests.get(1); state.removePost(50); assertTrue(old.cancelled);
+        old.callback.onSuccess(page(false, null, deleted)); state.upsert(deleted); assertTrue(state.posts.isEmpty());
+        state.refresh(); source.requests.get(2).callback.onSuccess(page(false, null, deleted)); assertTrue(state.posts.isEmpty());
+    }
+    private static CommunityState state(Fake source) { return new CommunityState(source, () -> {}); }
+    private static List<Long> ids(CommunityState state) { List<Long> ids = new ArrayList<>(); for (JsonObject row : state.posts) ids.add(row.get("id").getAsLong()); return ids; }
+    private static JsonObject post(long id, String category, boolean mine, boolean saved) {
+        JsonObject row = new JsonObject(); row.addProperty("id", id); row.addProperty("category", category); row.addProperty("mine", mine); row.addProperty("saved", saved);
+        JsonObject author = new JsonObject(); author.addProperty("id", 3); author.addProperty("nickname", "가상 사용자"); row.add("author", author); return row;
+    }
+    private static JsonObject page(boolean more, Long next, JsonObject... posts) {
+        JsonObject page = new JsonObject(); JsonArray rows = new JsonArray(); for (JsonObject post : posts) rows.add(post);
+        page.add("posts", rows); page.addProperty("hasMore", more); if (next == null) page.add("nextBeforeId", JsonNull.INSTANCE); else page.addProperty("nextBeforeId", next); return page;
+    }
+    private static class Request implements CommunityState.Cancelable {
+        String category, view; Long before; HealthGateway.Callback<JsonObject> callback; boolean cancelled;
+        public void cancel() { cancelled = true; }
+    }
+    private static final class Profile implements CommunityState.Cancelable {
+        HealthGateway.Callback<JsonObject> callback; boolean cancelled; public void cancel() { cancelled = true; }
+    }
+    private static final class Fake implements CommunityState.Source {
+        final List<Request> requests = new ArrayList<>(); final List<Profile> profiles = new ArrayList<>(); boolean valid = true;
+        public CommunityState.Cancelable feed(String category, String view, Long before, int size, HealthGateway.Callback<JsonObject> callback) {
+            Request request = new Request(); request.category = category; request.view = view; request.before = before; request.callback = callback; requests.add(request); return request;
+        }
+        public CommunityState.Cancelable me(HealthGateway.Callback<JsonObject> callback) { Profile request = new Profile(); request.callback = callback; profiles.add(request); return request; }
+        public BooleanSupplier sessionValidity() { return () -> valid; }
+    }
+}
