@@ -48,6 +48,7 @@ public final class LiveActivity extends AppCompatActivity {
     private BottomSheetDialog chatRoomsDialog;
     private ChatRoomsSheet chatRoomsView;
     private int renderedTab=-1;
+    private LocalDate renderedHomeDate;
     private final ChatScrollPolicy chatScrollPolicy=new ChatScrollPolicy();
     // Keep native media views through harmless data re-renders, never across chat sessions.
     private final Map<Long,CachedCoachAnswer> coachAnswers=new HashMap<>();
@@ -63,9 +64,10 @@ public final class LiveActivity extends AppCompatActivity {
             if(uncertain){
                 try{LocalDate date=LocalDate.parse(data.getStringExtra(data.getBooleanExtra("photoSaveUncertain",false)?"photoRecordDate":"recordDate"));if(!date.isAfter(state.today))state.selected=date;}
                 catch(RuntimeException ignored){/* The current record date is safe when no result date exists. */}
-                state.tab=1;state.scroll[1]=0;
+                state.tab=0;state.scroll[0]=0;
             }
             RecordSaveEvent event=!uncertain && data!=null?RecordSaveEvent.fromJson(data.getStringExtra(RecordSaveEvent.RESULT_EXTRA)):null;
+            if(event!=null){state.tab=0;if(!state.selected.equals(event.recordDate))state.scroll[0]=0;}
             if(event!=null)state.recordChanged(event);else state.recordChanged(!uncertain);
         }
     });
@@ -126,7 +128,8 @@ public final class LiveActivity extends AppCompatActivity {
         retainCoachAnswers(chat);
         EditText reusableComposer=chat?composer:null;
         ChatViewport previous=chat && chatScroll!=null && chatScroll.session==state.chatSession()?chatScroll.snapshot():null;
-        if(scroll!=null && renderedTab==state.tab && (!chat || previous!=null))state.scroll[state.tab]=previous==null?scroll.getScrollY():previous.y;
+        boolean sameHomeDate=state.tab!=0 || Objects.equals(renderedHomeDate,state.selected);
+        if(scroll!=null && renderedTab==state.tab && sameHomeDate && (!chat || previous!=null))state.scroll[state.tab]=previous==null?scroll.getScrollY():previous.y;
         ChatScrollPolicy.Action chatAction=ChatScrollPolicy.Action.KEEP;
         if(chat){
             long newestUser=0,newestAssistant=0,first=0;
@@ -136,7 +139,7 @@ public final class LiveActivity extends AppCompatActivity {
             }
             chatAction=chatScrollPolicy.update(state.chatSession(),newestUser,newestAssistant,first,state.chatSending || state.pendingUserId!=null);
         }else chatScrollPolicy.reset();
-        renderedTab=state.tab;composer=null;chatScroll=null;
+        renderedTab=state.tab;renderedHomeDate=state.tab==0?state.selected:null;composer=null;chatScroll=null;
         host.removeAllViews();LinearLayout shell=column(this);host.addView(shell,new FrameLayout.LayoutParams(-1,-1));
         if(chat)chatHeader(shell);
         scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
@@ -150,7 +153,7 @@ public final class LiveActivity extends AppCompatActivity {
             add(status,t(state.error,12,MUTED,false),5);
             TextView retry=link("새로고침",state::reload);add(status,retry,2);add(page,status,12);
         }else if(state.loading && !chat)add(page,t(state.recordSaved?"저장 완료 · 업데이트 중":"업데이트 중",11,MUTED,false),6);
-        if(state.tab==0)today(page);else if(state.tab==1)records(page);else if(chat)conversation(page);else coachHome(page);
+        if(state.tab==0)home(page);else if(state.tab==1)statistics(page);else if(chat)conversation(page);else coachHome(page);
         if(chat){composer(shell,reusableComposer);chatScroll=new ChatScrollBinding(scroll,page,chatArea,state.chatSession(),previous,chatAction);}
         nav.setVisibility(chat?View.GONE:View.VISIBLE);if(!chat)navigation();
         if(state.tab!=2 || state.chatOpen)dismissChatRooms();
@@ -238,26 +241,35 @@ public final class LiveActivity extends AppCompatActivity {
         click(streak,"연속 기록 "+(state.progress==null?"확인 중":integer(num(state.progress,"currentStreak"))+"일"),()->ConfirmSheet.info(this,"연속 기록","현재 "+integer(num(state.progress,"currentStreak"))+"일 · 최장 "+integer(num(state.progress,"longestStreak"))+"일\n식사·운동·체중 기록을 기준으로 집계합니다.","확인"));
         row.addView(streak);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(d(48),d(48));p.leftMargin=d(6);row.addView(iconButton("user","내 계정과 건강 목표",this::profile),p);page.addView(row);
     }
-    private void today(LinearLayout page){
-        JsonObject nutrition=object(state.todayRecord,"nutritionSummary"),exercise=object(state.todayRecord,"exerciseSummary"),weight=object(state.todayRecord,"weight");
+    private void home(LinearLayout page){
+        page.setTag("home-records-page");
+        recordDates(page);
+        final LocalDate recordDate=state.selected;
+        JsonObject record=state.dayRecord;
+        JsonObject nutrition=object(record,"nutritionSummary"),exercise=object(record,"exerciseSummary"),weight=object(record,"weight");
         LinearLayout calories=card(WHITE,20);calories.setTag("home-intake-card");
-        LinearLayout top=row(this);top.addView(t("섭취 칼로리",14,INK,true),weighted());top.addView(t("목표 "+integer(num(state.member,"dailyCalorieGoal"))+" kcal",12,MUTED,false));calories.addView(top);
-        if(state.todayRecord==null)add(calories,t(state.loading?"기록을 불러오는 중입니다.":"기록을 확인하지 못했습니다. 연결되면 자동 갱신합니다.",14,MUTED,false),30);
+        LinearLayout top=row(this);TextView title=t("식사 총섭취 칼로리",14,INK,true);title.setTag("records-food-total-value");top.addView(title,weighted());top.addView(t("목표 "+integer(num(state.member,"dailyCalorieGoal"))+" kcal",12,MUTED,false));calories.addView(top);
+        if(record==null)add(calories,t(state.loading?"기록을 불러오는 중입니다.":"기록을 확인하지 못했습니다. 연결되면 자동 갱신합니다.",14,MUTED,false),30);
         else{
-            calories.addView(new IntakeGaugeView(this,num(nutrition,"totalCalories"),num(state.member,"dailyCalorieGoal")),new LinearLayout.LayoutParams(-1,d(178)));
+            IntakeGaugeView gauge=new IntakeGaugeView(this,num(nutrition,"totalCalories"),num(state.member,"dailyCalorieGoal"));gauge.setTag("home-intake-gauge");calories.addView(gauge,new LinearLayout.LayoutParams(-1,d(178)));
             CalorieBalanceView balance=new CalorieBalanceView(this);
             balance.update(DailyCalorieBalance.calculate(nutrition,exercise,state.member));add(calories,balance,6);
             DailyMacroIntakeView macros=new DailyMacroIntakeView(this);
             macros.update(DailyMacroIntake.calculate(nutrition,state.member));add(calories,macros,16);
         }add(page,calories,12);
-        LinearLayout metrics=row(this);metrics.setTag("home-summary-metrics");metric(metrics,"운동",state.todayRecord==null?"—":integer(num(exercise,"totalCaloriesBurned"))+" kcal",state.todayRecord==null?"":integer(num(exercise,"totalDuration"))+"분 운동","activity",()->openRecord("EXERCISE",state.today,null),false);
-        metric(metrics,"체중",weight==null?"미기록":decimal(num(weight,"weight"))+" kg","목표 "+decimal(num(state.member,"goalWeight"))+" kg","weight",()->openRecord("WEIGHT",state.today,weight),true);add(page,metrics,12);
+        LinearLayout metrics=row(this);metrics.setTag("home-summary-metrics");metric(metrics,"운동",record==null?"—":integer(num(exercise,"totalCaloriesBurned"))+" kcal",record==null?"":integer(num(exercise,"totalDuration"))+"분 운동","activity",()->openRecord("EXERCISE",recordDate,null),false);
+        metric(metrics,"체중",record==null?"—":weight==null?"미기록":decimal(num(weight,"weight"))+" kg","목표 "+decimal(num(state.member,"goalWeight"))+" kg","weight",()->openRecord("WEIGHT",recordDate,weight),true);add(page,metrics,12);
         LinearLayout quick=row(this);quick.setTag("home-record-actions");String[] labels={"식사 기록","운동 기록","체중 기록"},types={"FOOD","EXERCISE","WEIGHT"},icons={"meal","activity","weight"};
-        for(int i=0;i<3;i++){final String type=types[i];LinearLayout cell=column(this);cell.setTag("home-record-"+type.toLowerCase(Locale.ROOT));cell.setGravity(Gravity.CENTER);cell.setPadding(d(8),d(12),d(8),d(12));cell.setBackground(round(this,WHITE,16,LINE));cell.addView(new IconView(this,icons[i],BLUE),new LinearLayout.LayoutParams(d(20),d(20)));TextView text=t(labels[i],12,INK,true);text.setGravity(Gravity.CENTER);add(cell,text,8);click(cell,labels[i],()->openRecord(type,state.today,"WEIGHT".equals(type)?weight:null));LinearLayout.LayoutParams p=weighted();p.leftMargin=i==0?0:d(8);quick.addView(cell,p);}add(page,quick,12);
-        section(page,"식사 내역","전체 기록",()->tab(1));
-        JsonArray foods=array(state.todayRecord,"foods");
-        if(state.todayRecord!=null && foods.size()==0)empty(page,"아직 식사 기록이 없습니다.","식사 검색 또는 직접 입력으로 추가하세요.");
-        if(state.todayRecord!=null)mealRecords(page,foods,false,state.today);
+        for(int i=0;i<3;i++){final String type=types[i];LinearLayout cell=column(this);cell.setTag("home-record-"+type.toLowerCase(Locale.ROOT));cell.setGravity(Gravity.CENTER);cell.setPadding(d(8),d(12),d(8),d(12));cell.setBackground(round(this,WHITE,16,LINE));cell.addView(new IconView(this,icons[i],BLUE),new LinearLayout.LayoutParams(d(20),d(20)));TextView text=t(labels[i],12,INK,true);text.setGravity(Gravity.CENTER);add(cell,text,8);click(cell,labels[i],()->openRecord(type,recordDate,"WEIGHT".equals(type)?weight:null));LinearLayout.LayoutParams p=weighted();p.leftMargin=i==0?0:d(8);quick.addView(cell,p);}add(page,quick,12);
+        if(record==null)return;
+        section(page,"식사 내역","",()->{});
+        mealRecords(page,array(record,"foods"),true,recordDate);
+        LinearLayout activity=column(this);activity.setTag("records-exercise-section");
+        section(activity,"운동 내역","",()->{});
+        JsonArray exercises=array(record,"exercises");
+        if(exercises.size()==0)add(activity,t("운동 기록이 없습니다.",12,MUTED,false),8);
+        for(JsonElement entry:exercises){JsonObject item=entry.getAsJsonObject();recordRow(activity,"EXERCISE",item,str(item,"exerciseName"),integer(num(item,"duration"))+"분 · "+integer(num(item,"caloriesBurned"))+" kcal",recordDate);}
+        page.addView(activity);
     }
     private void mealRecords(LinearLayout page,JsonArray foods,boolean showEmpty,LocalDate date){
         MealRecordsView meals=new MealRecordsView(this);
@@ -283,39 +295,29 @@ public final class LiveActivity extends AppCompatActivity {
     }
     private void chooseRecordDate(){
         if(recordCalendar!=null)recordCalendar.dismiss();
-        recordCalendar=CalendarSheet.show(this,state.selected,state.calendar,state::select);
+        recordCalendar=CalendarSheet.show(this,state.selected,state.today,state.calendar,state::select);
     }
-    private void records(LinearLayout page){
-        section(page,"기록","날짜 선택",this::chooseRecordDate);
-        LinearLayout date=row(this);date.addView(iconButton("arrow-left","이전 날짜",()->state.select(state.selected.minusDays(1))),new LinearLayout.LayoutParams(d(48),d(48)));
-        TextView selected=t(state.selected.format(DAY),16,INK,true);selected.setGravity(Gravity.CENTER);click(selected,"날짜 선택",this::chooseRecordDate);date.addView(selected,weighted());
-        View next=iconButton("arrow","다음 날짜",()->{if(state.selected.isBefore(state.today))state.select(state.selected.plusDays(1));});next.setEnabled(state.selected.isBefore(state.today));next.setAlpha(next.isEnabled()?1:.25f);date.addView(next,new LinearLayout.LayoutParams(d(48),d(48)));add(page,date,8);
+    private void recordDates(LinearLayout page){
+        LinearLayout calendar=column(this);calendar.setTag("home-record-calendar");
+        LinearLayout date=row(this);View previous=iconButton("arrow-left","이전 날짜",()->state.select(state.selected.minusDays(1)));previous.setTag("record-date-previous");date.addView(previous,new LinearLayout.LayoutParams(d(48),d(48)));
+        TextView selected=t(state.selected.format(DAY),16,INK,true);selected.setTag("record-selected-date");selected.setGravity(Gravity.CENTER);selected.setMinHeight(d(48));click(selected,state.selected.format(DAY)+", 날짜 선택",this::chooseRecordDate);date.addView(selected,weighted());
+        View next=iconButton("arrow","다음 날짜",()->{if(state.selected.isBefore(state.today))state.select(state.selected.plusDays(1));});next.setTag("record-date-next");next.setEnabled(state.selected.isBefore(state.today));next.setAlpha(next.isEnabled()?1:.25f);date.addView(next,new LinearLayout.LayoutParams(d(48),d(48)));
+        if(!state.selected.equals(state.today)){TextView today=link("오늘",()->state.select(state.today));today.setTag("record-date-today");date.addView(today);}
+        calendar.addView(date);
         HorizontalScrollView strip=new HorizontalScrollView(this);strip.setHorizontalScrollBarEnabled(false);strip.setFillViewport(true);LinearLayout days=row(this);days.setMinimumWidth(d(336));
-        for(int i=6;i>=0;i--){LocalDate day=state.today.minusDays(i);
+        for(int i=0;i<7;i++){LocalDate day=state.recordWeekStart().plusDays(i);
             CalendarRecordSummary.Day marks=state.recentCalendar.status==CalendarRecordState.Status.READY && state.recentCalendar.summary!=null?state.recentCalendar.summary.day(day):null;
-            RecordCalendarDayView b=new RecordCalendarDayView(this);b.update(day,day.format(DateTimeFormatter.ofPattern("E\nd",Locale.KOREAN)),day.equals(state.selected),day.equals(state.today),true,marks,state.recentCalendar.status==CalendarRecordState.Status.ERROR?"기록 표시 미확인":"기록 확인 중",()->state.select(day));
+            RecordCalendarDayView b=new RecordCalendarDayView(this);b.update(day,day.format(DateTimeFormatter.ofPattern("E\nd",Locale.KOREAN)),day.equals(state.selected),day.equals(state.today),!day.isAfter(state.today),marks,state.recentCalendar.status==CalendarRecordState.Status.ERROR?"기록 표시 미확인":"기록 확인 중",()->state.select(day));
             days.addView(b,new LinearLayout.LayoutParams(d(48),-2,1));
-        }strip.addView(days);add(page,strip,4);add(page,RecordDotsView.legend(this),8);
-        if(state.recentCalendar.status==CalendarRecordState.Status.ERROR){LinearLayout status=row(this);status.addView(t("기록 표시를 불러오지 못했어요.",12,MUTED,false),weighted());status.addView(link("다시 확인",state.recentCalendar::retry));add(page,status,4);}
-        else if(state.recentCalendar.status!=CalendarRecordState.Status.READY)add(page,t("기록 표시 확인 중",11,MUTED,false),6);
-        JsonArray foods=array(state.dayRecord,"foods"),exercises=array(state.dayRecord,"exercises");JsonObject weight=object(state.dayRecord,"weight");
-        if(state.dayRecord==null)add(page,t("기록 확인 중",13,MUTED,false),20);
-        else{
-            JsonObject totals=object(state.dayRecord,"nutritionSummary");LinearLayout total=card(WHITE,16);total.setTag("records-food-total");TextView totalValue=t("식사 총섭취 칼로리 "+integer(num(totals,"totalCalories"))+" kcal",17,INK,true);totalValue.setTag("records-food-total-value");total.addView(totalValue);add(page,total,16);
-            mealRecords(page,foods,true,state.selected);
-            LocalDate recordDate=state.selected;
-            LinearLayout activity=column(this);activity.setTag("records-exercise-section");
-            section(activity,"운동","＋ 추가",()->openRecord("EXERCISE",recordDate,null));
-            if(exercises.size()==0)add(activity,t("운동 기록이 없습니다.",12,MUTED,false),8);
-            for(JsonElement e:exercises){JsonObject v=e.getAsJsonObject();recordRow(activity,"EXERCISE",v,str(v,"exerciseName"),integer(num(v,"duration"))+"분 · "+integer(num(v,"caloriesBurned"))+" kcal",recordDate);}
-            page.addView(activity);
-            LinearLayout weights=column(this);weights.setTag("records-weight-section");
-            section(weights,"체중",weight==null?"＋ 추가":"수정",()->openRecord("WEIGHT",recordDate,weight));
-            if(weight==null)add(weights,t("체중 기록이 없습니다.",12,MUTED,false),8);
-            else recordRow(weights,"WEIGHT",weight,decimal(num(weight,"weight"))+" kg","",recordDate);
-            page.addView(weights);
-        }
+        }strip.addView(days);add(calendar,strip,4);add(calendar,RecordDotsView.legend(this),8);
+        if(state.recentCalendar.status==CalendarRecordState.Status.ERROR){LinearLayout status=row(this);status.addView(t("기록 표시를 불러오지 못했어요.",12,MUTED,false),weighted());status.addView(link("다시 확인",state.recentCalendar::retry));add(calendar,status,4);}
+        else if(state.recentCalendar.status!=CalendarRecordState.Status.READY)add(calendar,t("기록 표시 확인 중",11,MUTED,false),6);
+        add(page,calendar,8);
+    }
+    private void statistics(LinearLayout page){
+        page.setTag("statistics-page");
         section(page,"통계","",()->{});
+        add(page,t(state.today.minusDays(state.period-1L).format(DateTimeFormatter.ofPattern("M월 d일"))+" – "+state.today.format(DateTimeFormatter.ofPattern("M월 d일")),12,MUTED,false),4);
         add(page,segmented(this,new String[]{"최근 7일","최근 30일"},state.period==7?0:1,i->state.period(i==0?7:30)),8);
         if(state.statistics!=null){
             StatisticsChartsView charts=new StatisticsChartsView(this);
@@ -461,11 +463,11 @@ public final class LiveActivity extends AppCompatActivity {
     private void navigation(){
         nav.removeAllViews();nav.setPadding(d(5),d(6),d(5),d(6));nav.setBackground(round(this,0xfAFFFFFF,24,LINE));nav.setElevation(d(5));
         LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,-2);layout.setMargins(d(20),d(3),d(20),d(10));nav.setLayoutParams(layout);
-        String[] names={"오늘","기록","코치"},icons={"sun","calendar","chat"};
-        for(int i=0;i<3;i++){final int index=i;boolean active=state.tab==i;LinearLayout item=column(this);item.setTag(new String[]{"nav-today","nav-records","nav-coach"}[i]);item.setGravity(Gravity.CENTER);item.setPadding(d(4),d(5),d(4),d(5));item.setBackground(round(this,active?SOFT:Color.TRANSPARENT,18,0));item.addView(new IconView(this,icons[i],active?BLUE:MUTED),new LinearLayout.LayoutParams(d(21),d(21)));TextView label=t(names[i],11,active?BLUE:MUTED,active);label.setGravity(Gravity.CENTER);add(item,label,5);item.setSelected(active);click(item,names[i]+(active?", 선택됨":" 탭"),()->tab(index));nav.addView(item,weighted());}
+        String[] names={"홈","통계","코치"},icons={"sun","trend","chat"};
+        for(int i=0;i<3;i++){final int index=i;boolean active=state.tab==i;LinearLayout item=column(this);item.setTag(new String[]{"nav-today","nav-statistics","nav-coach"}[i]);item.setGravity(Gravity.CENTER);item.setPadding(d(4),d(5),d(4),d(5));item.setBackground(round(this,active?SOFT:Color.TRANSPARENT,18,0));item.addView(new IconView(this,icons[i],active?BLUE:MUTED),new LinearLayout.LayoutParams(d(21),d(21)));TextView label=t(names[i],11,active?BLUE:MUTED,active);label.setGravity(Gravity.CENTER);add(item,label,5);item.setSelected(active);click(item,names[i]+(active?", 선택됨":" 탭"),()->tab(index));nav.addView(item,weighted());}
     }
     private void metric(LinearLayout parent,String label,String value,String sub,String icon,Runnable action,boolean margin){String tag="activity".equals(icon)?"home-exercise":"home-weight";LinearLayout box=card(WHITE,16);box.setTag(tag+"-summary");LinearLayout top=row(this);top.addView(t(label,12,MUTED,false),weighted());top.addView(new IconView(this,icon,BLUE),new LinearLayout.LayoutParams(d(17),d(17)));box.addView(top);TextView primary=t(value,21,INK,true);primary.setTag(tag+"-value");add(box,primary,12);TextView detail=t(sub,11,MUTED,false);detail.setTag(tag+"-detail");add(box,detail,7);click(box,label+" 기록 수정",action);LinearLayout.LayoutParams p=weighted();p.leftMargin=margin?d(10):0;parent.addView(box,p);}
-    private void recordRow(LinearLayout page,String type,JsonObject record,String title,String subtitle,LocalDate date){boolean weight="WEIGHT".equals(type);LinearLayout box=card(WHITE,16);if(weight)box.setTag("records-weight-row");LinearLayout row=row(this);row.addView(new IconView(this,"FOOD".equals(type)?"meal":weight?"weight":"activity",BLUE),new LinearLayout.LayoutParams(d(21),d(21)));LinearLayout text=column(this);TextView heading=t(title,weight?21:15,INK,true);if(weight)heading.setTag("records-weight-value");heading.setMaxLines(2);text.addView(heading);if(!subtitle.isEmpty())add(text,t(subtitle,12,MUTED,false),5);LinearLayout.LayoutParams p=weighted();p.leftMargin=d(13);row.addView(text,p);row.addView(new IconView(this,"arrow",MUTED),new LinearLayout.LayoutParams(d(17),d(17)));box.addView(row);click(box,weight?"체중 "+title+", 수정 또는 삭제":title+", "+subtitle+", 수정 또는 삭제",()->openRecord(type,date,record));add(page,box,8);}
+    private void recordRow(LinearLayout page,String type,JsonObject record,String title,String subtitle,LocalDate date){LinearLayout box=card(WHITE,16);box.setTag("record-exercise-"+id(record));LinearLayout row=row(this);row.addView(new IconView(this,"activity",BLUE),new LinearLayout.LayoutParams(d(21),d(21)));LinearLayout text=column(this);TextView heading=t(title,15,INK,true);heading.setMaxLines(2);text.addView(heading);if(!subtitle.isEmpty())add(text,t(subtitle,12,MUTED,false),5);LinearLayout.LayoutParams p=weighted();p.leftMargin=d(13);row.addView(text,p);row.addView(new IconView(this,"arrow",MUTED),new LinearLayout.LayoutParams(d(17),d(17)));box.addView(row);click(box,title+", "+subtitle+", 수정 또는 삭제",()->openRecord(type,date,record));add(page,box,8);}
     private void empty(LinearLayout page,String title,String sub){LinearLayout box=card(WHITE,18);box.addView(t(title,14,INK,true));add(box,t(sub,12,MUTED,false),7);add(page,box,12);}
     private void section(LinearLayout page,String title,String action,Runnable run){LinearLayout row=row(this);TextView heading=t(title,20,INK,true);ViewCompat.setAccessibilityHeading(heading,true);row.addView(heading,weighted());if(!action.isEmpty())row.addView(link(action,run));add(page,row,22);}
     private TextView link(String label,Runnable action){TextView view=t(label,12,BLUE,true);view.setMinHeight(d(48));view.setGravity(Gravity.CENTER_VERTICAL);view.setPadding(d(6),0,d(6),0);click(view,label,action);return view;}

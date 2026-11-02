@@ -20,7 +20,7 @@ import static com.daniel.health.morrow.ui.DesignUi.*;
 /** Past-only calendar with our own month grid, typography, navigation and selection. */
 public final class CalendarSheet {
     private final Context context;
-    private final LocalDate today = LocalDate.now();
+    private final LocalDate today;
     private LocalDate selected;
     private YearMonth month;
     private final LinearLayout body;
@@ -28,15 +28,19 @@ public final class CalendarSheet {
     private final CalendarRecordState records;
     private BottomSheetDialog dialog;
 
-    private CalendarSheet(Context context, LocalDate selected, CalendarRecordState records, Consumer<LocalDate> changed) {
-        this.context = context; this.selected = selected == null || selected.isAfter(today) ? today : selected;
+    private CalendarSheet(Context context, LocalDate selected, LocalDate today, CalendarRecordState records, Consumer<LocalDate> changed) {
+        this.context = context; this.today = today; this.selected = selected == null || selected.isAfter(today) ? today : selected;
         this.month = YearMonth.from(this.selected); this.changed = changed; this.records = records; body = column(context);
     }
     public static BottomSheetDialog show(Context context, LocalDate selected, Consumer<LocalDate> changed) {
         return show(context, selected, null, changed);
     }
     public static BottomSheetDialog show(Context context, LocalDate selected, CalendarRecordState records, Consumer<LocalDate> changed) {
-        CalendarSheet picker = new CalendarSheet(context, selected, records, changed); picker.render();
+        return show(context, selected, LocalDate.now(), records, changed);
+    }
+    /** The account home supplies the same Seoul day used by its records and future-date guard. */
+    public static BottomSheetDialog show(Context context, LocalDate selected, LocalDate today, CalendarRecordState records, Consumer<LocalDate> changed) {
+        CalendarSheet picker = new CalendarSheet(context, selected, java.util.Objects.requireNonNull(today), records, changed); picker.render();
         picker.dialog = SheetSupport.open(context, "날짜 선택", "기록을 확인하거나 남길 날짜를 선택하세요.", picker.body);
         if (records != null) {
             picker.dialog.setOnDismissListener(ignored -> records.close());

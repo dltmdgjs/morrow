@@ -121,7 +121,7 @@ public final class RecordCelebrationJourneyTest {
         AtomicReference<View> first = new AtomicReference<>();
         home.onActivity(activity -> {
             first.set(decor(activity).findViewWithTag("record-save-feedback"));
-            decor(activity).findViewWithTag("nav-records").performClick();
+            decor(activity).findViewWithTag("nav-statistics").performClick();
             assertSame("A normal screen render must retain, not restart, the decor overlay", first.get(),
                     decor(activity).findViewWithTag("record-save-feedback"));
             ((RecordCelebrationView) first.get()).dismiss();
@@ -171,7 +171,10 @@ public final class RecordCelebrationJourneyTest {
         await(() -> resumedHome() && totalCalories() == 300 && !loading(), "The caller should reconcile the stored record after an uncertain response");
         assertEquals(1, fixture.creates.get()); assertNoOverlay();
         home.onActivity(activity -> {
-            assertEquals("Uncertainty must open the existing record screen, never claim a celebration", 1, state(activity).tab);
+            assertEquals("Uncertainty must return to the unified home, never claim a celebration", 0, state(activity).tab);
+            assertEquals(fixture.today, state(activity).selected);
+            assertNotNull(decor(activity).findViewWithTag("home-records-page"));
+            assertNotNull("The reconciled meal must be visible in the home record list", decor(activity).findViewWithTag("meal-record-801"));
             assertFalse(state(activity).recordSaved);
         });
     }
