@@ -37,4 +37,27 @@ interface CommunityApi {
     @POST("api/members/{member}/community/plans/{planId}/complete") Call<JsonObject> completePlan(@Path("member") long member, @Path("planId") long planId, @Body JsonObject body, @Tag SessionSnapshot scope);
     @GET("api/members/{member}/community/reports") Call<JsonObject> reports(@Path("member") long member, @Query("beforeId") Long beforeId, @Query("size") int size, @Tag SessionSnapshot scope);
     @POST("api/members/{member}/community/reports/{reportId}/resolve") Call<JsonObject> resolveReport(@Path("member") long member, @Path("reportId") long reportId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/topics") Call<JsonObject> topics(@Path("member") long member, @Tag SessionSnapshot scope);
+    @PUT("api/members/{member}/community/topics") Call<JsonObject> updateTopics(@Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/discover") Call<JsonObject> discover(@Path("member") long member,
+            @Query("beforeId") Long beforeId, @Query("size") int size, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/following") Call<JsonObject> following(@Path("member") long member,
+            @Query("beforeId") Long beforeId, @Query("size") int size, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/authors/{authorId}") Call<JsonObject> author(@Path("member") long member, @Path("authorId") long authorId, @Tag SessionSnapshot scope);
+    @PUT("api/members/{member}/community/authors/{authorId}/follow") Call<JsonObject> follow(@Path("member") long member, @Path("authorId") long authorId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/challenges") Call<JsonObject> challenges(@Path("member") long member, @Tag SessionSnapshot scope);
+    @PUT("api/members/{member}/community/challenges/{code}/participation") Call<JsonObject> participate(@Path("member") long member, @Path("code") String code, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/groups") Call<JsonObject> groups(@Path("member") long member,
+            @Query("view") String view, @Query("topic") String topic, @Query("beforeId") Long beforeId,
+            @Query("size") int size, @Tag SessionSnapshot scope);
+    @POST("api/members/{member}/community/groups") Call<JsonObject> createGroup(@Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/groups/{groupId}") Call<JsonObject> group(@Path("member") long member, @Path("groupId") long groupId, @Tag SessionSnapshot scope);
+    @PATCH("api/members/{member}/community/groups/{groupId}") Call<JsonObject> editGroup(@Path("member") long member, @Path("groupId") long groupId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @PUT("api/members/{member}/community/groups/{groupId}/membership") Call<JsonObject> groupMembership(@Path("member") long member, @Path("groupId") long groupId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @POST("api/members/{member}/community/groups/{groupId}/close") Call<JsonObject> closeGroup(@Path("member") long member, @Path("groupId") long groupId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @GET("api/members/{member}/community/groups/{groupId}/posts") Call<JsonObject> groupPosts(@Path("member") long member,
+            @Path("groupId") long groupId, @Query("beforeId") Long beforeId, @Query("size") int size, @Tag SessionSnapshot scope);
+    @POST("api/members/{member}/community/groups/{groupId}/posts") Call<JsonObject> createGroupPost(@Path("member") long member, @Path("groupId") long groupId, @Body JsonObject body, @Tag SessionSnapshot scope);
+    @Multipart @POST("api/members/{member}/community/groups/{groupId}/posts") Call<JsonObject> createGroupPhotoPost(@Path("member") long member,
+            @Path("groupId") long groupId, @Part("data") RequestBody data, @Part MultipartBody.Part image, @Tag SessionSnapshot scope);
 }

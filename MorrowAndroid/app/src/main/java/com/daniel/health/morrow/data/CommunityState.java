@@ -40,6 +40,8 @@ public final class CommunityState {
     public CommunityState(CommunityGateway gateway, Runnable changed) {
         this(new Source() {
             @Override public Cancelable feed(String category, String view, Long beforeId, int size, HealthGateway.Callback<JsonObject> callback) {
+                if ("INTERESTS".equals(view)) return cancelable(gateway.discover(beforeId, size, callback));
+                if ("FOLLOWING".equals(view)) return cancelable(gateway.following(beforeId, size, callback));
                 return cancelable(gateway.feed(category, view, beforeId, size, callback));
             }
             @Override public Cancelable me(HealthGateway.Callback<JsonObject> callback) { return cancelable(gateway.me(callback)); }
@@ -56,7 +58,8 @@ public final class CommunityState {
 
     public void setFilter(String category, String view) {
         if (!Set.of("ALL", "MEAL", "EXERCISE", "QUESTION").contains(category)
-                || !Set.of("ALL", "SAVED", "MINE").contains(view)) throw new IllegalArgumentException("Invalid feed filter");
+                || !Set.of("ALL", "SAVED", "MINE", "INTERESTS", "FOLLOWING").contains(view)) throw new IllegalArgumentException("Invalid feed filter");
+        if (derived(view)) category = "ALL"; // These APIs select their own eligible public rows.
         if (this.category.equals(category) && this.view.equals(view)) return;
         this.category = category; this.view = view;
         posts.clear(); nextBeforeId = null; hasMore = false;
@@ -115,6 +118,9 @@ public final class CommunityState {
         final long postId, author;
         try { postId = id(post); author = authorId(post); } catch (RuntimeException invalid) { return; }
         int index = index(postId);
+        // Eligibility in interest/follow feeds belongs to the server. A detail/composer result
+        // can update a loaded row, but cannot inject a new unrelated author/topic into this feed.
+        if (derived(view) && index < 0) return;
         boolean matches = ("ALL".equals(category) || category.equals(string(post, "category")))
                 && (!"SAVED".equals(view) || bool(post, "saved")) && (!"MINE".equals(view) || bool(post, "mine"))
                 && !excludedAuthors.contains(author) && !removedPosts.contains(postId);
@@ -159,6 +165,7 @@ public final class CommunityState {
         return false;
     }
     private int index(long postId) { for (int n = 0; n < posts.size(); n++) if (id(posts.get(n)) == postId) return n; return -1; }
+    private static boolean derived(String view) { return "INTERESTS".equals(view) || "FOLLOWING".equals(view); }
 
     private static Page parse(JsonObject value, Long before) {
         if (value == null || !value.has("posts") || !value.get("posts").isJsonArray()
