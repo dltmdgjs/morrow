@@ -20,13 +20,12 @@ import com.daniel.health.morrow.data.FoodCatalogSelection;
 import com.daniel.health.morrow.data.FoodNutritionPreview;
 import com.daniel.health.morrow.data.WeightScaleSeed;
 import com.daniel.health.morrow.remote.*;
-import com.daniel.health.morrow.ui.DesignUi;
 import com.daniel.health.morrow.ui.ConfirmSheet;
-import com.daniel.health.morrow.ui.IconButton;
 import com.daniel.health.morrow.ui.FoodNutritionCard;
 import com.daniel.health.morrow.ui.CatalogSearchResults;
 import com.daniel.health.morrow.ui.WeightScaleCard;
 import com.daniel.health.morrow.ui.RecordFeedbackPresenter;
+import com.daniel.health.morrow.ui.RecordPopupLayout;
 import com.google.gson.*;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -37,7 +36,7 @@ import retrofit2.Call;
 import static com.daniel.health.morrow.data.Jsons.*;
 import static com.daniel.health.morrow.ui.DesignUi.*;
 
-/** One record editor with explicit server-confirmed save/delete. State survives configuration changes. */
+/** Modal record editor retaining its photo and server-confirmed result ownership across rotation. */
 public final class RecordActivity extends AppCompatActivity implements PhotoMealFragment.Host {
     private Editor state;
     private HealthGateway api;
@@ -65,7 +64,7 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
     });
     private final String[] meals={"BREAKFAST","LUNCH","DINNER","SNACK"};
     @Override protected void onCreate(Bundle saved){
-        super.onCreate(saved);api=HealthGateway.get(this);
+        super.onCreate(saved);overridePendingTransition(0,0);api=HealthGateway.get(this);
         if(!api.hasSession()){startActivity(new Intent(this,AuthActivity.class));finish();return;}
         state=new ViewModelProvider(this).get(Editor.class);
         if(state.resultSessionValidity==null)state.resultSessionValidity=api.sessionValidity();
@@ -144,14 +143,12 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
     private void leaveExpiredFoodEditor(){
         startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();
     }
+    @Override public void finish(){super.finish();overridePendingTransition(0,0);}
     private void render(){
-        int y=screen==null?0:screen.scroll.getScrollY();screen=DesignUi.screen(this);fields.clear();foodNutritionCard=null;catalogResults=null;exerciseEstimateValue=null;exerciseEstimateDetail=null;exerciseRecordWeight=null;entryModes=null;mealControl=null;LinearLayout page=screen.content;
-        LinearLayout header=row(this);IconButton backButton=new IconButton(this,"back","기록 화면 나가기",this::back);backButton.setTag("record-back");header.addView(backButton,new LinearLayout.LayoutParams(dp(this,48),dp(this,48)));page.addView(header);
-        String title=state.kind.equals("FOOD")?"식사":state.kind.equals("EXERCISE")?"활동":"체중";
-        add(page,text(this,title+(state.id>0?" 수정":state.kind.equals("WEIGHT")?" 기록":" 남기기"),26,INK,true),18);
-        add(page,text(this,state.kind.equals("WEIGHT")?"측정한 체중을 눈금에 맞춰주세요.":"저장 완료 후 내 기록에 반영됩니다.",14,MUTED,false),12);
+        int y=screen==null?0:screen.scroll.getScrollY();
+        String accessibleTitle=state.kind.equals("FOOD")?"식사 기록":state.kind.equals("EXERCISE")?"운동 기록":"체중 기록";
+        screen=RecordPopupLayout.create(this,state.date,accessibleTitle,this::back);fields.clear();foodNutritionCard=null;catalogResults=null;exerciseEstimateValue=null;exerciseEstimateDetail=null;exerciseRecordWeight=null;entryModes=null;mealControl=null;LinearLayout page=screen.content;
         if(!state.error.isEmpty()&&!state.photoMode)add(page,text(this,state.error,14,BLUE,false),16);
-        TextView dateContext=text(this,state.date+" 기록",12,MUTED,false);dateContext.setTag("record-date-context");dateContext.setContentDescription("기록 날짜 "+state.date);add(page,dateContext,10);
         if(state.kind.equals("FOOD")){
             add(page,text(this,"식사 시간",13,INK,true),16);
             mealControl=segmented(this,new String[]{"아침","점심","저녁","간식"},Math.max(0,Arrays.asList(meals).indexOf(state.meal)),position->{
@@ -282,6 +279,8 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
         exerciseRecordWeight=button(this,"체중 기록하기",false,()->{
             if(state.busy||!state.resultSessionCurrent())return;
             state.nestedWeightSessionValidity=api.sessionValidity();
+            // A translucent child does not stop this host; invalidate its preview even on cancel.
+            state.stopExercisePreview();
             exerciseWeightEditor.launch(new Intent(this,RecordActivity.class).putExtra("type","WEIGHT").putExtra("date",state.date.toString()));
         });exerciseRecordWeight.setTag("exercise-record-weight");add(card,exerciseRecordWeight,12);
         androidx.core.view.ViewCompat.setAccessibilityLiveRegion(exerciseEstimateValue,androidx.core.view.ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE);

@@ -25,7 +25,8 @@
         <!-- Video fullscreen rotates this host without recreating the chat or native player. -->
         <activity android:name=".LiveActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize" />
-        <activity android:name=".RecordActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".RecordActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.Morrow.RecordPopup" />
         <activity android:name=".PhotoMealActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.mealphotos" android:exported="false" android:grantUriPermissions="true">

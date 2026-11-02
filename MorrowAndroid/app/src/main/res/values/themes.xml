@@ -11,4 +11,16 @@
         <item name="android:windowBackground">@color/background</item>
         <item name="android:colorAccent">@color/primary</item>
     </style>
+    <!-- Keep the caller visible; all modal chrome and dimming are drawn by our popup shell. -->
+    <style name="Theme.Morrow.RecordPopup" parent="Theme.Morrow">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowCloseOnTouchOutside">false</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>
