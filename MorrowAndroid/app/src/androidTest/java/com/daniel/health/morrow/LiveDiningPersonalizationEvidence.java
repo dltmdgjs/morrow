@@ -186,6 +186,9 @@ final class LiveDiningPersonalizationEvidence {
         JsonArray selections = new JsonArray();
         int verified = 0, goalFood = 0, nameOnly = 0, limited = 0, legacy = 0;
         int activityContext = 0, activityConcrete = 0, activityBurn = 0, activityRelationship = 0;
+        int previousSelected = 0, previousVerified = 0, previousNutrient = 0, previousExerciseDetails = 0;
+        FoodSummary previousFood = FoodSummary.of(foodRows, day.minusDays(1));
+        boolean previousExerciseAvailable = exerciseRows.stream().anyMatch(row -> row.date.equals(day.minusDays(1)));
         List<NearbyRestaurantsActivity.MenuComparisonRanking> rankings = result == null
                 ? Collections.emptyList() : result.menuPersonalization.rankings;
         for (NearbyRestaurantsActivity.MenuComparisonRanking ranking : rankings) {
@@ -202,7 +205,13 @@ final class LiveDiningPersonalizationEvidence {
             ExerciseRow previousActivity = previousMenuExercises(exerciseRows, day).stream().findFirst().orElse(null);
             ExerciseRow activity = todayActivity == null ? previousActivity : todayActivity;
             boolean previousExercise = activity != null && activity.date.equals(day.minusDays(1));
-            FoodSummary previousFood = FoodSummary.of(foodRows, day.minusDays(1));
+            boolean previousType = "PREVIOUS_DAY_PROTEIN_PLAN".equals(type) || "PREVIOUS_DAY_VARIETY".equals(type);
+            boolean previousEvidenceSelected = menuEvidence.get("C_PREVIOUS_DAY") != null
+                    && ranking.reasons.contains(menuEvidence.get("C_PREVIOUS_DAY"));
+            boolean shortPreviousSummary = explanation != null && explanation.summary.contains("어제")
+                    && explanation.summary.codePointCount(0, explanation.summary.length()) <= 120
+                    && !explanation.summary.contains("\n");
+            boolean previousRelationship = false, previousExerciseDetail = false;
             String expected = null;
             List<String> expectedDetails = new ArrayList<>();
             if (explanation == null) legacy++;
@@ -289,6 +298,15 @@ final class LiveDiningPersonalizationEvidence {
                 }
                 exact = context && condition && expected != null && expected.equals(explanation.summary)
                         && expectedDetails.equals(explanation.details);
+                previousRelationship = previousType && exact && previousEvidenceSelected && shortPreviousSummary;
+                previousExerciseDetail = previousType && exact && previousActivity != null
+                        && explanation.details.contains(activityDetail(previousActivity));
+                if (context && previousEvidenceSelected) previousSelected++;
+                if (previousRelationship) {
+                    previousVerified++;
+                    if ("PREVIOUS_DAY_PROTEIN_PLAN".equals(type)) previousNutrient++;
+                }
+                if (previousExerciseDetail) previousExerciseDetails++;
                 ExerciseRow describedActivity = "PREVIOUS_DAY_PROTEIN_PLAN".equals(type) ? previousActivity : activity;
                 if (("ACTIVITY_PROTEIN_PLAN".equals(type) || "ACTIVITY_CALORIE_PLAN".equals(type)
                         || "PREVIOUS_DAY_PROTEIN_PLAN".equals(type)) && describedActivity != null) {
@@ -315,11 +333,18 @@ final class LiveDiningPersonalizationEvidence {
             item.addProperty("exerciseNameAndDurationInDetails", context && exerciseMentioned);
             item.addProperty("recordedExerciseBurnValueOrUnknownMatches", context && exerciseBurnMatches);
             item.addProperty("exerciseToMenuRelationshipVerified", exerciseRelationship);
+            item.addProperty("previousDayEvidenceActuallySelected", context && previousEvidenceSelected);
+            item.addProperty("shortSummaryMentionsPreviousDay", shortPreviousSummary);
+            item.addProperty("previousDayRelationshipVerified", previousRelationship);
+            // Detail presence is deliberately separate from the exercise-driven choice proof above.
+            item.addProperty("previousDayExerciseDetailsMatchOwnRecords", previousExerciseDetail);
             selections.add(item);
         }
         out.addProperty("ownGoalAndRecordAggregatesMatch", context);
         out.addProperty("todayFoodAvailable", food.todayRecorded);
         out.addProperty("todayExerciseAvailable", exercise.todayRecorded);
+        out.addProperty("previousDayFoodAvailable", previousFood.todayRecorded);
+        out.addProperty("previousDayExerciseAvailable", previousExerciseAvailable);
         out.addProperty("recentFoodRecordedDays", food.recordedDays);
         out.addProperty("selectedMenuCount", rankings.size());
         out.addProperty("verifiedExplanationCount", verified);
@@ -331,6 +356,10 @@ final class LiveDiningPersonalizationEvidence {
         out.addProperty("concreteExerciseDetailCount", activityConcrete);
         out.addProperty("recordedExerciseBurnDetailCount", activityBurn);
         out.addProperty("verifiedExerciseMenuRelationshipCount", activityRelationship);
+        out.addProperty("previousDayEvidenceSelectedCount", previousSelected);
+        out.addProperty("verifiedPreviousDayRelationshipCount", previousVerified);
+        out.addProperty("verifiedPreviousDayNutrientRelationshipCount", previousNutrient);
+        out.addProperty("previousDayExerciseDetailCount", previousExerciseDetails);
         out.addProperty("allSelectedExplanationsMatchOwnRecords", context && !rankings.isEmpty() && legacy == 0 && verified == rankings.size());
         out.add("selections", selections);
         assertGroundedSafe(out);
@@ -341,11 +370,13 @@ final class LiveDiningPersonalizationEvidence {
     static void assertGroundedSafe(JsonObject report) {
         try {
             Set<String> booleanKeys = Set.of("ownGoalAndRecordAggregatesMatch", "todayFoodAvailable", "todayExerciseAvailable",
-                    "allSelectedExplanationsMatchOwnRecords");
+                    "previousDayFoodAvailable", "previousDayExerciseAvailable", "allSelectedExplanationsMatchOwnRecords");
             Set<String> countKeys = Set.of("recentFoodRecordedDays", "selectedMenuCount", "verifiedExplanationCount",
                     "verifiedGoalFoodRelationshipCount", "verifiedMenuNameAlternativeCount", "honestInformationLimitedCount",
                     "legacyFactsOnlyCount", "exerciseContextSelectedCount", "concreteExerciseDetailCount",
-                    "recordedExerciseBurnDetailCount", "verifiedExerciseMenuRelationshipCount");
+                    "recordedExerciseBurnDetailCount", "verifiedExerciseMenuRelationshipCount",
+                    "previousDayEvidenceSelectedCount", "verifiedPreviousDayRelationshipCount",
+                    "verifiedPreviousDayNutrientRelationshipCount", "previousDayExerciseDetailCount");
             Set<String> expected = new HashSet<>(booleanKeys); expected.addAll(countKeys); expected.add("selections");
             if (report == null || !report.keySet().equals(expected)) unsafe();
             for (String key : booleanKeys) if (!isBoolean(report.get(key))) unsafe();
@@ -357,7 +388,9 @@ final class LiveDiningPersonalizationEvidence {
             if (rows == null || rows.size() > 3 || rows.size() != report.get("selectedMenuCount").getAsInt()) unsafe();
             Set<String> rowKeys = Set.of("selectionIndex", "type", "officialMenuResolved", "recordAndMenuConditionsMatch",
                     "exactOwnRecordExplanationMatches", "exerciseContextActuallySelected", "exerciseNameAndDurationInDetails",
-                    "recordedExerciseBurnValueOrUnknownMatches", "exerciseToMenuRelationshipVerified");
+                    "recordedExerciseBurnValueOrUnknownMatches", "exerciseToMenuRelationshipVerified",
+                    "previousDayEvidenceActuallySelected", "shortSummaryMentionsPreviousDay", "previousDayRelationshipVerified",
+                    "previousDayExerciseDetailsMatchOwnRecords");
             Set<String> types = Set.of("LEGACY_FACTS_ONLY", "PROTEIN_PLAN_PROGRESS", "ACTIVITY_PROTEIN_PLAN",
                     "CALORIE_PLAN_FIT", "ACTIVITY_CALORIE_PLAN", "NAME_VARIETY", "INFORMATION_LIMITED", "PROTEIN_ENERGY_TRADEOFF",
                     "PREVIOUS_DAY_PROTEIN_PLAN", "PREVIOUS_DAY_VARIETY");
@@ -584,8 +617,7 @@ final class LiveDiningPersonalizationEvidence {
         StringBuilder text = new StringBuilder();
         if (!dayFoods.isEmpty()) {
             text.append("어제 식사 기록 ").append(dayFoods.size()).append("건: 열량 ")
-                    .append(amount(food.todayCalories, " kcal")).append(" · 탄수화물 ").append(amount(food.todayCarb, " g"))
-                    .append(" · 단백질 ").append(amount(food.todayProtein, " g")).append(" · 지방 ").append(amount(food.todayFat, " g")).append(". ");
+                    .append(amount(food.todayCalories, " kcal")).append(" · 단백질 ").append(amount(food.todayProtein, " g")).append(". ");
             previousMenuFoods(foods, day).stream().map(row -> priorName(row.name)).filter(name -> !name.isBlank()).findFirst()
                     .ifPresent(name -> text.append("살펴본 어제 음식: ").append(name).append(". "));
         }
@@ -602,7 +634,8 @@ final class LiveDiningPersonalizationEvidence {
                     .append(row.caloriesBurned != null && row.caloriesBurned >= 0 ? "기록된 예상 소모량 " + row.caloriesBurned + " kcal" : "소모 칼로리 미기록")
                     .append("). "));
         }
-        return text.append("일부 기록일 수 있으며 오늘 기록과 합산하거나 부족분을 이월하지 않아요.").toString();
+        String evidence = text.append("일부 기록일 수 있으며 오늘 기록과 합산하거나 부족분을 이월하지 않아요.").toString();
+        return evidence.length() <= 500 ? evidence : null;
     }
 
     private static String amount(BigDecimal value, String unit) { return value == null || value.signum() < 0 ? "미확인" : plain(value) + unit; }
