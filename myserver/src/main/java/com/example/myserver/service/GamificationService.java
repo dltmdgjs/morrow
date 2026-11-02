@@ -3,12 +3,15 @@ package com.example.myserver.service;
 import com.example.myserver.domain.gamification.*;
 import com.example.myserver.domain.member.Member;
 import com.example.myserver.dto.gamification.GamificationProgressResponse;
+import com.example.myserver.dto.record.RecordFeedbackResponse;
 import com.example.myserver.exception.MemberNotFoundException;
 import com.example.myserver.repository.*;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -16,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class GamificationService {
+    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     private final MemberRepository members;
     private final MemberProgressRepository progresses;
     private final RewardEventRepository rewards;
@@ -41,7 +45,7 @@ public class GamificationService {
     public GamificationProgressResponse progress(Long memberId) {
         Member member = lockMember(memberId);
         MemberProgress progress = requireProgress(member);
-        LocalDate today = LocalDate.now(clock);
+        LocalDate today = LocalDate.ofInstant(clock.instant(), SEOUL);
         if (!today.equals(progress.getCalculatedOn())) recalculate(memberId, progress, today, null);
         var recent = achievements.findTop5ByMemberIdOrderByAchievedAtDescIdDesc(memberId);
         var level = LevelPolicy.calculate(progress.getTotalXp());
@@ -53,12 +57,12 @@ public class GamificationService {
 
     /** Invoked once per successful create/batch, never by analysis, edits, or a pre-existing weight upsert. */
     @Transactional(propagation = Propagation.MANDATORY)
-    public void onRecordCreated(Member member, RewardType type, LocalDate date) {
+    public int onRecordCreated(Member member, RewardType type, LocalDate date) {
         em.flush();
-        LocalDate today = LocalDate.now(clock);
+        LocalDate today = LocalDate.ofInstant(clock.instant(), SEOUL);
         MemberProgress progress = requireProgress(member);
         recalculate(member.getId(), progress, today, date);
-        if (date.isAfter(today)) return;
+        if (date.isAfter(today)) return progress.getCurrentStreak();
         if (!rewards.existsByMemberIdAndRewardTypeAndRewardDate(member.getId(), type, date)) {
             int xp = GamificationPolicy.dailyXp(type);
             rewards.save(new RewardEvent(member, type, date, xp, clock.instant()));
@@ -79,14 +83,44 @@ public class GamificationService {
                 progress.addXp(milestone.xp(), clock.instant());
             }
         }
+        return progress.getCurrentStreak();
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public void onRecordsChanged(Member member, LocalDate affectedDate) {
+    public int onRecordsChanged(Member member, LocalDate affectedDate) {
         em.flush();
         MemberProgress progress = requireProgress(member);
-        recalculate(member.getId(), progress, LocalDate.now(clock), affectedDate);
+        recalculate(member.getId(), progress, LocalDate.ofInstant(clock.instant(), SEOUL), affectedDate);
+        return progress.getCurrentStreak();
     }
+
+    /** Call immediately after lockMember, before saving any member record. No new durable state. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public RecordCreationContext prepareRecordFeedback(Member member, LocalDate date) {
+        LocalDate today = LocalDate.ofInstant(clock.instant(), SEOUL);
+        var history = activity.creationHistory(member.getId(), date);
+        return new RecordCreationContext(member.getId(), date, today,
+                date.equals(today) && !history.hadDayRecordOrReward(), !history.hadAnyRecordOrReward());
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public RecordFeedbackResponse createdFeedback(RecordCreationContext context, int currentStreak) {
+        LocalDate today = LocalDate.ofInstant(clock.instant(), SEOUL);
+        boolean firstDaily = context.firstDaily() && context.today().equals(today)
+                && context.recordDate().equals(today);
+        return new RecordFeedbackResponse(firstDaily ? "record-day:" + today : UUID.randomUUID().toString(),
+                firstDaily ? RecordFeedbackResponse.Kind.FIRST_DAILY : RecordFeedbackResponse.Kind.SAVED,
+                context.recordDate(), today, currentStreak, context.firstEver());
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public RecordFeedbackResponse updatedFeedback(LocalDate date, int currentStreak) {
+        return new RecordFeedbackResponse(UUID.randomUUID().toString(), RecordFeedbackResponse.Kind.UPDATED,
+                date, LocalDate.ofInstant(clock.instant(), SEOUL), currentStreak, false);
+    }
+
+    public record RecordCreationContext(Long memberId, LocalDate recordDate, LocalDate today,
+            boolean firstDaily, boolean firstEver) {}
 
     /** Self-check reward only; deliberately does not recalculate health activity or achievements. */
     @Transactional(propagation = Propagation.MANDATORY)

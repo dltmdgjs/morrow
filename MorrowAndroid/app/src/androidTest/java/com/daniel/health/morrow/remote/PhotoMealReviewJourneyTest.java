@@ -95,6 +95,7 @@ public final class PhotoMealReviewJourneyTest {
                     JsonArray response = new JsonArray(); JsonArray items = submitted.get().getAsJsonArray("items");
                     for (int i = 0; i < items.size(); i++) {
                         JsonObject record = new JsonObject(); record.addProperty("id", 700 + i);
+                        record.add("foodMasterId", items.get(i).getAsJsonObject().get("foodMasterId").deepCopy());
                         record.addProperty("date", "2026-10-01"); record.addProperty("mealType", "LUNCH"); response.add(record);
                     }
                     return json(201, response.toString());

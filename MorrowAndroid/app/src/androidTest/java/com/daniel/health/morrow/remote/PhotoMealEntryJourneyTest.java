@@ -18,6 +18,7 @@ import com.daniel.health.morrow.PhotoMealActivity;
 import com.daniel.health.morrow.PhotoMealFragment;
 import com.daniel.health.morrow.RecordActivity;
 import com.daniel.health.morrow.LiveState;
+import com.daniel.health.morrow.data.RecordSaveEvent;
 import com.daniel.health.morrow.ui.DesignUi.SegmentControl;
 import com.google.gson.JsonObject;
 import java.lang.reflect.Field;
@@ -100,6 +101,8 @@ public final class PhotoMealEntryJourneyTest {
         scenario.onActivity(activity->activity.onPhotoFinished(true,false,LocalDate.of(2026,10,1)));
         assertEquals("Successful inline results must refresh the existing LiveActivity caller",
                 Activity.RESULT_OK,scenario.getResult().getResultCode());
+        Intent result=scenario.getResult().getResultData();assertNotNull(result);
+        assertNotNull(RecordSaveEvent.fromJson(result.getStringExtra(RecordSaveEvent.RESULT_EXTRA)));
     }
     @Test public void uncertainPhotoResultKeepsUncertaintyAndDateWithoutClaimingSuccess() {
         scenario=ActivityScenario.launchActivityForResult(new Intent(context,RecordActivity.class)
@@ -110,6 +113,7 @@ public final class PhotoMealEntryJourneyTest {
         Intent result=scenario.getResult().getResultData();assertNotNull(result);
         assertTrue(result.getBooleanExtra("photoSaveUncertain",false));
         assertEquals("2026-10-01",result.getStringExtra("photoRecordDate"));
+        assertFalse("Uncertain writes must never become a save animation",result.hasExtra(RecordSaveEvent.RESULT_EXTRA));
         onMain(()->{
             // No gateway is initialized: this status assertion must not issue HTTP or missions.
             LiveState state=new LiveState();state.recordSaved=true;state.recordChanged(false);

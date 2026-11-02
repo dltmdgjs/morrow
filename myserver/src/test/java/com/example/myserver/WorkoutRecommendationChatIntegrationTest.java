@@ -110,7 +110,7 @@ class WorkoutRecommendationChatIntegrationTest {
         JsonNode plan = created.path("plans").get(0);
         long planId = plan.path("id").asLong(), itemId = plan.path("items").get(0).path("id").asLong();
         JsonNode completed = complete(planId, itemId);
-        assertThat(complete(planId, itemId)).isEqualTo(completed);
+        assertTransientCompletionFeedback(completed, complete(planId, itemId));
         assertThat(records.findByMemberIdAndDateOrderByIdAsc(owner.getId(), TODAY)).singleElement().satisfies(record -> {
             assertThat(record.getExerciseMasterId()).isEqualTo(walking.getId());
             assertThat(record.getDuration()).isEqualTo(20);
@@ -201,7 +201,7 @@ class WorkoutRecommendationChatIntegrationTest {
         assertThat(records.findByMemberIdAndDateOrderByIdAsc(owner.getId(), TODAY)).isEmpty();
 
         JsonNode completed = complete(plan.path("id").asLong(), item.path("id").asLong());
-        assertThat(complete(plan.path("id").asLong(), item.path("id").asLong())).isEqualTo(completed);
+        assertTransientCompletionFeedback(completed, complete(plan.path("id").asLong(), item.path("id").asLong()));
         JsonNode completedItem = completed.path("plans").get(0).path("items").get(0);
         assertThat(completedItem.path("completed").asBoolean()).isTrue();
         assertThat(records.findByMemberIdAndDateOrderByIdAsc(owner.getId(), TODAY)).singleElement().satisfies(record -> {
@@ -275,7 +275,7 @@ class WorkoutRecommendationChatIntegrationTest {
         assertThat(plan.path("totalMinutes").asInt()).isEqualTo(30);
         assertThat(records.findByMemberIdAndDateOrderByIdAsc(owner.getId(), TODAY)).isEmpty();
         JsonNode completed = complete(plan.path("id").asLong(), plan.path("items").get(1).path("id").asLong());
-        assertThat(complete(plan.path("id").asLong(), plan.path("items").get(1).path("id").asLong())).isEqualTo(completed);
+        assertTransientCompletionFeedback(completed, complete(plan.path("id").asLong(), plan.path("items").get(1).path("id").asLong()));
         assertThat(records.findByMemberIdAndDateOrderByIdAsc(owner.getId(), TODAY)).singleElement().satisfies(record -> {
             assertThat(record.getExerciseMasterId()).isEqualTo(squat.getId());
             assertThat(record.getDuration()).isEqualTo(5);
@@ -317,9 +317,31 @@ class WorkoutRecommendationChatIntegrationTest {
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
     }
     private JsonNode create(long source) throws Exception {
-        return body(mvc.perform(post(memberPath() + "/workout-plans").with(asMember(owner.getId()))
+        JsonNode response = body(mvc.perform(post(memberPath() + "/workout-plans").with(asMember(owner.getId()))
                 .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of("sourceMessageId", source, "date", TODAY.toString()))))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(response.has("recordFeedback")).as("creating a plan does not create a health record").isFalse();
+        return response;
+    }
+
+    private void assertTransientCompletionFeedback(JsonNode completed, JsonNode replay) throws Exception {
+        JsonNode feedback = completed.path("recordFeedback");
+        assertThat(feedback.path("eventKey").asText()).isNotBlank();
+        // This fixture already has a same-day weight, so exercise completion is an additional save.
+        assertThat(feedback.path("kind").asText()).isEqualTo("SAVED");
+        assertThat(feedback.path("recordDate").asText()).isEqualTo(TODAY.toString());
+        assertThat(feedback.path("today").asText()).isEqualTo(TODAY.toString());
+        assertThat(feedback.path("currentStreak").asInt()).isOne();
+        assertThat(feedback.path("firstEver").asBoolean()).isFalse();
+        com.fasterxml.jackson.databind.node.ObjectNode persisted = completed.deepCopy();
+        persisted.remove("recordFeedback");
+        assertThat(replay.has("recordFeedback")).as("idempotent completion cannot replay feedback").isFalse();
+        assertThat(replay).isEqualTo(persisted);
+        JsonNode retrieved = body(mvc.perform(get(memberPath() + "/workout-plans")
+                        .param("date", TODAY.toString()).with(asMember(owner.getId())))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(retrieved.has("recordFeedback")).as("GET never returns a mutation receipt").isFalse();
+        assertThat(retrieved).isEqualTo(persisted);
     }
     private JsonNode complete(long plan, long item) throws Exception {
         return body(mvc.perform(post(memberPath() + "/workout-plans/" + plan + "/items/" + item + "/complete")

@@ -87,8 +87,8 @@ class FoodMasterBatchQueryBudgetIntegrationTest {
                     .isEqualTo(6);
             assertThat(statistics.getPrepareStatementCount() - statistics.getEntityInsertCount()
                     - statistics.getEntityUpdateCount())
-                    .as("member lock + batched masters + six fixed gamification lookups")
-                    .isEqualTo(8);
+                    .as("member lock + batched masters + six fixed gamification lookups + one record-feedback existence query")
+                    .isEqualTo(9);
         } finally {
             statistics.setStatisticsEnabled(previouslyEnabled);
         }

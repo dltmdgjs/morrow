@@ -14,6 +14,7 @@ import androidx.lifecycle.*;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import com.daniel.health.morrow.data.RecordPayloads;
+import com.daniel.health.morrow.data.RecordSaveEvent;
 import com.daniel.health.morrow.data.FoodCatalogSelection;
 import com.daniel.health.morrow.data.FoodNutritionPreview;
 import com.daniel.health.morrow.data.WeightScaleSeed;
@@ -25,6 +26,7 @@ import com.daniel.health.morrow.ui.IconButton;
 import com.daniel.health.morrow.ui.FoodNutritionCard;
 import com.daniel.health.morrow.ui.CatalogSearchResults;
 import com.daniel.health.morrow.ui.WeightScaleCard;
+import com.daniel.health.morrow.ui.RecordFeedbackPresenter;
 import com.google.gson.*;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -48,9 +50,18 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
     private FrameLayout photoContainer;
     private SegmentControl entryModes,mealControl;
     private ActionButton dateControl;
+    private RecordFeedbackPresenter recordFeedback;
     private final ActivityResultLauncher<Intent> exerciseWeightEditor=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
         if(state==null||!"EXERCISE".equals(state.kind))return;
-        if(result.getResultCode()==RESULT_OK){state.stopExercisePreview();state.error="";state.exerciseSaveWeightRequired=false;state.refreshExercisePreview();state.emit();}
+        if(result.getResultCode()==RESULT_OK && state.resultSessionCurrent()
+                && state.nestedWeightSessionValidity!=null && state.nestedWeightSessionValidity.getAsBoolean()){
+            state.stopExercisePreview();
+            Intent data=result.getData();boolean uncertain=data!=null&&data.getBooleanExtra("recordSaveUncertain",false);
+            RecordSaveEvent event=uncertain?null:RecordSaveEvent.fromJson(data==null?null:data.getStringExtra(RecordSaveEvent.RESULT_EXTRA));
+            state.nestedWeightResult(event,uncertain,state.nestedWeightSessionValidity);
+            state.refreshExercisePreview();state.emit();
+        }
+        state.nestedWeightSessionValidity=null;
         // onResume refreshes the preview after either save or cancellation; typed time stays intact.
     });
     private final String[] meals={"BREAKFAST","LUNCH","DINNER","SNACK"};
@@ -58,6 +69,9 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
         super.onCreate(saved);api=HealthGateway.get(this);
         if(!api.hasSession()){startActivity(new Intent(this,AuthActivity.class));finish();return;}
         state=new ViewModelProvider(this).get(Editor.class);
+        if(state.resultSessionValidity==null)state.resultSessionValidity=api.sessionValidity();
+        if(!state.resultSessionCurrent()){leaveExpiredFoodEditor();return;}
+        recordFeedback=new RecordFeedbackPresenter(this,api);
         if(!state.initialized){
             state.kind=getIntent().getStringExtra("type");if(!Arrays.asList("FOOD","EXERCISE","WEIGHT").contains(state.kind)){finish();return;}
             try{state.date=LocalDate.parse(getIntent().getStringExtra("date"));}catch(Exception e){state.date=LocalDate.now();}
@@ -98,7 +112,10 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
             state.catalogSearchChanged.observe(this,ignored->updateCatalogResults());
         }
         state.changed.observe(this,ignored->{
-            if(state.done){setResult(RESULT_OK);finish();return;}
+            if(state.done){
+                if(!state.resultSessionCurrent()){setResult(RESULT_CANCELED);leaveExpiredFoodEditor();return;}
+                setResult(RESULT_OK,state.resultIntent());finish();return;
+            }
             if(state.unauthorized){startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();return;}
             render();
         });
@@ -118,7 +135,8 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
         updateFoodPreview();
     }
     @Override protected void onStop(){
-        if(state!=null){state.exercisePreviewActive=false;state.stopExercisePreview();state.catalogSearchActive=false;state.stopCatalogSearch();}
+        if(recordFeedback!=null)recordFeedback.onStop();
+        if(state!=null){state.clearNestedWeightFeedback();state.exercisePreviewActive=false;state.stopExercisePreview();state.catalogSearchActive=false;state.stopCatalogSearch();}
         super.onStop();
     }
     private void leaveExpiredFoodEditor(){
@@ -234,8 +252,17 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
         boolean enabled=!inputLocked();if(entryModes!=null)entryModes.setEnabled(enabled);if(dateControl!=null)dateControl.setEnabled(enabled);if(mealControl!=null)mealControl.setEnabled(enabled);
     }
     @Override public void onPhotoStateChanged(){updatePhotoControls();}
+    @Override public void onPhotoSaveFeedback(JsonObject feedback){
+        if(state!=null && state.resultSessionCurrent())state.photoRecordFeedback=feedback==null?null:feedback.deepCopy();
+    }
     @Override public void onPhotoFinished(boolean saved,boolean uncertain,LocalDate date){
-        if(saved||uncertain){Intent result=uncertain?new Intent().putExtra("photoSaveUncertain",true).putExtra("photoRecordDate",date.toString()):null;setResult(RESULT_OK,result);}
+        if(state==null || !state.resultSessionCurrent()){setResult(RESULT_CANCELED);finish();return;}
+        if(saved||uncertain){
+            Intent result;
+            if(uncertain){result=new Intent().putExtra("photoSaveUncertain",true).putExtra("photoRecordDate",date.toString());}
+            else {state.photoSaved(date);result=state.resultIntent();}
+            setResult(RESULT_OK,result);
+        }
         else setResult(RESULT_CANCELED);
         finish();
     }
@@ -257,7 +284,8 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
         exerciseEstimateValue=text(this,"— kcal",26,BLUE,true);exerciseEstimateValue.setTag("exercise-calorie-value");add(card,exerciseEstimateValue,8);
         exerciseEstimateDetail=text(this,"활동 시간을 입력해주세요.",12,MUTED,false);exerciseEstimateDetail.setTag("exercise-calorie-detail");add(card,exerciseEstimateDetail,8);
         exerciseRecordWeight=button(this,"체중 기록하기",false,()->{
-            if(state.busy)return;
+            if(state.busy||!state.resultSessionCurrent())return;
+            state.nestedWeightSessionValidity=api.sessionValidity();
             exerciseWeightEditor.launch(new Intent(this,RecordActivity.class).putExtra("type","WEIGHT").putExtra("date",state.date.toString()));
         });exerciseRecordWeight.setTag("exercise-record-weight");add(card,exerciseRecordWeight,12);
         androidx.core.view.ViewCompat.setAccessibilityLiveRegion(exerciseEstimateValue,androidx.core.view.ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -270,6 +298,8 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
         exerciseEstimateDetail.setText(preview==null?"활동 시간을 입력해주세요.":preview.description());
         exerciseRecordWeight.setVisibility((preview!=null&&preview.weightRequired||state.exerciseSaveWeightRequired)?View.VISIBLE:View.GONE);
         exerciseRecordWeight.setEnabled(!state.busy);
+        RecordSaveEvent saved=state.takeNestedWeightFeedback();
+        if(saved!=null&&recordFeedback!=null)recordFeedback.show(saved);
     }
     private void weightInput(LinearLayout page){
         BigDecimal selected=state.selectedWeight();
@@ -312,6 +342,7 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
     private void invalid(RecordPayloads.Invalid e){state.error=e.getMessage();state.fieldErrors.put(e.field,e.getMessage());render();Field f=fields.get(e.field);if(f!=null){f.input.requestFocus();screen.scroll.post(()->screen.scroll.smoothScrollTo(0,f.layout.getTop()));}}
     private void save(){
         if(inputLocked()||state.photoMode)return;
+        if(!state.resultSessionCurrent()){leaveExpiredFoodEditor();return;}
         if("FOOD".equals(state.kind)&&state.foodSessionValidity!=null&&!state.foodSessionValidity.getAsBoolean()){leaveExpiredFoodEditor();return;}
         if(state.kind.equals("WEIGHT")&&state.loadingWeight)return;
         if(state.kind.equals("WEIGHT")&&!state.weightConfirmed){
@@ -325,7 +356,7 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
         else if(catalog&&state.kind.equals("EXERCISE"))state.call=state.id>0?api.updateExerciseFromMaster(state.id,body,callback):api.createExerciseFromMaster(body,callback);
         else state.call=state.id>0?api.updateRecord(HealthGateway.RecordType.valueOf(state.kind),state.id,body,callback):api.createRecord(HealthGateway.RecordType.valueOf(state.kind),body,callback);
     }
-    private void remove(){if(inputLocked()||state.photoMode)return;cancelSearch();state.stopExercisePreview();state.busy=true;state.error="";state.emit();state.call=api.deleteRecord(HealthGateway.RecordType.valueOf(state.kind),state.id,new HealthGateway.Callback<Void>(){public void onSuccess(Void v){state.busy=false;state.done=true;state.emit();}public void onError(ApiError e){state.failure(e);}});}
+    private void remove(){if(inputLocked()||state.photoMode||!state.resultSessionCurrent())return;cancelSearch();state.stopExercisePreview();state.busy=true;state.error="";state.emit();state.call=api.deleteRecord(HealthGateway.RecordType.valueOf(state.kind),state.id,state.deleteCallback());}
     private void cancelSearch(){state.stopCatalogSearch();state.catalogResultsHidden=true;}
     private void updateCatalogResults(){
         if(catalogResults==null||state.catalogSearch==null)return;
@@ -356,6 +387,11 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
         final MutableLiveData<Integer> changed=new MutableLiveData<>(0);
         boolean initialized,manual,photoMode,busy,done,unauthorized,dirty;
         String kind,meal="BREAKFAST",error="",foodSelectionNotice="";LocalDate date;long id;
+        RecordSaveEvent saveEvent;JsonObject photoRecordFeedback;
+        boolean saveResponseUncertain;LocalDate saveResponseDate;
+        BooleanSupplier resultSessionValidity,nestedWeightSessionValidity;
+        RecordSaveEvent pendingWeightFeedback;BooleanSupplier pendingWeightFeedbackSession;
+        long exercisePreviewSuccesses,pendingWeightPreviewSuccesses;
         final Map<String,String> values=new LinkedHashMap<>(),fieldErrors=new LinkedHashMap<>();JsonObject catalog;Call<?> call;
         CatalogSearch catalogSearch;BooleanSupplier catalogSessionValidity;
         boolean catalogSearchActive,catalogResultsHidden;
@@ -451,7 +487,12 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
             },(body,callback)->{
                 Call<?> request=gateway.estimateExercise(body,callback);return request::cancel;
             },gateway.sessionValidity(),preview->{
+                if(preview.status==ExerciseCaloriePreview.Status.READY)exercisePreviewSuccesses++;
+                else if(preview.status!=ExerciseCaloriePreview.Status.LOADING)clearNestedWeightFeedback();
+                boolean resolvedWeight=preview.status==ExerciseCaloriePreview.Status.READY&&exerciseSaveWeightRequired;
+                if(resolvedWeight){exerciseSaveWeightRequired=false;error="";}
                 exercisePreview.setValue(preview);
+                if(resolvedWeight)emit();
                 if(preview.unauthorized){unauthorized=true;emit();}
             });
         }
@@ -497,7 +538,77 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
             emit();
         }
         void emit(){changed.setValue(changed.getValue()+1);}
-        HealthGateway.Callback<JsonObject> saveCallback(){return new HealthGateway.Callback<JsonObject>(){public void onSuccess(JsonObject v){busy=false;done=true;emit();}public void onError(ApiError e){failure(e);}};}
+        boolean resultSessionCurrent(){return resultSessionValidity==null||resultSessionValidity.getAsBoolean();}
+        void nestedWeightResult(RecordSaveEvent event,boolean uncertain,BooleanSupplier session){
+            if(!uncertain&&event!=null&&"WEIGHT".equals(event.recordType)&&resultSessionCurrent()
+                    &&session!=null&&session.getAsBoolean()){
+                error="";exerciseSaveWeightRequired=false;queueNestedWeightFeedback(event,session);
+            }else clearNestedWeightFeedback();
+        }
+        void queueNestedWeightFeedback(RecordSaveEvent event,BooleanSupplier session){
+            pendingWeightFeedback=event;pendingWeightFeedbackSession=session;pendingWeightPreviewSuccesses=exercisePreviewSuccesses;
+        }
+        void clearNestedWeightFeedback(){pendingWeightFeedback=null;pendingWeightFeedbackSession=null;}
+        RecordSaveEvent takeNestedWeightFeedback(){
+            if(pendingWeightFeedback==null)return null;
+            if(!resultSessionCurrent()||pendingWeightFeedbackSession==null||!pendingWeightFeedbackSession.getAsBoolean()){
+                clearNestedWeightFeedback();return null;
+            }
+            if(exercisePreviewSuccesses<=pendingWeightPreviewSuccesses)return null;
+            RecordSaveEvent event=pendingWeightFeedback;clearNestedWeightFeedback();return event;
+        }
+        Intent resultIntent(){
+            if(saveResponseUncertain)return new Intent().putExtra("recordSaveUncertain",true)
+                    .putExtra("recordDate",saveResponseDate==null?null:saveResponseDate.toString());
+            return saveEvent==null?null:new Intent().putExtra(RecordSaveEvent.RESULT_EXTRA,saveEvent.toJson());
+        }
+        void photoSaved(LocalDate savedDate){
+            if(saveEvent==null)saveEvent=RecordSaveEvent.confirmed("FOOD","CREATED",savedDate,photoRecordFeedback);
+        }
+        HealthGateway.Callback<JsonObject> saveCallback(){
+            final LocalDate savedDate=date;final String savedKind=kind,savedMeal=meal;final long savedId=id;
+            final boolean updating=id>0 || "WEIGHT".equals(kind) &&
+                    (sameWeightDate(weightOriginal,savedDate)||sameWeightDate(weightDay,savedDate));
+            return new HealthGateway.Callback<JsonObject>(){
+                public void onSuccess(JsonObject value){
+                    if(done)return;
+                    busy=false;
+                    if(!resultSessionCurrent()){unauthorized=true;emit();return;}
+                    saveResponseUncertain=!confirmedRecordResponse(value,savedKind,savedDate,savedMeal,savedId);
+                    saveResponseDate=savedDate;
+                    saveEvent=saveResponseUncertain?null:RecordSaveEvent.confirmed(savedKind,updating?"UPDATED":"CREATED",savedDate,object(value,"recordFeedback"));
+                    done=true;emit();
+                }
+                public void onError(ApiError error){if(!done)failure(error);}
+            };
+        }
+        HealthGateway.Callback<Void> deleteCallback(){return new HealthGateway.Callback<Void>(){
+            public void onSuccess(Void unused){
+                if(done)return;busy=false;
+                if(!resultSessionCurrent()){unauthorized=true;emit();return;}
+                saveEvent=null;photoRecordFeedback=null;saveResponseUncertain=false;saveResponseDate=null;done=true;emit();
+            }
+            public void onError(ApiError error){if(!done)failure(error);}
+        };}
+        private static boolean confirmedRecordResponse(JsonObject value,String kind,LocalDate date,String meal,long previousId){
+            try{
+                if(value==null||date==null||!date.toString().equals(strictText(value,"date")))return false;
+                long returnedId=positiveInteger(value,"id");if(returnedId<=0||previousId>0&&returnedId!=previousId)return false;
+                if("FOOD".equals(kind))return !strictText(value,"foodName").trim().isEmpty()&&Objects.equals(meal,strictText(value,"mealType"));
+                if("EXERCISE".equals(kind))return !strictText(value,"exerciseName").trim().isEmpty()&&positiveInteger(value,"duration")>0;
+                return "WEIGHT".equals(kind)&&value.has("weight")&&value.get("weight").isJsonPrimitive()
+                        &&value.getAsJsonPrimitive("weight").isNumber()&&value.get("weight").getAsBigDecimal().signum()>0;
+            }catch(RuntimeException malformed){return false;}
+        }
+        private static long positiveInteger(JsonObject value,String key){
+            JsonElement raw=value.get(key);
+            if(raw==null||!raw.isJsonPrimitive()||!raw.getAsJsonPrimitive().isNumber())return 0;
+            long result=raw.getAsBigDecimal().longValueExact();return result>0?result:0;
+        }
+        private static String strictText(JsonObject value,String key){
+            JsonElement raw=value.get(key);return raw!=null&&raw.isJsonPrimitive()&&raw.getAsJsonPrimitive().isString()?raw.getAsString():"";
+        }
+        private static boolean sameWeightDate(JsonObject record,LocalDate date){return id(record)>0&&date!=null&&date.toString().equals(str(record,"date"));}
         void failure(ApiError e){busy=false;error=e.message;unauthorized=e.isUnauthorized();exerciseSaveWeightRequired="EXERCISE".equals(kind)&&e.isExerciseWeightRequired();for(Map.Entry<String,String> field:e.fieldErrors.entrySet()){String key=field.getKey();if(key.equals("foodName")||key.equals("exerciseName"))key="name";if(key.equals("durationMinutes"))key="duration";if(key.equals("caloriesBurned"))key="calories";fieldErrors.put(key,field.getValue());}if(e.status==0)error+="\n저장 여부가 확실하지 않으면 목록을 확인한 후 다시 시도해주세요.";if(!unauthorized)refreshExercisePreview();emit();}
         @Override protected void onCleared(){stopExercisePreview();if(catalogSearch!=null)catalogSearch.close();weightReadEpoch++;for(Call<?> read:weightReads)read.cancel();if(call!=null)call.cancel();}
     }

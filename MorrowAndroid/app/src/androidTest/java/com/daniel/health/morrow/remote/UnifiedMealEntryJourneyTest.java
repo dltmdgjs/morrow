@@ -100,6 +100,7 @@ public final class UnifiedMealEntryJourneyTest {
                     JsonArray records = new JsonArray();
                     for (int i = 0; i < body.getAsJsonArray("items").size(); i++) {
                         JsonObject record = new JsonObject(); record.addProperty("id", 700 + i);
+                        record.add("foodMasterId", body.getAsJsonArray("items").get(i).getAsJsonObject().get("foodMasterId").deepCopy());
                         record.add("date", body.get("date")); record.add("mealType", body.get("mealType")); records.add(record);
                     }
                     return json(201, records.toString());

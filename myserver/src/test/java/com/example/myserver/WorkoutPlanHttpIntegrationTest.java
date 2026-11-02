@@ -148,8 +148,13 @@ class WorkoutPlanHttpIntegrationTest {
         assertThat(savedItem.path("completedAt").asText()).isEqualTo(clock.instant().toString());
         assertThat(completed.path("plans").get(0).path("completedCount").asInt()).isOne();
         assertThat(completed.path("plans").get(0).path("items").get(1).path("completed").asBoolean()).isFalse();
-        assertThat(complete(planId, itemId, TODAY)).isEqualTo(completed);
-        assertThat(read(TODAY)).isEqualTo(completed);
+        assertThat(completed.path("recordFeedback").path("kind").asText()).isEqualTo("FIRST_DAILY");
+        assertThat(completed.path("recordFeedback").path("firstEver").asBoolean()).isFalse();
+        assertThat(completed.path("recordFeedback").path("currentStreak").asInt()).isOne();
+        var replay = complete(planId, itemId, TODAY);
+        assertThat(replay.has("recordFeedback")).isFalse();
+        assertThat(replay).isEqualTo(withoutFeedback(completed));
+        assertThat(read(TODAY)).isEqualTo(withoutFeedback(completed));
         assertThat(exercises.findByMemberIdAndDateOrderByIdAsc(member.getId(), TODAY)).singleElement().satisfies(record -> {
             assertThat(record.getId()).isEqualTo(savedItem.path("exerciseRecordId").asLong());
             assertThat(record.getExerciseMasterId()).isEqualTo(walking.getId());
@@ -288,7 +293,7 @@ class WorkoutPlanHttpIntegrationTest {
         long recordId = completed.path("plans").get(0).path("items").get(0).path("exerciseRecordId").asLong();
         records.delete(member.getId(), recordId);
         assertThat(exercises.findById(recordId)).isEmpty();
-        assertThat(complete(planId, itemId, TODAY)).isEqualTo(completed);
+        assertThat(complete(planId, itemId, TODAY)).isEqualTo(withoutFeedback(completed));
         assertThat(exercises.findByMemberIdAndDateOrderByIdAsc(member.getId(), TODAY)).isEmpty();
         assertThat(items.findById(itemId).orElseThrow().isCompleted()).isTrue();
     }
@@ -302,7 +307,10 @@ class WorkoutPlanHttpIntegrationTest {
         var plan = created.get(0).plans().get(0);
         long itemId = plan.items().get(0).id();
         var completed = parallel(() -> service.complete(member.getId(), plan.id(), itemId, new WorkoutPlanCompleteRequest(TODAY)));
-        assertThat(completed.get(0)).isEqualTo(completed.get(1));
+        assertThat(completed.get(0).plans()).isEqualTo(completed.get(1).plans());
+        assertThat(completed.stream().filter(response -> response.recordFeedback() != null)).hasSize(1);
+        assertThat(completed.stream().filter(response -> response.recordFeedback() != null)
+                .findFirst().orElseThrow().recordFeedback().kind().name()).isEqualTo("FIRST_DAILY");
         assertThat(completed.get(0).plans().get(0).completedCount()).isOne();
         assertThat(exercises.findByMemberIdAndDateOrderByIdAsc(member.getId(), TODAY)).hasSize(1);
         assertThat(rewards.countByMemberIdAndRewardType(member.getId(), RewardType.EXERCISE_RECORDED)).isOne();
@@ -377,6 +385,12 @@ class WorkoutPlanHttpIntegrationTest {
     }
 
     private JsonNode body(String encoded) throws Exception { return json.readTree(encoded); }
+
+    private JsonNode withoutFeedback(JsonNode response) {
+        com.fasterxml.jackson.databind.node.ObjectNode copy = response.deepCopy();
+        copy.remove("recordFeedback");
+        return copy;
+    }
 
     private static <T> List<T> parallel(Supplier<T> operation) throws Exception {
         var executor = Executors.newFixedThreadPool(2);

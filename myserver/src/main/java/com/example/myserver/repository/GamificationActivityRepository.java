@@ -13,6 +13,28 @@ public class GamificationActivityRepository {
     private final EntityManager em;
     public GamificationActivityRepository(EntityManager em) { this.em = em; }
 
+    /** One bounded existence query, before the insert and while the member mutation lock is held. */
+    public CreationHistory creationHistory(Long memberId, LocalDate recordDate) {
+        Object[] result = (Object[]) em.createNativeQuery("""
+                select
+                  case when exists (select 1 from food_records where member_id=:member and record_date=:day)
+                    or exists (select 1 from exercise_records where member_id=:member and record_date=:day)
+                    or exists (select 1 from weight_records where member_id=:member and record_date=:day)
+                    or exists (select 1 from reward_events where member_id=:member and reward_date=:day
+                      and reward_type in ('FOOD_RECORDED','EXERCISE_RECORDED','WEIGHT_RECORDED'))
+                    then 1 else 0 end,
+                  case when exists (select 1 from food_records where member_id=:member)
+                    or exists (select 1 from exercise_records where member_id=:member)
+                    or exists (select 1 from weight_records where member_id=:member)
+                    or exists (select 1 from reward_events where member_id=:member
+                      and reward_type in ('FOOD_RECORDED','EXERCISE_RECORDED','WEIGHT_RECORDED'))
+                    then 1 else 0 end
+                """).setParameter("member", memberId).setParameter("day", recordDate).getSingleResult();
+        return new CreationHistory(((Number) result[0]).intValue() != 0, ((Number) result[1]).intValue() != 0);
+    }
+
+    public record CreationHistory(boolean hadDayRecordOrReward, boolean hadAnyRecordOrReward) {}
+
     public LocalDate latestActiveDate(Long memberId, LocalDate today) {
         Object result = em.createNativeQuery("""
                 select max(active_date) from (
