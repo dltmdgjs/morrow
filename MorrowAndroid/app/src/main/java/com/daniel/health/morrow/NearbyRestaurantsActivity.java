@@ -625,9 +625,10 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             return;
         }
         final long memberId = api.memberId();
+        final BooleanSupplier session = api.sessionValidity();
         ConfirmSheet.show(this, "메뉴 비교 전송 설정", "직접 메뉴 비교를 누를 때 필요한 식사 기록 요약과 공식 메뉴 정보만 OpenAI에 보냅니다. 동의를 해제하면 진행 중인 비교와 화면의 비교 결과를 지웁니다. 이미 전송된 요청을 되돌리거나 제공자 쪽 자료를 삭제하는 기능은 아닙니다.",
                 "전송 동의 해제", "유지하기", false, () -> {
-                    if (!started || !resumed || isFinishing() || isDestroyed()) return;
+                    if (!started || !resumed || isFinishing() || isDestroyed() || !session.getAsBoolean()) return;
                     if (api.memberId() != memberId) { state.attachAccount(api.memberId()); state.aiConsented = api.hasMenuComparisonConsent(); state.emit(); return; }
                     state.discardComparison();
                     if (!api.revokeMenuComparisonConsent()) {

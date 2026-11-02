@@ -89,7 +89,8 @@ public final class HealthGateway {
                 HttpUrl url = Transport.baseUrl(BuildConfig.API_BASE_URL, BuildConfig.DEBUG);
                 Handler main = new Handler(Looper.getMainLooper());
                 instance = new HealthGateway(url.toString(), BuildConfig.DEBUG,
-                        new AndroidSessionStore(app, url.toString()), main::post);
+                        new AccountConsentSessionStore(new AndroidSessionStore(app, url.toString()),
+                                new AndroidDiningConsentStore(app, url.toString())), main::post);
             }
         }
         return instance;
@@ -353,7 +354,9 @@ public final class HealthGateway {
                         SessionSnapshot previous = store.current();
                         store.replace(authenticated);
                         menuComparisonConsentBlocked = false;
+                        mealGuidanceConsentBlocked = false;
                         invalidateMenuComparisons();
+                        invalidateMealGuidance();
                         if (previous != null) {
                             cancelScope(previous);
                             sessions.revoke(previous.refreshToken);
@@ -387,6 +390,7 @@ public final class HealthGateway {
         synchronized (authenticationLock) {
             authenticationAttempt.incrementAndGet();
             invalidateMenuComparisons();
+            invalidateMealGuidance();
             previous = store.clear();
             persistent = store.lastClearWasPersistent();
         }
