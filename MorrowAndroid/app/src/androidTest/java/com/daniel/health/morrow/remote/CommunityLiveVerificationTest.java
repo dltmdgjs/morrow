@@ -5,8 +5,11 @@ import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.closeSoftKeyboard;
 import static androidx.test.espresso.action.ViewActions.replaceText;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.matcher.RootMatchers.isDialog;
+import static androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
+import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.*;
 import static org.junit.Assume.assumeTrue;
@@ -16,19 +19,26 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewParent;
+import android.view.ViewGroup;
 import android.widget.ScrollView;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.espresso.UiController;
+import androidx.test.espresso.ViewAction;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.daniel.health.morrow.BuildConfig;
 import com.daniel.health.morrow.LiveActivity;
 import com.daniel.health.morrow.LiveState;
+import com.daniel.health.morrow.data.CommunityRecords;
+import com.daniel.health.morrow.ui.CommunityScreen;
+import com.daniel.health.morrow.ui.DesignUi;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -41,7 +51,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.lang.reflect.Field;
-import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -69,7 +78,7 @@ import org.junit.runner.RunWith;
 /**
  * Opt-in integration evidence, not a normal-account or AI-provider test. The caller must start a
  * disposable database at :18090 with all AI/providers disabled and remove that database afterward.
- * Requires active catalog fixtures: 닭가슴살 샐러드 and 빠르게 걷기 (DURATION, MET 4).
+ * Requires active catalog fixtures: 닭가슴살 샐러드, 빠르게 걷기 (MET 4), 가벼운 스트레칭.
  * This fixture never reads a persisted session, private photo, normal package, or production URL.
  */
 @RunWith(AndroidJUnit4.class)
@@ -80,6 +89,7 @@ public final class CommunityLiveVerificationTest {
     private final JsonObject report = new JsonObject();
     private final List<Account> accounts = new ArrayList<>();
     private final List<String> screenshots = new ArrayList<>();
+    private final List<File> fixturePhotos = new ArrayList<>();
     private Context context;
     private OkHttpClient client;
     private LocalDate today;
@@ -89,7 +99,7 @@ public final class CommunityLiveVerificationTest {
     private HealthGateway previousGateway;
     private PreferenceSnapshot preferences;
     private Account source, recipient;
-    private long foodMasterId, exerciseMasterId, foodPostId, exercisePostId, sourceAuthorId;
+    private long foodMasterId, exerciseMasterId, stretchMasterId, foodPostId, exercisePostId, sourceAuthorId;
 
     @Test public void isolatedCommunitySharingAndRecipientImportsWorkInTheActualApp() throws Exception {
         assumeTrue("Explicit opt-in only; never run against the normal app",
@@ -115,7 +125,9 @@ public final class CommunityLiveVerificationTest {
             source = signup("공유 실험", 80); recipient = signup("기록 실험", 60);
             JsonObject food = findCatalog(recipient, "api/foods/search?keyword=닭가슴살", "닭가슴살 샐러드");
             JsonObject exercise = findCatalog(recipient, "api/exercises/search?keyword=빠르게 걷기", "빠르게 걷기");
+            JsonObject stretch = findCatalog(recipient, "api/exercises/search?keyword=가벼운 스트레칭", "가벼운 스트레칭");
             foodMasterId = id(food); exerciseMasterId = id(exercise);
+            stretchMasterId = id(stretch);
             assertEquals("DURATION", str(exercise, "inputType"));
             assertNotEquals(source.session.memberId, recipient.session.memberId);
             source.nickname = "가상 공유자 " + UUID.randomUUID().toString().substring(0, 8);
@@ -130,15 +142,25 @@ public final class CommunityLiveVerificationTest {
             JsonObject exerciseBody = json("date", today.toString(), "exerciseMasterId", exerciseMasterId,
                     "durationMinutes", 25);
             long sourceExercise = id(scoped(source, "POST", "exercises/from-master", exerciseBody));
+            long sourceStretch = id(scoped(source, "POST", "exercises/from-master", json("date", today.toString(),
+                    "exerciseMasterId", stretchMasterId, "durationMinutes", 10)));
+            // This is a new recipient-owned health record, not copied from somebody else's post.
+            long recipientFoodId = id(scoped(recipient, "POST", "foods/from-master", json("date", today.toString(),
+                    "mealType", "LUNCH", "foodMasterId", foodMasterId, "amount", 200)));
+            addFillerPosts(20, "이전 페이지 보존을 확인할 가상 운동 글");
             JsonObject foodPostBody = post("MEAL", "가상 식사 기록을 나눠요. 개인 정보는 공개하지 않아요.", "FOOD", sourceFood);
             foodPostId = id(createPhotoPost(source, foodPostBody)); source.posts.add(foodPostId);
             JsonObject exercisePostBody = post("EXERCISE", "함께 가볍게 움직여요. 내 계획은 직접 정해요.", "EXERCISE", sourceExercise);
+            exercisePostBody.remove("recordId"); exercisePostBody.add("recordIds", ids(sourceExercise, sourceStretch));
             exercisePostId = id(scoped(source, "POST", "community/posts", exercisePostBody)); source.posts.add(exercisePostId);
             assertEquals("Retry must return the same post", exercisePostId,
                     id(scoped(source, "POST", "community/posts", exercisePostBody)));
             JsonObject changedPost = exercisePostBody.deepCopy(); changedPost.addProperty("text", "다른 본문");
             expect(source, "POST", member(source, "community/posts"), changedPost, 409);
-            verifyPrivacyAndAuthentication(sourceFood, sourceExercise);
+            // Keep the actual two-exercise post below several cards: returning to scrollY=0
+            // must not accidentally pass as preservation of a genuinely scrolled viewport.
+            addFillerPosts(3, "뒤로 이동 위치를 확인할 가상 운동 글");
+            verifyPrivacyAndAuthentication(sourceFood);
 
             phase("ACTUAL_COMMUNITY_FEED_REACTIONS_AND_COMMENTS");
             installMemoryGateway(recipient.session);
@@ -157,46 +179,63 @@ public final class CommunityLiveVerificationTest {
                     detail(recipient, exercisePostId).get("cheerCount").getAsInt());
             assertEquals(1, scoped(recipient, "GET", "community/posts?view=SAVED&size=20", null)
                     .getAsJsonArray("posts").size());
-            tap("community-comments-" + exercisePostId, false, true);
-            awaitTag("community-comment-input", true);
-            type("community-comment-input", "가상 이용자의 응원 댓글입니다.");
-            tap("community-comment-send", true, false);
+            segment("community-categories", 2, false); // ALL, MEAL, EXERCISE, QUESTION.
+            awaitTag("community-post-" + exercisePostId, false);
+            scenario.onActivity(activity -> {
+                ScrollView feed = activity.findViewById(android.R.id.content).findViewWithTag("community-feed-scroll");
+                assertNotNull(feed); feed.fullScroll(View.FOCUS_DOWN);
+            });
+            await(() -> feedPostCount() > 20, "Scrolling the filtered feed must load an additional page");
+            int loadedBeforeDetail = feedPostCount();
+            onView(tag("community-comments-" + exercisePostId)).perform(scrollTo());
+            int feedBeforeDetail = feedY();
+            assertTrue("Back navigation must be verified from a genuinely scrolled feed", feedBeforeDetail > 0);
+            tap("community-comments-" + exercisePostId, false, false);
+            awaitTag("community-post-detail", false);
+            awaitTag("community-comment-input", false);
+            type("community-comment-input", "가상 이용자의 응원 댓글입니다.", false);
+            tap("community-comment-send", false, false);
             await(() -> comments(recipient, exercisePostId).size() == 1, "UI comment was not saved");
             long commentId = id(comments(recipient, exercisePostId).get(0).getAsJsonObject());
             recipient.comments.add(commentId);
-            awaitTag("community-comment-" + commentId, true);
-            capture("community-live-comments");
-            tap("community-modal-close", true, false);
+            awaitTag("community-comment-" + commentId, false);
+            capture("community-live-full-post-comments");
+            tap("community-post-back", false, false);
+            awaitTag("community-post-" + exercisePostId, false);
+            int loadedAfterDetail = feedPostCount();
+            assertEquals("Detail back must retain every already-loaded feed page", loadedBeforeDetail, loadedAfterDetail);
+            assertTrue("Detail back must preserve the feed viewport", Math.abs(feedY() - feedBeforeDetail) <= 16);
+            scenario.onActivity(activity -> assertEquals(2,
+                    ((DesignUi.SegmentControl) activity.findViewById(android.R.id.content).findViewWithTag("community-categories")).getSelectedIndex()));
+            segment("community-categories", 0, false);
             JsonObject commentRequest = json("clientRequestId", UUID.randomUUID().toString(), "text", "중복 방지 확인용 댓글");
             long retryComment = id(scoped(recipient, "POST", "community/posts/" + exercisePostId + "/comments", commentRequest));
             recipient.comments.add(retryComment);
             assertEquals(retryComment, id(scoped(recipient, "POST", "community/posts/" + exercisePostId + "/comments", commentRequest)));
             assertEquals(2, comments(recipient, exercisePostId).size());
             report.addProperty("actualUiReactionBookmarkCommentVerified", true);
+            report.addProperty("fullActivityDetailAndFeedBackStateVerified", true);
+            report.addProperty("filteredPostCountBeforeDetail", loadedBeforeDetail);
+            report.addProperty("filteredPostCountAfterDetail", loadedAfterDetail);
+            report.addProperty("feedOffsetBeforeDetail", feedBeforeDetail);
 
-            phase("EXPLICIT_FOOD_IMPORT_IN_ACTUAL_UI");
-            assertEquals(0, records(recipient, "foods").size());
-            tap("community-import-" + foodPostId, false, true);
-            awaitTag("community-import-search", true);
-            onView(tag("community-import-confirm")).inRoot(isDialog()).check((view, error) -> {
-                assertNull(error); assertFalse("An author snapshot must never auto-select a catalog item", view.isEnabled());
-            });
-            awaitTag("community-catalog-" + foodMasterId, true);
-            tap("community-catalog-" + foodMasterId, true, true);
-            type("community-import-amount", "200");
-            capture("community-live-meal-import");
-            tap("community-import-confirm", true, false);
-            await(() -> records(recipient, "foods").size() == 1, "UI meal import did not create exactly one record");
-            JsonObject imported = records(recipient, "foods").get(0).getAsJsonObject();
-            assertEquals(foodMasterId, imported.get("foodMasterId").getAsLong());
-            assertEquals(0, new BigDecimal("200").compareTo(imported.get("amount").getAsBigDecimal()));
-            assertEquals("120 kcal per 100g fixture must be recalculated for 200g", 240, imported.get("calories").getAsInt());
-            report.addProperty("uiMealUsesExplicitCatalogAndRecipientAmount", true);
+            phase("FOOD_IMPORT_IS_REMOVED_WITHOUT_HIDDEN_HEALTH_WRITE");
+            awaitTag("community-post-" + foodPostId, false);
+            onView(tag("community-import-" + foodPostId)).check(doesNotExist());
+            onView(tag("community-import-" + foodPostId + "-0")).check(doesNotExist());
+            JsonObject removedMeal = json("clientRequestId", UUID.randomUUID().toString(), "date", today.toString(),
+                    "mealType", "DINNER", "foodMasterId", foodMasterId, "amount", 100);
+            expect(recipient, "POST", member(recipient, "community/posts/" + foodPostId + "/meal"), removedMeal, 404, 405);
+            assertEquals("Viewing or requesting a removed meal import must not create food records", 1, records(recipient, "foods").size());
+            report.addProperty("communityMealImportUiAndEndpointRemoved", true);
 
             phase("EXPLICIT_PLAN_IMPORT_AND_CONFIRMED_COMPLETION_IN_ACTUAL_UI");
             assertEquals(0, records(recipient, "exercises").size());
-            tap("community-import-" + exercisePostId, false, true);
+            tap("community-import-" + exercisePostId + "-0", false, true);
             awaitTag("community-import-search", true);
+            onView(tag("community-import-confirm")).inRoot(isDialog()).check((view, error) -> {
+                assertNull(error); assertFalse("A shared exercise must not auto-select a recipient catalog item", view.isEnabled());
+            });
             awaitTag("community-catalog-" + exerciseMasterId, true);
             tap("community-catalog-" + exerciseMasterId, true, true);
             type("community-import-amount", "20");
@@ -228,23 +267,38 @@ public final class CommunityLiveVerificationTest {
             report.addProperty("completionUsesRecipientWeightAndSelectedDuration", true);
             report.addProperty("completedCalories", completed.get("caloriesBurned").getAsInt());
             report.addProperty("completionIdempotencyVerified", true);
+            scenario.recreate(); awaitActivity();
+            awaitTag("community-workout-complete-" + planId, false);
+            report.addProperty("communityPlanSurvivesCoachActivityRecreation", true);
 
-            phase("ACTUAL_RECORD_SHARE_PREVIEW_AND_PUBLISH");
+            phase("ACTUAL_MULTI_EXERCISE_SHARE_PREVIEW_AND_PUBLISH");
+            long recipientWalkId = id(completed);
+            long recipientStretchId = id(scoped(recipient, "POST", "exercises/from-master", json("date", today.toString(),
+                    "exerciseMasterId", stretchMasterId, "durationMinutes", 10)));
             clickActivity("nav-community"); awaitTag("community-compose", false);
             tap("community-compose", false, false); awaitTag("community-compose-text", true);
-            type("community-compose-text", "직접 선택한 가상 식사 기록을 공유합니다.");
+            segment("community-compose-category", 1, true);
+            type("community-compose-text", "직접 선택한 가상 운동 두 가지를 공유합니다.");
             tap("community-compose-record", true, true);
-            awaitTag("community-source-food-" + id(imported), true);
-            tap("community-source-food-" + id(imported), true, true);
-            awaitTag("community-public-preview", true); capture("community-live-sharing-preview");
+            awaitTag("community-source-exercise-" + recipientWalkId, true);
+            tap("community-source-exercise-" + recipientWalkId, true, true);
+            tap("community-source-exercise-" + recipientStretchId, true, true);
+            tap("community-source-selection-done", true, false);
+            awaitTag("community-preview-record-0", true); awaitTag("community-preview-record-1", true);
+            capture("community-live-multi-exercise-sharing-preview");
             tap("community-publish", true, false);
             await(() -> scoped(recipient, "GET", "community/posts?view=MINE&size=20", null)
                     .getAsJsonArray("posts").size() == 1, "UI shared record was not published");
             JsonObject shared = scoped(recipient, "GET", "community/posts?view=MINE&size=20", null)
                     .getAsJsonArray("posts").get(0).getAsJsonObject(); recipient.posts.add(id(shared));
-            assertNullValue(obj(shared, "record"), "calories");
-            awaitTag("community-post-" + id(shared), false); capture("community-live-shared-record");
-            report.addProperty("actualRecordPreviewAndPublishVerified", true);
+            List<JsonObject> snapshots = CommunityRecords.list(shared); assertEquals(2, snapshots.size());
+            for (JsonObject row : snapshots) assertNullValue(row, "durationMinutes");
+            assertEquals(2, CommunityRecords.list(detail(source, id(shared))).size());
+            awaitTag("community-post-" + id(shared), false); capture("community-live-shared-exercises");
+            report.addProperty("actualMultiExercisePreviewAndPublishVerified", true);
+
+            phase("ACTUAL_FULL_POST_EDITING");
+            editAndVerifyPost(id(shared), recipientFoodId, recipientWalkId, recipientStretchId);
 
             phase("IMPORT_REPLAY_PRIVACY_REPORT_AND_BIDIRECTIONAL_BLOCK_API_ASSERTIONS");
             verifyImportsReportsAndBlocks(planId);
@@ -285,13 +339,25 @@ public final class CommunityLiveVerificationTest {
         account.session = account.session.withMember(scoped(account, "PATCH", "profile", profile));
         return account;
     }
+    private void addFillerPosts(int count, String label) {
+        for (int index = 0; index < count; index++) {
+            JsonObject filler = json("clientRequestId", UUID.randomUUID().toString(), "category", "EXERCISE",
+                    "text", label + " " + (index + 1), "shareNutrition", false, "shareDuration", false);
+            source.posts.add(id(scoped(source, "POST", "community/posts", filler)));
+        }
+    }
 
-    private void verifyPrivacyAndAuthentication(long sourceFood, long sourceExercise) {
+    private void verifyPrivacyAndAuthentication(long sourceFood) {
         JsonObject visibleFood = detail(recipient, foodPostId), visibleExercise = detail(recipient, exercisePostId);
         JsonObject meal = obj(visibleFood, "record"), exercise = obj(visibleExercise, "record");
         assertEquals("MEAL", str(meal, "kind")); assertEquals("EXERCISE", str(exercise, "kind"));
+        assertEquals(1, CommunityRecords.list(visibleFood).size());
+        assertEquals(2, CommunityRecords.list(visibleExercise).size());
         for (String field : new String[]{"amount", "calories", "carbohydrate", "protein", "fat"}) assertNullValue(meal, field);
-        for (String field : new String[]{"durationMinutes", "calories"}) assertNullValue(exercise, field);
+        for (JsonObject snapshot : CommunityRecords.list(visibleExercise)) {
+            for (String field : new String[]{"durationMinutes", "calories"}) assertNullValue(snapshot, field);
+            assertFalse(snapshot.has("date")); assertFalse(snapshot.has("recordId"));
+        }
         for (JsonObject value : new JsonObject[]{visibleFood, visibleExercise}) {
             String wire = value.toString();
             for (String forbidden : new String[]{"email", "memberId", "recordId", "bodyWeight", "currentWeight", "goalWeight", "accessToken", "refreshToken"})
@@ -310,21 +376,102 @@ public final class CommunityLiveVerificationTest {
         report.addProperty("authenticationAndRecordOwnershipVerified", true);
     }
 
+    private void editAndVerifyPost(long postId, long foodRecordId, long walkingRecordId, long stretchRecordId) throws Exception {
+        JsonObject original = detail(recipient, postId);
+        openEdit(postId);
+        type("community-compose-text", "두 가지 운동과 새 사진으로 수정했어요.");
+        pickOwnRecords("EXERCISE", walkingRecordId, stretchRecordId);
+        tap("community-share-duration", true, true);
+        supplyGeneratedEditPhoto(); awaitTag("community-compose-image-preview", true);
+        capture("community-live-edit-exercises-photo-preview");
+        tap("community-publish", true, false);
+        await(() -> "두 가지 운동과 새 사진으로 수정했어요.".equals(str(detail(recipient, postId), "text")), "UI full exercise/photo edit was not saved");
+        JsonObject edited = detail(source, postId);
+        assertTrue(bool(edited, "imageAvailable"));
+        List<JsonObject> workouts = CommunityRecords.list(edited); assertEquals(2, workouts.size());
+        assertEquals(20, workouts.get(0).get("durationMinutes").getAsInt());
+        assertEquals(10, workouts.get(1).get("durationMinutes").getAsInt());
+        verifyImage(source, postId);
+        JsonObject stale = json("text", "오래된 수정 요청", "expectedUpdatedAt", str(original, "updatedAt"));
+        expect(recipient, "PATCH", member(recipient, "community/posts/" + postId), stale, 409);
+
+        openEdit(postId); segment("community-compose-category", 0, true);
+        type("community-compose-text", "가상 식사 기록으로 바꾸고 사진을 지웠어요.");
+        pickOwnRecords("FOOD", foodRecordId);
+        tap("community-edit-image-remove", true, true);
+        capture("community-live-edit-food-preview");
+        tap("community-publish", true, false);
+        await(() -> "MEAL".equals(str(detail(recipient, postId), "category")), "UI food replacement was not saved");
+        JsonObject mealPost = detail(source, postId); assertFalse(bool(mealPost, "imageAvailable"));
+        List<JsonObject> foods = CommunityRecords.list(mealPost); assertEquals(1, foods.size());
+        assertEquals("MEAL", str(foods.get(0), "kind")); assertNullValue(foods.get(0), "calories");
+        imageStatus(source, postId, 404);
+
+        openEdit(postId); segment("community-compose-category", 1, true);
+        type("community-compose-text", "운동 두 가지로 다시 바꿨어요.");
+        pickOwnRecords("EXERCISE", walkingRecordId, stretchRecordId);
+        tap("community-publish", true, false);
+        await(() -> CommunityRecords.list(detail(recipient, postId)).size() == 2, "UI exercise replacement was not saved");
+        for (JsonObject snapshot : CommunityRecords.list(detail(source, postId))) assertNullValue(snapshot, "durationMinutes");
+        assertEquals("Edits must not create or alter the recipient's original meal", 1, records(recipient, "foods").size());
+        assertEquals("Edits must not create or alter the recipient's original workouts", 2, records(recipient, "exercises").size());
+
+        openEdit(postId);
+        tap("community-edit-record-remove", true, true);
+        segment("community-compose-category", 2, true);
+        type("community-compose-text", "연결 기록 없이 질문으로 바꿨어요.");
+        tap("community-publish", true, false);
+        await(() -> "QUESTION".equals(str(detail(recipient, postId), "category")), "UI record unlink was not saved");
+        JsonObject unlinked = detail(source, postId);
+        assertTrue(unlinked.getAsJsonArray("records").isEmpty());
+        assertTrue(CommunityRecords.list(unlinked).isEmpty()); assertNullValue(unlinked, "record");
+        awaitTag("community-post-" + postId, false);
+        capture("community-live-edited-post");
+        report.addProperty("fullPostTextPhotoFoodExerciseAndRemovalUiVerified", true);
+        report.addProperty("publicMultiExerciseDurationsRespectDisclosure", true);
+        report.addProperty("staleEditVersionRejected", true);
+        report.addProperty("editingPreservesOriginalHealthRecords", true);
+    }
+
+    private void openEdit(long postId) {
+        awaitTag("community-post-" + postId, false);
+        tap("community-post-menu-" + postId, false, true);
+        onView(withText("글 수정")).inRoot(isDialog()).perform(scrollTo(), click());
+        awaitTag("community-compose-text", true);
+    }
+    private void pickOwnRecords(String type, long... recordIds) {
+        tap("community-compose-record", true, true);
+        for (long recordId : recordIds) {
+            String control = "community-source-" + ("FOOD".equals(type) ? "food-" : "exercise-") + recordId;
+            awaitTag(control, true); tap(control, true, true);
+        }
+        tap("community-source-selection-done", true, false);
+        awaitTag("community-public-preview", true);
+    }
+    private void supplyGeneratedEditPhoto() throws Exception {
+        File file = File.createTempFile("community-synthetic-edit-", ".jpg", context.getCacheDir());
+        fixturePhotos.add(file);
+        try (FileOutputStream output = new FileOutputStream(file)) { output.write(generatedJpeg(Color.rgb(228, 238, 255))); }
+        scenario.onActivity(activity -> {
+            try {
+                Field field = LiveActivity.class.getDeclaredField("communityScreen"); field.setAccessible(true);
+                CommunityScreen screen = (CommunityScreen) field.get(activity); assertNotNull(screen);
+                screen.setPhoto(Uri.fromFile(file));
+            } catch (ReflectiveOperationException failure) { throw new AssertionError("Cannot deliver synthetic photo selection"); }
+        });
+        report.addProperty("photoSelectionUsesGeneratedFixtureNotPrivateGallery", true);
+    }
+
     private void verifyImportsReportsAndBlocks(long uiPlanId) {
-        JsonObject meal = json("clientRequestId", UUID.randomUUID().toString(), "date", today.toString(),
-                "mealType", "DINNER", "foodMasterId", foodMasterId, "amount", 100);
-        long mealId = id(scoped(recipient, "POST", "community/posts/" + foodPostId + "/meal", meal));
-        assertEquals(mealId, id(scoped(recipient, "POST", "community/posts/" + foodPostId + "/meal", meal)));
-        assertEquals(2, records(recipient, "foods").size());
-        JsonObject changed = meal.deepCopy(); changed.addProperty("amount", 150);
-        expect(recipient, "POST", member(recipient, "community/posts/" + foodPostId + "/meal"), changed, 409);
         JsonObject plan = json("clientRequestId", UUID.randomUUID().toString(), "date", today.toString(),
                 "exerciseMasterId", exerciseMasterId, "durationMinutes", 10);
         JsonObject first = scoped(recipient, "POST", "community/posts/" + exercisePostId + "/plan", plan);
         JsonObject second = scoped(recipient, "POST", "community/posts/" + exercisePostId + "/plan", plan);
         assertEquals(first.getAsJsonArray("plans"), second.getAsJsonArray("plans"));
         assertEquals(2, plans(recipient).size());
-        assertEquals("Importing another plan never auto-completes it", 1, records(recipient, "exercises").size());
+        assertEquals("Importing another plan never auto-completes it", 2, records(recipient, "exercises").size());
+        JsonObject changed = plan.deepCopy(); changed.addProperty("durationMinutes", 15);
+        expect(recipient, "POST", member(recipient, "community/posts/" + exercisePostId + "/plan"), changed, 409);
         JsonObject missingSelection = json("clientRequestId", UUID.randomUUID().toString(), "date", today.toString(),
                 "durationMinutes", 15);
         expect(recipient, "POST", member(recipient, "community/posts/" + exercisePostId + "/plan"), missingSelection, 400);
@@ -344,8 +491,8 @@ public final class CommunityLiveVerificationTest {
         JsonArray feed = scoped(recipient, "GET", "community/posts?size=20", null).getAsJsonArray("posts");
         for (JsonElement row : feed) assertNotEquals(sourceAuthorId, id(obj(row.getAsJsonObject(), "author")));
         // Blocking a publisher must not erase the recipient's own already-imported records/plans.
-        assertEquals(2, records(recipient, "foods").size());
-        assertEquals(1, records(recipient, "exercises").size());
+        assertEquals(1, records(recipient, "foods").size());
+        assertEquals(2, records(recipient, "exercises").size());
         assertEquals(2, plans(recipient).size());
         assertTrue(plans(recipient).asList().stream().anyMatch(row -> id(row.getAsJsonObject()) == uiPlanId && bool(row.getAsJsonObject(), "completed")));
         scoped(recipient, "PUT", "community/blocks/" + sourceAuthorId, json("blocked", false));
@@ -357,20 +504,22 @@ public final class CommunityLiveVerificationTest {
     }
 
     private JsonObject createPhotoPost(Account actor, JsonObject body) {
-        Bitmap bitmap = Bitmap.createBitmap(600, 360, Bitmap.Config.ARGB_8888);
-        byte[] jpeg;
-        try {
-            Canvas canvas = new Canvas(bitmap); canvas.drawColor(Color.rgb(236, 244, 232));
-            android.graphics.Paint paint = new android.graphics.Paint(); paint.setColor(Color.rgb(75, 136, 93));
-            canvas.drawCircle(300, 180, 110, paint); paint.setColor(Color.rgb(247, 213, 124));
-            canvas.drawCircle(260, 150, 45, paint); canvas.drawCircle(350, 220, 40, paint);
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, bytes)); jpeg = bytes.toByteArray();
-        } finally { bitmap.recycle(); }
+        byte[] jpeg = generatedJpeg(Color.rgb(236, 244, 232));
         RequestBody multipart = new MultipartBody.Builder().setType(MultipartBody.FORM)
                 .addFormDataPart("data", null, RequestBody.create(body.toString(), JSON))
                 .addFormDataPart("image", "synthetic.jpg", RequestBody.create(jpeg, MediaType.get("image/jpeg"))).build();
         return execute(actor, "POST", member(actor, "community/posts"), multipart, 201).getAsJsonObject();
+    }
+    private static byte[] generatedJpeg(int background) {
+        Bitmap bitmap = Bitmap.createBitmap(600, 360, Bitmap.Config.ARGB_8888);
+        try {
+            Canvas canvas = new Canvas(bitmap); canvas.drawColor(background);
+            android.graphics.Paint paint = new android.graphics.Paint(); paint.setColor(Color.rgb(75, 136, 93));
+            canvas.drawCircle(300, 180, 110, paint); paint.setColor(Color.rgb(247, 213, 124));
+            canvas.drawCircle(260, 150, 45, paint); canvas.drawCircle(350, 220, 40, paint);
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, bytes)); return bytes.toByteArray();
+        } finally { bitmap.recycle(); }
     }
 
     private void verifyImage(Account actor, long postId) { imageStatus(actor, postId, 200); }
@@ -421,6 +570,38 @@ public final class CommunityLiveVerificationTest {
         });
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
     }
+    private int feedY() {
+        java.util.concurrent.atomic.AtomicInteger value = new java.util.concurrent.atomic.AtomicInteger();
+        scenario.onActivity(activity -> {
+            ScrollView feed = activity.findViewById(android.R.id.content).findViewWithTag("community-feed-scroll");
+            assertNotNull(feed); value.set(feed.getScrollY());
+        }); return value.get();
+    }
+    private int feedPostCount() {
+        java.util.concurrent.atomic.AtomicInteger value = new java.util.concurrent.atomic.AtomicInteger();
+        scenario.onActivity(activity -> {
+            ScrollView feed = activity.findViewById(android.R.id.content).findViewWithTag("community-feed-scroll");
+            assertNotNull(feed); ViewGroup rows = (ViewGroup) feed.getChildAt(0);
+            int count = 0;
+            for (int index = 0; index < rows.getChildCount(); index++) {
+                Object tag = rows.getChildAt(index).getTag();
+                if (tag instanceof String && ((String) tag).matches("community-post-[0-9]+")) count++;
+            }
+            value.set(count);
+        }); return value.get();
+    }
+    private void segment(String value, int index, boolean dialog) {
+        androidx.test.espresso.ViewInteraction control = onView(tag(value));
+        if (dialog) control = control.inRoot(isDialog());
+        control.perform(new ViewAction() {
+            @Override public Matcher<View> getConstraints() { return isAssignableFrom(DesignUi.SegmentControl.class); }
+            @Override public String getDescription() { return "Choose the actual segmented control option"; }
+            @Override public void perform(UiController controller, View view) {
+                ViewGroup group = (ViewGroup) view; assertTrue(index >= 0 && index < group.getChildCount());
+                assertTrue(group.getChildAt(index).performClick()); controller.loopMainThreadUntilIdle();
+            }
+        });
+    }
     private static Matcher<View> tag(String value) { return withTagValue(is((Object) value)); }
     private void awaitTag(String value, boolean dialog) {
         await(() -> {
@@ -439,7 +620,11 @@ public final class CommunityLiveVerificationTest {
         control.perform(click()); InstrumentationRegistry.getInstrumentation().waitForIdleSync();
     }
     private void type(String tag, String text) {
-        androidx.test.espresso.ViewInteraction input = onView(tag(tag)).inRoot(isDialog());
+        type(tag, text, true);
+    }
+    private void type(String tag, String text, boolean dialog) {
+        androidx.test.espresso.ViewInteraction input = onView(tag(tag));
+        if (dialog) input = input.inRoot(isDialog());
         AtomicBoolean scrollable = new AtomicBoolean();
         input.check((view, missing) -> {
             assertNull(missing);
@@ -532,6 +717,7 @@ public final class CommunityLiveVerificationTest {
                 assertEquals(0, records(actor, resource).size());
             } catch (RuntimeException | AssertionError failure) { failures.add("synthetic-" + resource + "-cleanup"); }
         }
+        for (File file : fixturePhotos) if (file.exists() && !file.delete()) failures.add("synthetic-photo-file-cleanup");
         report.addProperty("syntheticHealthRecordsAndPublicPostsRemoved", failures.isEmpty());
         report.addProperty("syntheticAccountsMissionsReportsPlansRequireDatabaseDisposal", true);
     }
@@ -550,6 +736,7 @@ public final class CommunityLiveVerificationTest {
         return json("clientRequestId", UUID.randomUUID().toString(), "category", category, "text", text,
                 "recordType", type, "recordId", record, "shareNutrition", false, "shareDuration", false);
     }
+    private static JsonArray ids(long... ids) { JsonArray values = new JsonArray(); for (long id : ids) values.add(id); return values; }
     private static JsonObject json(Object... fields) {
         JsonObject value = new JsonObject();
         for (int i = 0; i < fields.length; i += 2) {

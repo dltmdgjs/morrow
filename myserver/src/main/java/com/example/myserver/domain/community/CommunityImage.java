@@ -13,5 +13,6 @@ public class CommunityImage {
     @Column(name="image_bytes",nullable=false,columnDefinition="longblob") private byte[] bytes;
     protected CommunityImage(){}
     public CommunityImage(CommunityPost post,byte[] bytes){this.post=post;this.bytes=bytes.clone();}
+    public void replace(byte[] bytes){this.bytes=bytes.clone();}
     public byte[] getBytes(){return bytes.clone();}
 }

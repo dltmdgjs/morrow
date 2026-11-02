@@ -3,11 +3,26 @@ package com.daniel.health.morrow.data;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import static com.daniel.health.morrow.data.Jsons.*;
 
 /** Public-preview allowlist. Private record IDs, dates, body weight and profile data never enter it. */
 public final class CommunitySharePreview {
     private CommunitySharePreview() { }
+
+    public static List<JsonObject> buildAll(String type, List<JsonObject> sources, boolean nutrition, boolean duration) {
+        if (sources == null) return Collections.emptyList();
+        List<JsonObject> previews = new ArrayList<>();
+        int limit = "FOOD".equals(type) ? 1 : 10;
+        for (JsonObject source : sources) {
+            JsonObject preview = build(type, source, nutrition, duration);
+            if (preview != null) previews.add(preview);
+            if (previews.size() == limit) break;
+        }
+        return Collections.unmodifiableList(previews);
+    }
 
     public static JsonObject build(String type, JsonObject source, boolean nutrition, boolean duration) {
         if (source == null || !("FOOD".equals(type) || "EXERCISE".equals(type))) return null;

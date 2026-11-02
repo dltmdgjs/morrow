@@ -4,6 +4,9 @@ import static org.junit.Assert.*;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.junit.Test;
+import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
 
 public class CommunitySharePreviewTest {
     private JsonObject source() {
@@ -31,5 +34,20 @@ public class CommunitySharePreviewTest {
         JsonObject row=source(); row.remove("amountUnit"); row.addProperty("calories",0);
         JsonObject preview=CommunitySharePreview.build("FOOD",row,true,false);
         assertFalse(preview.has("unit")); assertEquals("0 kcal",CommunitySharePreview.value(preview,"calories"," kcal"));
+    }
+    @Test public void multipleExercisePreviewKeepsOrderAndRequiresExplicitDurationOptIn() {
+        JsonObject first=source();first.addProperty("exerciseName","스쿼트");first.addProperty("duration",15);
+        JsonObject second=source();second.addProperty("exerciseName","스트레칭");second.addProperty("duration",10);
+        List<JsonObject> hidden=CommunitySharePreview.buildAll("EXERCISE",Arrays.asList(first,second),false,false);
+        assertEquals(2,hidden.size());assertEquals("스쿼트",hidden.get(0).get("name").getAsString());assertEquals("스트레칭",hidden.get(1).get("name").getAsString());
+        for(JsonObject row:hidden){assertEquals(2,row.size());assertFalse(row.has("durationMinutes"));}
+        List<JsonObject> shown=CommunitySharePreview.buildAll("EXERCISE",Arrays.asList(first,second),false,true);
+        assertEquals(15,shown.get(0).get("durationMinutes").getAsInt());assertEquals(10,shown.get(1).get("durationMinutes").getAsInt());
+        second.addProperty("duration",90);assertEquals(10,shown.get(1).get("durationMinutes").getAsInt());
+    }
+    @Test public void publicPreviewDoesNotSilentlyExceedRecordLimits() {
+        List<JsonObject> many=new ArrayList<>();for(int i=0;i<12;i++)many.add(source());
+        assertEquals(10,CommunitySharePreview.buildAll("EXERCISE",many,false,false).size());
+        assertEquals(1,CommunitySharePreview.buildAll("FOOD",many,false,false).size());
     }
 }

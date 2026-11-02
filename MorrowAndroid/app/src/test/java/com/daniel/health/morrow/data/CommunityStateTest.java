@@ -121,6 +121,26 @@ public final class CommunityStateTest {
         old.callback.onSuccess(page(false, null, deleted)); state.upsert(deleted); assertTrue(state.posts.isEmpty());
         state.refresh(); source.requests.get(2).callback.onSuccess(page(false, null, deleted)); assertTrue(state.posts.isEmpty());
     }
+    @Test public void targetedDeepPageUpdateAndBlockPreserveLoadedPagesAndTheNextCursor() {
+        Fake source = new Fake(); CommunityState state = state(source); state.setFilter("EXERCISE", "ALL");
+        JsonObject[] first = new JsonObject[20], second = new JsonObject[5];
+        for (int index = 0; index < first.length; index++) first[index] = post(100 - index, "EXERCISE", false, false);
+        first[15].getAsJsonObject("author").addProperty("id", 7);
+        for (int index = 0; index < second.length; index++) second[index] = post(80 - index, "EXERCISE", false, false);
+        source.requests.get(0).callback.onSuccess(page(true, 81L, first));
+        state.loadMore(); source.requests.get(1).callback.onSuccess(page(true, 76L, second));
+        List<Long> order = ids(state); assertEquals(25, order.size());
+        JsonObject edited = post(77, "EXERCISE", false, true); edited.addProperty("text", "상세 화면에서 수정한 글");
+        state.upsert(edited);
+        assertEquals(order, ids(state)); assertEquals(25, state.posts.size());
+        assertTrue(state.hasMore); assertEquals(Long.valueOf(76), state.nextBeforeId);
+        assertEquals("상세 화면에서 수정한 글", state.posts.get(23).get("text").getAsString());
+        assertEquals("Targeted detail changes must not refetch the first page", 2, source.requests.size());
+        state.removeAuthor(7);
+        assertEquals(24, state.posts.size()); assertFalse(ids(state).contains(85L)); assertTrue(ids(state).contains(77L));
+        assertEquals("EXERCISE", state.category); assertTrue(state.hasMore); assertEquals(Long.valueOf(76), state.nextBeforeId);
+        assertEquals(2, source.requests.size());
+    }
     private static CommunityState state(Fake source) { return new CommunityState(source, () -> {}); }
     private static List<Long> ids(CommunityState state) { List<Long> ids = new ArrayList<>(); for (JsonObject row : state.posts) ids.add(row.get("id").getAsLong()); return ids; }
     private static JsonObject post(long id, String category, boolean mine, boolean saved) {

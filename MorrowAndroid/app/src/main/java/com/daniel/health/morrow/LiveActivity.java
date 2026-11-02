@@ -69,6 +69,16 @@ public final class LiveActivity extends AppCompatActivity {
     private final ActivityResultLauncher<String> communityPhoto=registerForActivityResult(new ActivityResultContracts.GetContent(),uri->{
         if(uri!=null && communityScreen!=null && api!=null && api.hasSession())communityScreen.setPhoto(uri);
     });
+    private final ActivityResultLauncher<Intent> communityPost=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
+        if(result.getResultCode()!=RESULT_OK || api==null || !api.hasSession())return;
+        Intent data=result.getData();if(data==null)return;
+        if(data.getBooleanExtra("communityPostChanged",false) && communityScreen!=null){
+            long postId=data.getLongExtra("communityPostId",0);
+            if(postId>0)communityScreen.refreshPost(postId);
+            else communityScreen.refresh();
+        }
+        if(data.getBooleanExtra("communityPlansChanged",false))communityPlans().invalidate();
+    });
     private final ActivityResultLauncher<Intent> editor=registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
         // Do not skip this refresh when a pre-edit GET is still loading.
         if(result.getResultCode()==RESULT_OK && state!=null && state.currentRecordEditor()){
@@ -550,8 +560,10 @@ public final class LiveActivity extends AppCompatActivity {
     }
     private void renderCommunity(){
         retainCoachAnswers(false);chatScrollPolicy.reset();dismissChatRooms();composer=null;chatScroll=null;
-        if(communityScreen==null)communityScreen=new CommunityScreen(this,api,()->communityPhoto.launch("image/*"),this::auth,
+        if(communityScreen==null){communityScreen=new CommunityScreen(this,api,()->communityPhoto.launch("image/*"),this::auth,
                 ()->{state.recordChanged();},()->communityPlans().invalidate());
+            communityScreen.setPostOpener(id->communityPost.launch(CommunityPostActivity.intent(this,id)));
+        }
         if(communityScreen.getParent()!=host){if(communityScreen.getParent() instanceof ViewGroup)((ViewGroup)communityScreen.getParent()).removeView(communityScreen);host.removeAllViews();host.addView(communityScreen,new FrameLayout.LayoutParams(-1,-1));}
         renderedTab=3;renderedHomeDate=null;scroll=null;pageRestoreView=null;pageRestorePosition=null;
         nav.setVisibility(View.VISIBLE);navigation();communityScreen.onVisible(true);

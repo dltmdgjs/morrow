@@ -5,8 +5,6 @@ import com.example.myserver.domain.exercise.ExerciseInputType;
 import com.example.myserver.domain.member.Member;
 import com.example.myserver.dto.community.CommunityDtos.*;
 import com.example.myserver.dto.exercise.ExerciseMasterRecordRequest;
-import com.example.myserver.dto.food.FoodMasterRecordRequest;
-import com.example.myserver.dto.food.FoodRecordResponse;
 import com.example.myserver.exception.ApiException;
 import com.example.myserver.repository.*;
 import com.example.myserver.repository.community.*;
@@ -34,19 +32,19 @@ public class CommunityService {
     private final CommunityWorkoutPlanRepository plans;private final CommunityImportRepository imports;
     private final FoodRecordRepository foodRows;private final ExerciseRecordRepository exerciseRows;
     private final MemberService members;private final GamificationService gamification;
-    private final FoodRecordService foods;private final ExerciseRecordService exercises;
+    private final ExerciseRecordService exercises;
     private final ExerciseMasterService exerciseMasters;private final ObjectMapper json;
     private final CommunityImageSanitizer sanitizer;private final Clock clock;private final Set<Long> moderators;
     public CommunityService(CommunityProfileRepository profiles,CommunityPostRepository posts,
             CommunityCommentRepository comments,CommunityRelationRepository relations,CommunityImageRepository images,
             CommunityReportRepository reports,CommunityWorkoutPlanRepository plans,CommunityImportRepository imports,
             FoodRecordRepository foodRows,ExerciseRecordRepository exerciseRows,MemberService members,
-            GamificationService gamification,FoodRecordService foods,ExerciseRecordService exercises,
+            GamificationService gamification,ExerciseRecordService exercises,
             ExerciseMasterService exerciseMasters,ObjectMapper json,CommunityImageSanitizer sanitizer,Clock clock,
             @Value("${app.community.moderator-member-ids:}")String moderatorIds){
         this.profiles=profiles;this.posts=posts;this.comments=comments;this.relations=relations;this.images=images;
         this.reports=reports;this.plans=plans;this.imports=imports;this.foodRows=foodRows;this.exerciseRows=exerciseRows;
-        this.members=members;this.gamification=gamification;this.foods=foods;this.exercises=exercises;
+        this.members=members;this.gamification=gamification;this.exercises=exercises;
         this.exerciseMasters=exerciseMasters;this.json=json;this.sanitizer=sanitizer;this.clock=clock;
         Set<Long> configured=new HashSet<>();
         if(moderatorIds!=null&&!moderatorIds.isBlank())for(String part:moderatorIds.split(",")){
@@ -72,19 +70,47 @@ public class CommunityService {
         Member member=gamification.lockMember(memberId);String key=key(request.clientRequestId());
         String category=choice(request.category(),Set.of("MEAL","EXERCISE","QUESTION"));String text=text(request.text(),2000,true);
         byte[] photo=sanitizer.sanitize(upload);
-        String fingerprint=fingerprint(request,photo);
+        String fingerprint=createFingerprint(request,photo);
         var replay=posts.findByAuthorMemberIdAndClientRequestId(memberId,key);
         if(replay.isPresent()){same(replay.get().getFingerprint(),fingerprint);if(!"ACTIVE".equals(replay.get().getStatus()))throw missing();return post(replay.get(),memberId);}
         if(posts.countByAuthorMemberIdAndCreatedAtGreaterThanEqual(memberId,dayStart())>=30)throw api(HttpStatus.TOO_MANY_REQUESTS,"오늘 작성할 수 있는 글 수를 초과했어요. 잠시 쉬었다 다시 이용해 주세요.");
-        var snapshot=snapshot(memberId,request,category);
-        if(text.isBlank()&&snapshot==null&&photo==null)throw api(HttpStatus.BAD_REQUEST,"글이나 사진, 공유할 기록을 선택해 주세요.");
+        var snapshot=snapshots(memberId,request.recordType(),request.recordId(),request.recordIds(),request.shareNutrition(),request.shareDuration(),category);
+        if(text.isBlank()&&snapshot.isEmpty()&&photo==null)throw api(HttpStatus.BAD_REQUEST,"글이나 사진, 공유할 기록을 선택해 주세요.");
         var saved=posts.saveAndFlush(new CommunityPost(ensureProfile(member),category,text,encode(snapshot),photo!=null,key,fingerprint,clock.instant()));
         if(photo!=null)images.save(new CommunityImage(saved,photo));return post(saved,memberId);
     }
-    @Transactional public Post edit(Long memberId,Long postId,EditPostRequest request){
+    @Transactional public Post edit(Long memberId,Long postId,EditPostRequest request,MultipartFile upload){
         gamification.lockMember(memberId);var post=ownPost(memberId,postId);if(!"ACTIVE".equals(post.getStatus()))throw missing();
-        String value=text(request.text(),2000,true);if(value.isBlank()&&post.getRecordSnapshot()==null&&!post.isImageAvailable())throw api(HttpStatus.BAD_REQUEST,"내용을 입력해 주세요.");
-        post.edit(value,clock.instant());return post(post,memberId);
+        if(request.expectedUpdatedAt()!=null&&!request.expectedUpdatedAt().equals(post.getUpdatedAt()))throw api(HttpStatus.CONFLICT,"다른 곳에서 수정된 글이에요. 최신 내용을 확인하고 다시 수정해 주세요.");
+        String value=text(request.text(),2000,true);
+        String category=request.category()==null?post.getCategory():choice(request.category(),Set.of("MEAL","EXERCISE","QUESTION"));
+        String recordAction=action(request.recordAction()),imageAction=action(request.imageAction());
+        String snapshot=post.getRecordSnapshot();
+        if("REPLACE".equals(recordAction)){
+            var replacements=snapshots(memberId,request.recordType(),request.recordId(),request.recordIds(),request.shareNutrition(),request.shareDuration(),category);
+            if(replacements.isEmpty())throw api(HttpStatus.BAD_REQUEST,"다시 공유할 기록을 선택해 주세요.");
+            snapshot=encode(replacements);
+        }else{
+            if(request.recordType()!=null||request.recordId()!=null||request.recordIds()!=null||Boolean.TRUE.equals(request.shareNutrition())||Boolean.TRUE.equals(request.shareDuration()))throw api(HttpStatus.BAD_REQUEST,"공유 기록을 바꾸려면 기록 교체를 선택해 주세요.");
+            if("REMOVE".equals(recordAction))snapshot=null;
+        }
+        validateCategory(category,decode(snapshot));
+        if(!"REPLACE".equals(imageAction)&&upload!=null)throw api(HttpStatus.BAD_REQUEST,"사진을 바꾸려면 사진 교체를 선택해 주세요.");
+        byte[] photo=null;
+        if("REPLACE".equals(imageAction)){
+            if(upload==null)throw api(HttpStatus.BAD_REQUEST,"새 사진을 선택해 주세요.");
+            photo=sanitizer.sanitize(upload);
+        }
+        boolean hasImage="REPLACE".equals(imageAction)||"KEEP".equals(imageAction)&&post.isImageAvailable();
+        if(value.isBlank()&&snapshot==null&&!hasImage)throw api(HttpStatus.BAD_REQUEST,"글이나 사진, 공유할 기록을 선택해 주세요.");
+        // Everything, including owned record selection and image decoding, is checked before any mutation.
+        if(!"KEEP".equals(imageAction)){
+            var existing=images.findByPostId(postId);
+            if("REMOVE".equals(imageAction))existing.ifPresent(images::delete);
+            else if(existing.isPresent())existing.get().replace(photo);
+            else images.save(new CommunityImage(post,photo));
+        }
+        post.edit(category,value,snapshot,hasImage,clock.instant());return post(post,memberId);
     }
     @Transactional public void delete(Long memberId,Long postId){gamification.lockMember(memberId);ownPost(memberId,postId).delete(clock.instant());}
     @Transactional(readOnly=true) public byte[] image(Long memberId,Long postId){members.require(memberId);visiblePost(memberId,postId,false);return images.findByPostId(postId).orElseThrow(CommunityService::missing).getBytes();}
@@ -157,7 +183,7 @@ public class CommunityService {
         var replay=imports.findByMemberIdAndClientRequestId(memberId,key);
         if(replay.isPresent()){sameImport(replay.get(),fingerprint,"PLAN");if(plans.findByIdAndMemberId(replay.get().getResultId(),memberId).isEmpty())throw api(HttpStatus.CONFLICT,"이미 담은 계획을 확인할 수 없어요.");return plansResponse(memberId,request.date(),null);}
         var post=visiblePost(memberId,postId,true);var snapshot=decode(post.getRecordSnapshot());
-        if(snapshot==null||!"EXERCISE".equals(snapshot.kind()))throw api(HttpStatus.BAD_REQUEST,"운동 기록이 연결된 글에서만 계획을 담을 수 있어요.");
+        if(snapshot.stream().noneMatch(value->"EXERCISE".equals(value.kind())))throw api(HttpStatus.BAD_REQUEST,"운동 기록이 연결된 글에서만 계획을 담을 수 있어요.");
         var master=exerciseMasters.requireActive(request.exerciseMasterId());
         if(master.getInputType()!=ExerciseInputType.DURATION||request.durationMinutes()==null||request.durationMinutes()<1||request.durationMinutes()>180)throw api(HttpStatus.BAD_REQUEST,"분 단위 운동과 1~180분의 시간을 선택해 주세요.");
         if(plans.countByMemberIdAndDate(memberId,request.date())>=100)throw api(HttpStatus.CONFLICT,"오늘 담을 수 있는 운동 계획 수를 초과했어요.");
@@ -174,35 +200,40 @@ public class CommunityService {
         }
         return plansResponse(memberId,request.date(),feedback);
     }
-    @Transactional public FoodRecordResponse importMeal(Long memberId,Long postId,MealImportRequest request){
-        Member member=gamification.lockMember(memberId);if(request.date()==null||request.date().isAfter(today()))throw api(HttpStatus.BAD_REQUEST,"오늘 또는 이전 날짜를 선택해 주세요.");
-        String key=key(request.clientRequestId());String fingerprint=fingerprint(List.of("MEAL",postId,request.date(),request.mealType(),request.foodMasterId(),request.amount()),null);
-        var replay=imports.findByMemberIdAndClientRequestId(memberId,key);
-        if(replay.isPresent()){sameImport(replay.get(),fingerprint,"MEAL");var row=foodRows.findByIdAndMemberId(replay.get().getResultId(),memberId).orElseThrow(()->api(HttpStatus.CONFLICT,"이 요청으로 저장한 식사 기록은 삭제됐어요. 새 요청으로 확인해 주세요."));
-            return new FoodRecordResponse(row.getId(),row.getDate(),row.getMealType(),row.getFoodName(),row.getAmount(),row.getCalories(),row.getCarbohydrate(),row.getProtein(),row.getFat(),row.getFoodMaster()==null?null:row.getFoodMaster().getId(),row.getAmountUnit());}
-        var post=visiblePost(memberId,postId,true);var snapshot=decode(post.getRecordSnapshot());
-        if(snapshot==null||!"MEAL".equals(snapshot.kind()))throw api(HttpStatus.BAD_REQUEST,"식사 기록이 연결된 글에서만 식사를 담을 수 있어요.");
-        var saved=foods.createFromMaster(memberId,new FoodMasterRecordRequest(request.date(),request.mealType(),request.foodMasterId(),request.amount()));
-        imports.saveAndFlush(new CommunityImport(member,key,fingerprint,"MEAL",saved.id()));return saved;
-    }
     private CommunityProfile ensureProfile(Member member){return profiles.findByMemberId(member.getId()).orElseGet(()->{String nickname="새싹"+UUID.randomUUID().toString().replace("-","").substring(0,16);return profiles.saveAndFlush(new CommunityProfile(member,nickname,nicknameKey(nickname)));});}
-    private RecordSnapshot snapshot(Long memberId,CreatePostRequest request,String category){
-        if(request.recordType()==null&&request.recordId()==null){if(Boolean.TRUE.equals(request.shareNutrition())||Boolean.TRUE.equals(request.shareDuration()))throw api(HttpStatus.BAD_REQUEST,"먼저 공유할 기록을 선택해 주세요.");return null;}
-        if(request.recordType()==null||request.recordId()==null||request.recordId()<=0)throw api(HttpStatus.BAD_REQUEST,"공유할 기록을 확인해 주세요.");
-        if("FOOD".equals(request.recordType())&&"MEAL".equals(category)){
-            if(Boolean.TRUE.equals(request.shareDuration()))throw api(HttpStatus.BAD_REQUEST,"식사에는 운동 시간을 공유할 수 없어요.");
-            var row=foodRows.findByIdAndMemberId(request.recordId(),memberId).orElseThrow(CommunityService::missing);boolean share=Boolean.TRUE.equals(request.shareNutrition());
-            return new RecordSnapshot("MEAL",row.getFoodName(),share?row.getAmount():null,share&&row.getAmountUnit()!=null?row.getAmountUnit().value():null,
-                    share?row.getCalories():null,share?row.getCarbohydrate():null,share?row.getProtein():null,share?row.getFat():null,null,
-                    row.getFoodMaster()==null?null:row.getFoodMaster().getId(),null,row.getFoodMaster()==null?"USER_INPUT":"DATABASE");
+    private List<RecordSnapshot> snapshots(Long memberId,String type,Long recordId,List<Long> recordIds,
+            Boolean shareNutrition,Boolean shareDuration,String category){
+        if(recordId!=null&&recordIds!=null)throw api(HttpStatus.BAD_REQUEST,"공유 기록 선택 방식은 하나만 사용해 주세요.");
+        if(type==null&&recordId==null&&recordIds==null){
+            if(Boolean.TRUE.equals(shareNutrition)||Boolean.TRUE.equals(shareDuration))throw api(HttpStatus.BAD_REQUEST,"먼저 공유할 기록을 선택해 주세요.");
+            return List.of();
         }
-        if("EXERCISE".equals(request.recordType())&&"EXERCISE".equals(category)){
-            if(Boolean.TRUE.equals(request.shareNutrition()))throw api(HttpStatus.BAD_REQUEST,"운동에서는 식사 영양정보를 공유할 수 없어요.");
-            var row=exerciseRows.findByIdAndMemberId(request.recordId(),memberId).orElseThrow(CommunityService::missing);
-            return new RecordSnapshot("EXERCISE",row.getExerciseName(),null,null,null,null,null,null,Boolean.TRUE.equals(request.shareDuration())?row.getDuration():null,
-                    null,row.getExerciseMasterId(),null);
+        if(type==null)throw api(HttpStatus.BAD_REQUEST,"공유할 기록을 확인해 주세요.");
+        List<Long> ids=recordIds!=null?recordIds:recordId==null?List.of():List.of(recordId);
+        if(ids.isEmpty()||ids.size()>10||ids.stream().anyMatch(id->id==null||id<=0)||new HashSet<>(ids).size()!=ids.size())throw api(HttpStatus.BAD_REQUEST,"서로 다른 운동 기록을 1~10개 선택해 주세요.");
+        if("FOOD".equals(type)&&"MEAL".equals(category)){
+            if(ids.size()!=1)throw api(HttpStatus.BAD_REQUEST,"식사 기록은 한 개만 공유할 수 있어요.");
+            if(Boolean.TRUE.equals(shareDuration))throw api(HttpStatus.BAD_REQUEST,"식사에는 운동 시간을 공유할 수 없어요.");
+            var row=foodRows.findByIdAndMemberId(ids.get(0),memberId).orElseThrow(CommunityService::missing);
+            boolean share=Boolean.TRUE.equals(shareNutrition);
+            return List.of(new RecordSnapshot("MEAL",row.getFoodName(),share?row.getAmount():null,share&&row.getAmountUnit()!=null?row.getAmountUnit().value():null,
+                    share?row.getCalories():null,share?row.getCarbohydrate():null,share?row.getProtein():null,share?row.getFat():null,null,
+                    row.getFoodMaster()==null?null:row.getFoodMaster().getId(),null,row.getFoodMaster()==null?"USER_INPUT":"DATABASE"));
+        }
+        if("EXERCISE".equals(type)&&"EXERCISE".equals(category)){
+            if(Boolean.TRUE.equals(shareNutrition))throw api(HttpStatus.BAD_REQUEST,"운동에서는 식사 영양정보를 공유할 수 없어요.");
+            List<RecordSnapshot> result=new ArrayList<>();
+            for(Long id:ids){
+                var row=exerciseRows.findByIdAndMemberId(id,memberId).orElseThrow(CommunityService::missing);
+                result.add(new RecordSnapshot("EXERCISE",row.getExerciseName(),null,null,null,null,null,null,
+                        Boolean.TRUE.equals(shareDuration)?row.getDuration():null,null,row.getExerciseMasterId(),null));
+            }
+            return List.copyOf(result);
         }
         throw api(HttpStatus.BAD_REQUEST,"선택한 기록과 글 분류가 맞지 않아요.");
+    }
+    private static void validateCategory(String category,List<RecordSnapshot> values){
+        if(values.stream().anyMatch(value->!category.equals(value.kind())))throw api(HttpStatus.BAD_REQUEST,"분류를 바꾸려면 맞는 기록으로 교체하거나 첨부를 제거해 주세요.");
     }
     private CommunityPost visiblePost(Long memberId,Long postId,boolean lock){
         if(postId==null||postId<=0)throw missing();var post=(lock?posts.lock(postId):posts.findById(postId)).orElseThrow(CommunityService::missing);
@@ -216,7 +247,10 @@ public class CommunityService {
         return profiles.findByMemberId(memberId).map(me->relations.existsByMemberIdAndKindAndTargetId(author.getMember().getId(),"BLOCK",me.getId())).orElse(false);
     }
     private Author author(CommunityProfile value){return new Author(value.getId(),value.getNickname());}
-    private Post post(CommunityPost value,Long memberId){return new Post(value.getId(),value.getCategory(),value.getText(),value.getCreatedAt(),value.getUpdatedAt(),author(value.getAuthor()),value.getAuthor().getMember().getId().equals(memberId),value.isImageAvailable(),decode(value.getRecordSnapshot()),relations.countByKindAndTargetId("CHEER",value.getId()),comments.visibleCount(memberId,value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"CHEER",value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"SAVE",value.getId()));}
+    private Post post(CommunityPost value,Long memberId){
+        List<RecordSnapshot> snapshots=decode(value.getRecordSnapshot());
+        return new Post(value.getId(),value.getCategory(),value.getText(),value.getCreatedAt(),value.getUpdatedAt(),author(value.getAuthor()),value.getAuthor().getMember().getId().equals(memberId),value.isImageAvailable(),snapshots.isEmpty()?null:snapshots.get(0),relations.countByKindAndTargetId("CHEER",value.getId()),comments.visibleCount(memberId,value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"CHEER",value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"SAVE",value.getId()),snapshots);
+    }
     private Comment comment(CommunityComment value,Long memberId){return new Comment(value.getId(),value.getText(),value.getCreatedAt(),author(value.getAuthor()),value.getAuthor().getMember().getId().equals(memberId));}
     private Blocks blocksResponse(Long memberId){return new Blocks(relations.findByMemberIdAndKindOrderByIdDesc(memberId,"BLOCK").stream().map(value->profiles.findById(value.getTargetId()).map(this::author).orElse(null)).filter(Objects::nonNull).toList());}
     private Report report(CommunityReport value,Long memberId){return new Report(value.getId(),value.getPost().getId(),value.getComment()==null?null:value.getComment().getId(),value.getReason(),value.getDetail(),value.getStatus(),value.getResolutionAction(),value.getCreatedAt(),author(value.getReporter()),post(value.getPost(),memberId),value.getComment()==null?null:comment(value.getComment(),memberId));}
@@ -231,8 +265,32 @@ public class CommunityService {
     private static String text(String value,int max,boolean empty){String clean=Normalizer.normalize(value==null?"":value,Normalizer.Form.NFC).replaceAll("[\\p{Cc}&&[^\\n\\t]]|\\p{Cf}","").strip();if(clean.length()>max||!empty&&clean.isBlank())throw api(HttpStatus.BAD_REQUEST,"내용의 길이를 확인해 주세요.");return clean;}
     private static String nickname(String value){String clean=Normalizer.normalize(value==null?"":value,Normalizer.Form.NFKC).strip().replaceAll(" +"," ");String key=nicknameKey(clean);if(!clean.matches("[\\p{L}\\p{N}_ ]{2,24}")||key.contains("운영자")||key.contains("관리자")||key.contains("공식")||key.contains("morrow"))throw api(HttpStatus.BAD_REQUEST,"닉네임은 2~24자의 글자·숫자·밑줄로 입력해 주세요. 운영자를 사칭하는 이름은 사용할 수 없어요.");return clean;}
     private static String nicknameKey(String value){return Normalizer.normalize(value,Normalizer.Form.NFKC).replace(" ","").toLowerCase(Locale.ROOT);}
-    private String encode(RecordSnapshot value){if(value==null)return null;try{return json.writeValueAsString(value);}catch(Exception impossible){throw new IllegalStateException("공개 기록을 저장하지 못했습니다.");}}
-    private RecordSnapshot decode(String value){if(value==null)return null;try{return json.readValue(value,RecordSnapshot.class);}catch(Exception malformed){throw new IllegalStateException("공개 기록을 확인하지 못했습니다.");}}
+    private static String action(String value){return choice(value==null?"KEEP":value,Set.of("KEEP","REPLACE","REMOVE"));}
+    private String encode(List<RecordSnapshot> value){
+        if(value.isEmpty())return null;
+        try{return json.writeValueAsString(value.size()==1?value.get(0):value);}
+        catch(Exception impossible){throw new IllegalStateException("공개 기록을 저장하지 못했습니다.");}
+    }
+    private List<RecordSnapshot> decode(String value){
+        if(value==null)return List.of();
+        try{
+            var root=json.readTree(value);
+            if(root.isObject())return List.of(json.treeToValue(root,RecordSnapshot.class));
+            if(!root.isArray()||root.isEmpty()||root.size()>10)throw new IllegalArgumentException();
+            List<RecordSnapshot> result=new ArrayList<>();
+            for(var node:root){if(!node.isObject())throw new IllegalArgumentException();result.add(json.treeToValue(node,RecordSnapshot.class));}
+            return List.copyOf(result);
+        }catch(Exception malformed){throw new IllegalStateException("공개 기록을 확인하지 못했습니다.");}
+    }
+    private String createFingerprint(CreatePostRequest value,byte[] bytes){
+        // The original single-record JSON shape must retain its durable request fingerprints.
+        Map<String,Object> identity=new LinkedHashMap<>();
+        identity.put("clientRequestId",value.clientRequestId());identity.put("category",value.category());
+        identity.put("text",value.text());identity.put("recordType",value.recordType());identity.put("recordId",value.recordId());
+        identity.put("shareNutrition",value.shareNutrition());identity.put("shareDuration",value.shareDuration());
+        if(value.recordIds()!=null)identity.put("recordIds",value.recordIds());
+        return fingerprint(identity,bytes);
+    }
     private String fingerprint(Object value,byte[] bytes){try{MessageDigest digest=MessageDigest.getInstance("SHA-256");digest.update(json.writeValueAsString(value).getBytes(StandardCharsets.UTF_8));if(bytes!=null)digest.update(bytes);return HexFormat.of().formatHex(digest.digest());}catch(Exception impossible){throw new IllegalStateException("요청을 확인하지 못했습니다.");}}
     private static void same(String expected,String actual){if(!Objects.equals(expected,actual))throw api(HttpStatus.CONFLICT,"같은 요청 식별자로 다른 내용을 저장할 수 없어요.");}
     private static void sameImport(CommunityImport receipt,String fingerprint,String kind){same(receipt.getFingerprint(),fingerprint);if(!kind.equals(receipt.getKind()))throw api(HttpStatus.CONFLICT,"다른 종류의 가져오기 요청이에요.");}
