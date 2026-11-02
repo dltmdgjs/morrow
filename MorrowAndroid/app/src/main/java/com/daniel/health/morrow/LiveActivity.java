@@ -1,5 +1,6 @@
 package com.daniel.health.morrow;
 
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -46,6 +47,7 @@ public final class LiveActivity extends AppCompatActivity {
     private EditText composer;
     private BottomSheetDialog recordCalendar;
     private BottomSheetDialog chatRoomsDialog;
+    private Dialog missionCompletionDialog;
     private ChatRoomsSheet chatRoomsView;
     private int renderedTab=-1;
     private LocalDate renderedHomeDate;
@@ -109,8 +111,8 @@ public final class LiveActivity extends AppCompatActivity {
         super.onResume();if(state==null)return;state.setVisible(true);
         if(started && !state.loading)state.reload();started=true;
     }
-    @Override protected void onStop(){if(recordFeedback!=null)recordFeedback.onStop();dismissChatRooms();if(recordCalendar!=null){recordCalendar.dismiss();recordCalendar=null;}if(state!=null)state.setVisible(false);if(networkRegistered){try{connectivity.unregisterNetworkCallback(network);}catch(RuntimeException ignored){}networkRegistered=false;}super.onStop();}
-    @Override protected void onDestroy(){coachAnswers.clear();super.onDestroy();}
+    @Override protected void onStop(){dismissMissionCompletion();if(recordFeedback!=null)recordFeedback.onStop();dismissChatRooms();if(recordCalendar!=null){recordCalendar.dismiss();recordCalendar=null;}if(state!=null)state.setVisible(false);if(networkRegistered){try{connectivity.unregisterNetworkCallback(network);}catch(RuntimeException ignored){}networkRegistered=false;}super.onStop();}
+    @Override protected void onDestroy(){dismissMissionCompletion();coachAnswers.clear();super.onDestroy();}
     @Override public void onConfigurationChanged(@androidx.annotation.NonNull Configuration configuration){
         super.onConfigurationChanged(configuration);
         if(recordFeedback!=null)recordFeedback.onStop();
@@ -118,7 +120,7 @@ public final class LiveActivity extends AppCompatActivity {
         // composer/answer cards while the same native video is playing in its fullscreen window.
         if(root!=null){ViewCompat.requestApplyInsets(root);root.requestLayout();}
     }
-    private void auth(){dismissChatRooms();startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();}
+    private void auth(){dismissMissionCompletion();dismissChatRooms();startActivity(new Intent(this,AuthActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));finish();}
     private void tab(int value){if(scroll!=null)state.scroll[state.tab]=scroll.getScrollY();state.tab=value;renderedTab=-1;render();}
     private void render(){
         if(isFinishing() || state==null)return;
@@ -282,11 +284,14 @@ public final class LiveActivity extends AppCompatActivity {
         MissionCollectionView view=new MissionCollectionView(this);
         view.update(state.missionCollection,state.missionBusy,state.missionBusyItemId,state.missionError,state.missionPaused,new MissionCollectionView.Listener(){
             public void onDetails(MissionCollection.Item item){missionDetails(item);}
-            public void onComplete(MissionCollection.Item item){ConfirmSheet.show(LiveActivity.this,getString(R.string.mission_confirm_title),item.title,
-                    getString(R.string.mission_confirm_action),getString(R.string.mission_confirm_cancel),false,()->state.completeMission(item.id));}
+            public void onComplete(MissionCollection.Item item){
+                dismissMissionCompletion();
+                missionCompletionDialog=MissionCompletionDialog.show(LiveActivity.this,item.title,()->state.completeMission(item.id));
+            }
             public void onRetry(){state.retryMission();}
         });add(page,view,16);
     }
+    private void dismissMissionCompletion(){Dialog opened=missionCompletionDialog;missionCompletionDialog=null;if(opened!=null)opened.dismiss();}
     private void missionDetails(MissionCollection.Item item){
         String message=MissionCollectionView.category(this,item.category)+"\n\n"+item.description;
         if(!item.reason.trim().isEmpty())message+="\n\n"+getString(R.string.mission_details_reason,item.reason);
