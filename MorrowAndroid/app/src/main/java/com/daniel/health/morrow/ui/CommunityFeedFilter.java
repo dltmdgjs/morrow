@@ -17,8 +17,13 @@ import static com.daniel.health.morrow.ui.DesignUi.*;
 
 /** A compact, custom-drawn feed selector anchored to its trigger, never a modal dialog. */
 public final class CommunityFeedFilter extends LinearLayout {
-    private static final String[] VALUES={"ALL","INTERESTS","FOLLOWING","SAVED","MINE"};
-    private static final String[] LABELS={"전체 글","관심 주제 글","팔로잉 글","저장한 글","내 글"};
+    private static final String[] VIEWS={"ALL","FOLLOWING","SAVED","MINE"};
+    private static final String[] VIEW_LABELS={"전체 글","팔로잉 글","저장한 글","내 글"};
+    private static final String[] CATEGORIES={"ALL","MEAL","EXERCISE","QUESTION"};
+    private static final String[] CATEGORY_LABELS={"전체","식사","운동","질문"};
+    private final String[] values,labels;
+    private final String prefix,description;
+    private final int dropdownGravity;
     private final IconView chevron;
     private final TextView label;
     private final Consumer<String> selected;
@@ -28,12 +33,20 @@ public final class CommunityFeedFilter extends LinearLayout {
 
     public CommunityFeedFilter(Context context,Consumer<String> selected){this(context,()->true,selected);}
     public CommunityFeedFilter(Context context,BooleanSupplier allowed,Consumer<String> selected){
+        this(context,allowed,selected,VIEWS,VIEW_LABELS,"community-view","게시글 보기",Gravity.START);
+    }
+    public static CommunityFeedFilter categories(Context context,BooleanSupplier allowed,Consumer<String> selected){
+        return new CommunityFeedFilter(context,allowed,selected,CATEGORIES,CATEGORY_LABELS,"community-category","게시글 분류",Gravity.END);
+    }
+    private CommunityFeedFilter(Context context,BooleanSupplier allowed,Consumer<String> selected,
+            String[] values,String[] labels,String prefix,String description,int dropdownGravity){
         super(context);this.allowed=Objects.requireNonNull(allowed);this.selected=Objects.requireNonNull(selected);
+        this.values=values.clone();this.labels=labels.clone();this.prefix=prefix;this.description=description;this.dropdownGravity=dropdownGravity;
         setOrientation(HORIZONTAL);setGravity(Gravity.CENTER_VERTICAL);setMinimumHeight(d(48));
-        setTag("community-view-filter");setClickable(true);setFocusable(true);
-        chevron=new IconView(context,"back",BLUE);chevron.setTag("community-view-chevron");
+        setTag(prefix+"-filter");setClickable(true);setFocusable(true);
+        chevron=new IconView(context,"back",BLUE);chevron.setTag(prefix+"-chevron");
         addView(chevron,new LayoutParams(d(16),d(16)));
-        label=text(context,LABELS[0],12,BLUE,true);label.setTag("community-view-label");
+        label=text(context,this.labels[0],12,BLUE,true);label.setTag(prefix+"-label");
         label.setMaxLines(2);
         label.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         LayoutParams text=new LayoutParams(0,-2,1);text.leftMargin=d(6);addView(label,text);
@@ -46,18 +59,18 @@ public final class CommunityFeedFilter extends LinearLayout {
     public void setValue(String value){
         int index=index(value);if(index<0)throw new IllegalArgumentException("Invalid feed view");
         if(!this.value.equals(value)){dismiss();this.value=value;}
-        label.setText(LABELS[index]);updateAffordance();
+        label.setText(labels[index]);updateAffordance();
     }
     public void dismiss(){if(popup!=null)popup.dismiss();if(chevron!=null)updateAffordance();}
 
     private void open(){
         if(!isAttachedToWindow()||!isShown()||!allowed.getAsBoolean())return;
-        Context context=getContext();LinearLayout options=column(context);options.setTag("community-view-options");
+        Context context=getContext();LinearLayout options=column(context);options.setTag(prefix+"-options");
         options.setPadding(d(6),d(6),d(6),d(6));
-        ViewCompat.setAccessibilityPaneTitle(options,"게시글 보기");
-        for(int i=0;i<VALUES.length;i++){
-            String code=VALUES[i],name=LABELS[i];boolean checked=code.equals(value);
-            LinearLayout option=row(context);option.setTag("community-view-option-"+code);option.setMinimumHeight(d(48));
+        ViewCompat.setAccessibilityPaneTitle(options,description);
+        for(int i=0;i<values.length;i++){
+            String code=values[i],name=labels[i];boolean checked=code.equals(value);
+            LinearLayout option=row(context);option.setTag(prefix+"-option-"+code);option.setMinimumHeight(d(48));
             option.setPadding(d(12),d(10),d(10),d(10));option.setBackground(round(context,checked?SOFT:WHITE,10,0));
             option.setSelected(checked);option.setFocusable(true);option.setContentDescription(name+(checked?", 선택됨":""));
             option.setAccessibilityDelegate(new AccessibilityDelegate(){
@@ -67,7 +80,7 @@ public final class CommunityFeedFilter extends LinearLayout {
             });
             TextView title=text(context,name,13,checked?BLUE:INK,checked);title.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             option.addView(title,new LayoutParams(0,-2,1));
-            IconView check=new IconView(context,"check",BLUE);check.setTag("community-view-check-"+code);check.setVisibility(checked?VISIBLE:INVISIBLE);
+            IconView check=new IconView(context,"check",BLUE);check.setTag(prefix+"-check-"+code);check.setVisibility(checked?VISIBLE:INVISIBLE);
             LayoutParams mark=new LayoutParams(d(17),d(17));mark.leftMargin=d(12);option.addView(check,mark);
             option.setOnClickListener(view->{
                 boolean changed=!value.equals(code);dismiss();
@@ -84,11 +97,11 @@ public final class CommunityFeedFilter extends LinearLayout {
         opened.setBackgroundDrawable(round(context,WHITE,14,LINE));opened.setElevation(d(10));
         opened.setOutsideTouchable(true);opened.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);opened.setOverlapAnchor(false);
         opened.setOnDismissListener(()->{if(popup==opened)popup=null;updateAffordance();});
-        opened.showAsDropDown(this,0,d(4),Gravity.START);updateAffordance();
+        opened.showAsDropDown(this,0,d(4),dropdownGravity);updateAffordance();
     }
     private void updateAffordance(){
         boolean open=expanded();chevron.setRotation(open?90f:-90f);
-        setContentDescription(LABELS[index(value)]+", 게시글 보기 "+(open?"목록 닫기":"목록 열기"));
+        setContentDescription(labels[index(value)]+", "+description+" "+(open?"목록 닫기":"목록 열기"));
         ViewCompat.setStateDescription(this,open?"목록 펼쳐짐":"목록 접힘");
     }
     @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info){
@@ -98,5 +111,5 @@ public final class CommunityFeedFilter extends LinearLayout {
     @Override protected void onWindowVisibilityChanged(int visibility){super.onWindowVisibilityChanged(visibility);if(visibility!=VISIBLE)dismiss();}
     @Override protected void onDetachedFromWindow(){dismiss();super.onDetachedFromWindow();}
     private int d(int value){return dp(getContext(),value);}
-    private static int index(String value){for(int i=0;i<VALUES.length;i++)if(VALUES[i].equals(value))return i;return -1;}
+    private int index(String value){for(int i=0;i<values.length;i++)if(values[i].equals(value))return i;return -1;}
 }

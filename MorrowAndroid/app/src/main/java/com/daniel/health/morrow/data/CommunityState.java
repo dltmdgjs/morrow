@@ -41,7 +41,7 @@ public final class CommunityState {
         this(new Source() {
             @Override public Cancelable feed(String category, String view, Long beforeId, int size, HealthGateway.Callback<JsonObject> callback) {
                 if ("INTERESTS".equals(view)) return cancelable(gateway.discover(beforeId, size, callback));
-                if ("FOLLOWING".equals(view)) return cancelable(gateway.following(beforeId, size, callback));
+                if ("FOLLOWING".equals(view)) return cancelable(gateway.following(category, beforeId, size, callback));
                 return cancelable(gateway.feed(category, view, beforeId, size, callback));
             }
             @Override public Cancelable me(HealthGateway.Callback<JsonObject> callback) { return cancelable(gateway.me(callback)); }
@@ -59,7 +59,7 @@ public final class CommunityState {
     public void setFilter(String category, String view) {
         if (!Set.of("ALL", "MEAL", "EXERCISE", "QUESTION").contains(category)
                 || !Set.of("ALL", "SAVED", "MINE", "INTERESTS", "FOLLOWING").contains(view)) throw new IllegalArgumentException("Invalid feed filter");
-        if (derived(view)) category = "ALL"; // These APIs select their own eligible public rows.
+        if ("INTERESTS".equals(view)) category = "ALL"; // Legacy interest discovery has its own topic filter.
         if (this.category.equals(category) && this.view.equals(view)) return;
         this.category = category; this.view = view;
         posts.clear(); nextBeforeId = null; hasMore = false;

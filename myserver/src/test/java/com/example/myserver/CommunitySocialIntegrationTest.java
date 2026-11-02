@@ -95,6 +95,41 @@ class CommunitySocialIntegrationTest {
         mvc.perform(delete(base(a)+"/posts/"+first.path("id").asLong()).with(asMember(a.getId()))).andExpect(status().isNoContent());
         assertThat(ids(read(b,"/following").path("posts"))).containsExactly(second.path("id").asLong());
     }
+    @Test void followingCategoryIsOptionalAndSupportsEveryExistingPublicCategory()throws Exception{
+        Member author=member(),reader=member();
+        JsonNode meal=createPost(author,"MEAL","식사 공유"),exercise=createPost(author,"EXERCISE","운동 공유"),question=createPost(author,"QUESTION","질문 공유");
+        write(reader,"PUT","/authors/"+meal.path("author").path("id").asLong()+"/follow",Map.of("active",true),200);
+        assertThat(ids(read(reader,"/following").path("posts"))).containsExactly(question.path("id").asLong(),exercise.path("id").asLong(),meal.path("id").asLong());
+        assertThat(read(reader,"/following?category=ALL")).isEqualTo(read(reader,"/following"));
+        assertThat(ids(read(reader,"/following?category=MEAL").path("posts"))).containsExactly(meal.path("id").asLong());
+        assertThat(ids(read(reader,"/following?category=EXERCISE").path("posts"))).containsExactly(exercise.path("id").asLong());
+        assertThat(ids(read(reader,"/following?category=QUESTION").path("posts"))).containsExactly(question.path("id").asLong());
+        assertThat(social.following(reader.getId(),null,20)).isEqualTo(social.following(reader.getId(),"ALL",null,20));
+    }
+    @Test void followingCategoryFilterPrecedesCursorAndKeepsBlockHiddenAndDeletionGuards()throws Exception{
+        Member author=member(),blocked=member(),reader=member();
+        JsonNode first=createPost(author,"MEAL","첫 식사");createPost(author,"QUESTION","사이 질문");
+        JsonNode second=createPost(author,"MEAL","두 번째 식사");createPost(author,"EXERCISE","사이 운동");
+        JsonNode hidden=createPost(author,"MEAL","숨길 식사"),deleted=createPost(author,"MEAL","삭제 식사"),blockedPost=createPost(blocked,"MEAL","차단할 식사");
+        write(reader,"PUT","/authors/"+first.path("author").path("id").asLong()+"/follow",Map.of("active",true),200);
+        write(reader,"PUT","/authors/"+blockedPost.path("author").path("id").asLong()+"/follow",Map.of("active",true),200);
+        var hiddenRow=posts.findById(hidden.path("id").asLong()).orElseThrow();hiddenRow.hide(Instant.now());posts.saveAndFlush(hiddenRow);
+        mvc.perform(delete(base(author)+"/posts/"+deleted.path("id").asLong()).with(asMember(author.getId()))).andExpect(status().isNoContent());
+        write(reader,"PUT","/blocks/"+blockedPost.path("author").path("id").asLong(),Map.of("blocked",true),200);
+        JsonNode page=read(reader,"/following?category=MEAL&size=1");
+        assertThat(ids(page.path("posts"))).containsExactly(second.path("id").asLong());assertThat(page.path("hasMore").asBoolean()).isTrue();
+        assertThat(page.path("nextBeforeId").asLong()).isEqualTo(second.path("id").asLong());
+        JsonNode next=read(reader,"/following?category=MEAL&size=1&beforeId="+page.path("nextBeforeId").asLong());
+        assertThat(ids(next.path("posts"))).containsExactly(first.path("id").asLong());assertThat(next.path("hasMore").asBoolean()).isFalse();assertThat(next.path("nextBeforeId").isNull()).isTrue();
+        assertThat(read(reader,"/following?category=QUESTION").path("posts")).hasSize(1);
+    }
+    @Test void invalidFollowingCategoryIsRejectedWithoutChangingFollowOrTopicSettings()throws Exception{
+        Member author=member(),reader=member();JsonNode post=createPost(author,"MEAL","관심 기록 보존");long authorId=post.path("author").path("id").asLong();
+        write(reader,"PUT","/authors/"+authorId+"/follow",Map.of("active",true),200);write(reader,"PUT","/topics",Map.of("topics",List.of("MEAL")),200);
+        for(String category:List.of("BAD","meal","RECOVERY","MINE"))mvc.perform(get(base(reader)+"/following?category="+category).with(asMember(reader.getId()))).andExpect(status().isBadRequest());
+        assertThat(read(reader,"/authors/"+authorId).path("following").asBoolean()).isTrue();assertThat(read(reader,"/topics").path("selectedTopics").toString()).isEqualTo("[\"MEAL\"]");
+        assertThat(ids(read(reader,"/following").path("posts"))).containsExactly(post.path("id").asLong());
+    }
     @Test void weeklyChallengesCountDistinctDaysOnlyThroughTodayAndNeverWriteHealthData()throws Exception{
         fixed("2026-10-21T03:00:00Z");Member a=member(),b=member();LocalDate monday=LocalDate.of(2026,10,19);
         addExercise(a,monday,6,null);addExercise(a,monday,4,null);addExercise(a,monday.plusDays(1),12,null);addExercise(a,monday.plusDays(2),9,null);

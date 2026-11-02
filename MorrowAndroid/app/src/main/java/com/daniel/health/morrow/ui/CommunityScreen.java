@@ -69,8 +69,6 @@ import static com.daniel.health.morrow.ui.DesignUi.*;
 
 /** Account-bound, opt-in public sharing. Reads never publish or create health records. */
 public final class CommunityScreen extends LinearLayout {
-    private static final String[] CATEGORIES={"ALL","MEAL","EXERCISE","QUESTION"};
-    private static final String[] CATEGORY_LABELS={"전체","식사","운동","질문"};
     private static final ZoneId SEOUL=ZoneId.of("Asia/Seoul");
     private final AppCompatActivity activity;
     private final HealthGateway health;
@@ -90,7 +88,7 @@ public final class CommunityScreen extends LinearLayout {
     private final LinearLayout feedItems;
     private final CommunityFeedFilter feedViewLabel;
     private final LinearLayout feedFilters;
-    private final SegmentControl categoryControl;
+    private final CommunityFeedFilter categoryControl;
     private final CommunitySocialView social;
     private final CommunityState state;
     private int section;
@@ -114,10 +112,8 @@ public final class CommunityScreen extends LinearLayout {
         heading.addView(icon("more","커뮤니티 설정","community-settings",this::settings),new LayoutParams(d(48),d(48)));addView(heading);
         LinearLayout sections=column(activity);sections.setPadding(d(20),d(4),d(20),d(8));SegmentControl tabs=segmented(activity,new String[]{"피드","챌린지","모임"},0,this::selectSection);tabs.setTag("community-sections");sections.addView(tabs);addView(sections);
         LinearLayout filters=column(activity);feedFilters=filters;filters.setPadding(d(20),d(4),d(20),d(4));
-        SegmentControl category=segmented(activity,CATEGORY_LABELS,0,this::selectCategory);categoryControl=category;
-        category.setTag("community-categories");filters.addView(category);
         LinearLayout tools=row(activity);feedViewLabel=new CommunityFeedFilter(activity,this::alive,this::selectFeedView);tools.addView(feedViewLabel,weight());
-        TextView topics=t("관심 주제",11,MUTED,false);topics.setMinimumHeight(d(48));topics.setGravity(Gravity.CENTER);topics.setPadding(d(8),0,d(8),0);topics.setTag("community-topics-open");click(topics,"관심 주제 설정",this::topics);tools.addView(topics);
+        categoryControl=CommunityFeedFilter.categories(activity,this::alive,this::selectCategory);categoryControl.setPadding(d(8),0,d(8),0);tools.addView(categoryControl,new LayoutParams(d(88),-2));
         tools.addView(icon("refresh","피드 새로고침","community-refresh",this::refresh),new LayoutParams(d(48),d(48)));filters.addView(tools);addView(filters);
         feedScroll=new ScrollView(activity);feedScroll.setTag("community-feed-scroll");feedScroll.setFillViewport(true);feedScroll.setVerticalScrollBarEnabled(false);
         feedItems=column(activity);feedItems.setPadding(d(20),d(2),d(20),d(28));feedScroll.addView(feedItems);addView(feedScroll,new LayoutParams(-1,0,1));
@@ -126,7 +122,6 @@ public final class CommunityScreen extends LinearLayout {
             public boolean active(){return alive();}
             public View post(JsonObject value){return postCard(value,false);}
             public void compose(long groupId,String name){composeGroup(groupId,name);}
-            public void topicsChanged(){if("INTERESTS".equals(state.view))state.refresh();}
             public void authorChanged(){if("FOLLOWING".equals(state.view))state.refresh();}
             public void blockAuthor(JsonObject author){block(author);}
         });social.setVisibility(GONE);addView(social,new LayoutParams(-1,0,1));
@@ -134,7 +129,7 @@ public final class CommunityScreen extends LinearLayout {
     }
 
     public void onVisible(boolean value){
-        if(released)return;visible=value;if(!value)feedViewLabel.dismiss();social.visible(value&&!detailMode&&section>0);
+        if(released)return;visible=value;if(!value){feedViewLabel.dismiss();categoryControl.dismiss();}social.visible(value&&!detailMode&&section>0);
         if(value&&!alive())return;
         if(detailMode){if(value&&!loaded){loaded=true;state.reloadMe();openDetail(detailPostId);}if(value)pumpImages();return;}
         if(value&&!loaded){loaded=true;state.reloadMe();state.refresh();}
@@ -154,12 +149,11 @@ public final class CommunityScreen extends LinearLayout {
     public static CommunityScreen postDetail(AppCompatActivity activity,HealthGateway health,Runnable choosePhoto,Runnable unauthorized,Runnable postChanged,Runnable plansChanged,long postId,Runnable back){
         CommunityScreen screen=new CommunityScreen(activity,health,choosePhoto,unauthorized,()->{},plansChanged);screen.detailMode=true;screen.detailPostId=postId;screen.detailBack=back;screen.postChanged=postChanged;screen.removeAllViews();screen.setTag("community-post-detail");return screen;
     }
-    private void selectCategory(int index){if(alive()){feedScroll.scrollTo(0,0);state.setFilter(CATEGORIES[index],state.view);}}
-    private void selectSection(int index){if(!alive()||section==index)return;feedViewLabel.dismiss();section=index;feedFilters.setVisibility(index==0?VISIBLE:GONE);feedScroll.setVisibility(index==0?VISIBLE:GONE);social.setVisibility(index==0?GONE:VISIBLE);if(index>0)social.showPage(index==1?"CHALLENGES":"GROUPS");social.visible(visible&&index>0);}
-    private void topics(){if(alive())social.showTopics();}
+    private void selectCategory(String category){if(alive()){feedViewLabel.dismiss();feedScroll.scrollTo(0,0);state.setFilter(category,state.view);}}
+    private void selectSection(int index){if(!alive()||section==index)return;feedViewLabel.dismiss();categoryControl.dismiss();section=index;feedFilters.setVisibility(index==0?VISIBLE:GONE);feedScroll.setVisibility(index==0?VISIBLE:GONE);social.setVisibility(index==0?GONE:VISIBLE);if(index>0)social.showPage(index==1?"CHALLENGES":"GROUPS");social.visible(visible&&index>0);}
     public void release(){
         if(released)return;released=true;visible=false;photoEpoch++;imageEpoch++;
-        feedViewLabel.dismiss();state.dispose();social.release();for(Call<?> call:calls)if(call!=null)call.cancel();calls.clear();
+        feedViewLabel.dismiss();categoryControl.dismiss();state.dispose();social.release();for(Call<?> call:calls)if(call!=null)call.cancel();calls.clear();
         for(Modal modal:new ArrayList<>(dialogs))modal.dismiss();dialogs.clear();
         photos.shutdownNow();main.removeCallbacksAndMessages(null);imageCache.clear();imageWaiters.clear();imageQueue.clear();imageLoading.clear();
         draft=new Draft();feedItems.removeAllViews();
@@ -181,15 +175,16 @@ public final class CommunityScreen extends LinearLayout {
 
     private void renderFeed(){
         if(!alive()||detailMode)return;int y=feedScroll.getScrollY();feedItems.removeAllViews();
-        boolean derived="INTERESTS".equals(state.view)||"FOLLOWING".equals(state.view);categoryControl.setVisibility(derived?GONE:VISIBLE);
-        feedViewLabel.setValue(state.view);
+        if("INTERESTS".equals(state.view)){state.setFilter(state.category,"ALL");return;}
+        boolean derived="FOLLOWING".equals(state.view);
+        feedViewLabel.setValue(state.view);categoryControl.setValue(state.category);
         if(!state.error.isEmpty()){
             LinearLayout box=card();box.addView(t(state.error,13,MUTED,false));add(box,button(activity,"다시 불러오기",false,state::refresh),8);add(feedItems,box,0);
         }
         if(state.posts.isEmpty()){
             LinearLayout box=card();
-            box.addView(t(state.loading?"게시글을 불러오고 있어요":"SAVED".equals(state.view)?"저장한 글이 없어요":"MINE".equals(state.view)?"아직 작성한 글이 없어요":"FOLLOWING".equals(state.view)?"팔로우한 사람의 글이 없어요":"INTERESTS".equals(state.view)?"관심 주제의 글이 아직 없어요":"아직 게시글이 없어요",17,INK,true));
-            if(!state.loading){add(box,t("FOLLOWING".equals(state.view)?"게시글의 닉네임을 눌러 관심 있는 사람을 팔로우해 보세요.":"INTERESTS".equals(state.view)?"관심 주제를 바꾸거나 전체 글을 살펴보세요.":"식사나 운동 기록을 골라 첫 글을 나눠보세요. 선택한 내용만 공개돼요.",13,MUTED,false),9);if(!derived)add(box,button(activity,"글 작성",true,this::compose),16);}add(feedItems,box,12);
+            box.addView(t(state.loading?"게시글을 불러오고 있어요":"SAVED".equals(state.view)?"저장한 글이 없어요":"MINE".equals(state.view)?"아직 작성한 글이 없어요":"FOLLOWING".equals(state.view)?"팔로우한 사람의 글이 없어요":"아직 게시글이 없어요",17,INK,true));
+            if(!state.loading){add(box,t("FOLLOWING".equals(state.view)?"게시글의 닉네임을 눌러 관심 있는 사람을 팔로우해 보세요.":"식사나 운동 기록을 골라 첫 글을 나눠보세요. 선택한 내용만 공개돼요.",13,MUTED,false),9);if(!derived)add(box,button(activity,"글 작성",true,this::compose),16);}add(feedItems,box,12);
         }
         for(JsonObject post:state.posts)add(feedItems,postCard(post,false),12);
         if(state.loadingMore)add(feedItems,t("더 불러오고 있어요",12,MUTED,false),14);
@@ -254,10 +249,10 @@ public final class CommunityScreen extends LinearLayout {
         HealthGateway.Callback<JsonObject> result=callback(value->{pending.remove(key);state.upsert(value);social.updatedPost(value);postChanged.run();if(detail!=null&&detail.postId==postId)detail.update(value);},failure->{pending.remove(key);renderFeed();error(failure);});
         track(cheer?gateway.cheer(postId,!bool(post,"cheered"),result):gateway.bookmark(postId,!bool(post,"saved"),result));
     }
-    private void selectFeedView(String next){if(!alive())return;feedScroll.scrollTo(0,0);state.setFilter(state.category,next);for(int i=0;i<CATEGORIES.length;i++)if(CATEGORIES[i].equals(state.category))categoryControl.setSelectedIndex(i);}
+    private void selectFeedView(String next){if(!alive())return;categoryControl.dismiss();feedScroll.scrollTo(0,0);state.setFilter(state.category,next);}
     private void settings(){
-        List<String> labels=new ArrayList<>(List.of("닉네임 설정","관심 주제 설정","차단한 사용자"));if(bool(state.me,"canModerate"))labels.add("신고 관리");
-        choose("커뮤니티 설정",labels.toArray(new String[0]),index->{if(index==0)profile();else if(index==1)topics();else if(index==2)blocks();else reports();});
+        List<String> labels=new ArrayList<>(List.of("닉네임 설정","차단한 사용자"));if(bool(state.me,"canModerate"))labels.add("신고 관리");
+        choose("커뮤니티 설정",labels.toArray(new String[0]),index->{if(index==0)profile();else if(index==1)blocks();else reports();});
     }
     private void profile(){
         Modal modal=new Modal("커뮤니티 닉네임");modal.body.addView(t("건강 정보에 저장한 이름은 공개하지 않아요.",13,MUTED,false));

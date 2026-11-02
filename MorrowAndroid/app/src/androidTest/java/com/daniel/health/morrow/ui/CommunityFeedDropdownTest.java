@@ -47,8 +47,10 @@ import org.junit.runner.RunWith;
 /** Synthetic component fixture only: no account/session, server, API, location, or health data. */
 @RunWith(AndroidJUnit4.class)
 public final class CommunityFeedDropdownTest {
-    private static final String[] VALUES = {"ALL", "INTERESTS", "FOLLOWING", "SAVED", "MINE"};
-    private static final String[] LABELS = {"전체 글", "관심 주제 글", "팔로잉 글", "저장한 글", "내 글"};
+    private static final String[] VALUES = {"ALL", "FOLLOWING", "SAVED", "MINE"};
+    private static final String[] LABELS = {"전체 글", "팔로잉 글", "저장한 글", "내 글"};
+    private static final String[] CATEGORIES = {"ALL", "MEAL", "EXERCISE", "QUESTION"};
+    private static final String[] CATEGORY_LABELS = {"전체", "식사", "운동", "질문"};
     private ActivityScenario<MainActivity> host;
     private Fixture fixture;
 
@@ -69,6 +71,8 @@ public final class CommunityFeedDropdownTest {
             assertTrue(fixture.filter.getHeight() >= DesignUi.dp(activity, 48));
             fixture.filter.setValue("SAVED"); assertState("SAVED", false);
             assertTrue("Rendering supplied state must not issue a selection callback", fixture.selected.isEmpty());
+            try{fixture.filter.setValue("INTERESTS");fail("Removed personal-interest view must not be selectable");}
+            catch(IllegalArgumentException expected){assertState("SAVED",false);}
         });
     }
 
@@ -89,6 +93,8 @@ public final class CommunityFeedDropdownTest {
             assertTrue("Popup window parameters must be available", params instanceof WindowManager.LayoutParams);
             assertEquals("Opening a list must not dim the page", 0,
                     ((WindowManager.LayoutParams) params).flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            assertEquals(4,((ViewGroup)view).getChildCount());
+            assertNull(view.findViewWithTag("community-view-option-INTERESTS"));
             for (int index = 0; index < VALUES.length; index++) assertOption(view, VALUES[index], LABELS[index], index == 0);
         });
         captureIfRequested("community-feed-dropdown-open.png");
@@ -99,7 +105,7 @@ public final class CommunityFeedDropdownTest {
 
     @Test public void eachNewChoiceEmitsOnceUpdatesTheLabelAndClosesWhileReselectingDoesNothing() {
         launch(1f);
-        String[] choices = {"INTERESTS", "FOLLOWING", "SAVED", "MINE", "ALL"};
+        String[] choices = {"FOLLOWING", "SAVED", "MINE", "ALL"};
         for (int index = 0; index < choices.length; index++) {
             String value = choices[index]; int expected = index + 1;
             open(); pick(value);
@@ -111,7 +117,7 @@ public final class CommunityFeedDropdownTest {
         open(); pick("ALL");
         host.onActivity(activity -> {
             assertState("ALL", false);
-            assertEquals("Reselecting the current view must not reset feed scrolling", 5, fixture.selected.size());
+            assertEquals("Reselecting the current view must not reset feed scrolling", 4, fixture.selected.size());
         });
     }
 
@@ -169,7 +175,7 @@ public final class CommunityFeedDropdownTest {
 
     @Test public void a320DpFixtureWithLargeFontsKeepsFullLabelsAndCompleteTouchTargets() {
         launch(1.8f);
-        host.onActivity(activity -> fixture.filter.setValue("INTERESTS")); idle(); open();
+        host.onActivity(activity -> fixture.filter.setValue("FOLLOWING")); idle(); open();
         host.onActivity(activity -> {
             assertEquals(1.8f, fixture.label().getResources().getConfiguration().fontScale, .001f);
             assertTrue(fixture.filter.getWidth() <= DesignUi.dp(activity, 320));
@@ -183,9 +189,75 @@ public final class CommunityFeedDropdownTest {
         });
     }
 
+    @Test public void categoryFactoryOffersExactlyFourCategoriesWithoutAnInterestChoice() {
+        launch(1f, true);
+        for (int index = 1; index < CATEGORIES.length; index++) {
+            int selectedIndex = index; openCategory();
+            onView(tag("community-category-options")).inRoot(isPlatformPopup()).check((view, missing) -> {
+                assertNull(missing); assertEquals(4, ((ViewGroup) view).getChildCount());
+                for (int i = 0; i < CATEGORIES.length; i++)
+                    assertCategoryOption(view, CATEGORIES[i], CATEGORY_LABELS[i], i == selectedIndex - 1);
+                assertNull(view.findViewWithTag("community-category-option-INTERESTS"));
+            });
+            onView(tag("community-category-option-" + CATEGORIES[index])).inRoot(isPlatformPopup()).perform(click()); idle();
+            host.onActivity(activity -> {
+                assertEquals(CATEGORIES[selectedIndex], fixture.category.value());
+                assertEquals(CATEGORY_LABELS[selectedIndex], fixture.categoryLabel().getText().toString());
+                assertFalse(fixture.category.expanded()); assertEquals(selectedIndex, fixture.categories.size());
+                assertTrue("Changing a category must not select a feed view", fixture.selected.isEmpty());
+            });
+        }
+        openCategory();onView(tag("community-category-option-ALL")).inRoot(isPlatformPopup()).perform(click());idle();
+        host.onActivity(activity -> {assertEquals("ALL",fixture.category.value());assertEquals(4,fixture.categories.size());});
+    }
+
+    @Test public void categoryDropdownIsRightAlignedBelowItsTriggerAndDoesNotDimThePage() throws Exception {
+        launch(1f, true);openCategory();AtomicReference<Rect> trigger=new AtomicReference<>();
+        host.onActivity(activity -> trigger.set(bounds(fixture.category)));
+        onView(tag("community-category-options")).inRoot(isPlatformPopup()).check((view, missing) -> {
+            assertNull(missing);Rect options=bounds(view),anchor=trigger.get();
+            assertTrue(options.top>=anchor.bottom);
+            assertTrue("The category menu belongs to the right-hand trigger",Math.abs(options.right-anchor.right)<=DesignUi.dp(view.getContext(),12));
+            ViewGroup.LayoutParams params=view.getRootView().getLayoutParams();assertTrue(params instanceof WindowManager.LayoutParams);
+            assertEquals(0,((WindowManager.LayoutParams)params).flags&WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        });
+        captureIfRequested("community-category-dropdown-open.png");
+    }
+
+    @Test public void bothDropdownsShareOne320DpRowWithReadableLargeFontLabelsAndIndependentChoices() throws Exception {
+        launch(1.8f,true);
+        host.onActivity(activity -> {fixture.filter.setValue("FOLLOWING");fixture.category.setValue("EXERCISE");});idle();
+        host.onActivity(activity -> {
+            Rect left=bounds(fixture.filter),right=bounds(fixture.category),container=bounds(fixture.container);
+            assertEquals(left.top,right.top);assertTrue(left.right<=right.left);assertTrue(container.contains(left));assertTrue(container.contains(right));
+            assertTrue(fixture.filter.getHeight()>=DesignUi.dp(activity,48));assertTrue(fixture.category.getHeight()>=DesignUi.dp(activity,48));
+            assertTextFits(fixture.label());assertTextFits(fixture.categoryLabel());
+            assertTrue(fixture.categoryArrow().getRight()<=fixture.categoryLabel().getLeft());
+            assertEquals(1.8f,fixture.categoryLabel().getResources().getConfiguration().fontScale,.001f);
+        });
+        openCategory();
+        onView(tag("community-category-options")).inRoot(isPlatformPopup()).check((view, missing) -> {
+            assertNull(missing);for(int i=0;i<CATEGORIES.length;i++)assertCategoryOption(view,CATEGORIES[i],CATEGORY_LABELS[i],i==2);
+        });
+        onView(tag("community-category-option-MEAL")).inRoot(isPlatformPopup()).perform(click());idle();
+        host.onActivity(activity -> {assertEquals("MEAL",fixture.category.value());assertEquals("FOLLOWING",fixture.filter.value());assertTrue(fixture.selected.isEmpty());});
+        open();pick("SAVED");
+        host.onActivity(activity -> {assertEquals("MEAL",fixture.category.value());assertEquals("SAVED",fixture.filter.value());assertEquals(1,fixture.categories.size());assertEquals(1,fixture.selected.size());});
+        captureIfRequested("community-two-dropdowns-large-font.png");
+    }
+
     private void launch(float fontScale) {
+        launch(fontScale,false);
+    }
+    private void launch(float fontScale, boolean paired) {
         host = ActivityScenario.launch(MainActivity.class);
-        host.onActivity(activity -> fixture = new Fixture(activity, fontScale)); idle();
+        host.onActivity(activity -> fixture = new Fixture(activity, fontScale, paired)); idle();
+    }
+    private void openCategory() {
+        AtomicReference<Rect> anchor=new AtomicReference<>();
+        host.onActivity(activity -> {assertFalse(fixture.category.expanded());anchor.set(bounds(fixture.category));});
+        tap(anchor.get().exactCenterX(),anchor.get().exactCenterY());idle();
+        host.onActivity(activity -> assertTrue(fixture.category.expanded()));
     }
     private void open() {
         AtomicReference<Rect> anchor = new AtomicReference<>();
@@ -204,11 +276,17 @@ public final class CommunityFeedDropdownTest {
         assertTrue(fixture.filter.getContentDescription().toString().contains(expanded ? "닫기" : "열기"));
     }
     private static void assertOption(View root, String value, String label, boolean selected) {
-        View option = root.findViewWithTag("community-view-option-" + value); assertNotNull(value, option);
+        assertOption(root,"community-view",value,label,selected);
+    }
+    private static void assertCategoryOption(View root,String value,String label,boolean selected) {
+        assertOption(root,"community-category",value,label,selected);
+    }
+    private static void assertOption(View root,String namespace,String value,String label,boolean selected) {
+        View option = root.findViewWithTag(namespace+"-option-" + value); assertNotNull(value, option);
         assertTrue(option.isClickable()); assertTrue(option.isFocusable()); assertEquals(selected, option.isSelected());
         assertTrue("Each option must retain its full touch target", option.getHeight() >= DesignUi.dp(option.getContext(), 48));
         TextView text = findText(option, label); assertNotNull(label, text); assertTextFits(text);
-        View mark = option.findViewWithTag("community-view-check-" + value); assertNotNull(mark);
+        View mark = option.findViewWithTag(namespace+"-check-" + value); assertNotNull(mark);
         assertEquals(selected ? View.VISIBLE : View.INVISIBLE, mark.getVisibility());
     }
     private static void assertTextFits(TextView text) {
@@ -254,9 +332,9 @@ public final class CommunityFeedDropdownTest {
         } finally { bitmap.recycle(); }
     }
     private static final class Fixture {
-        final LinearLayout container; final CommunityFeedFilter filter; final View outside;
-        final List<String> selected = new ArrayList<>(); final AtomicBoolean allowed = new AtomicBoolean(true);
-        Fixture(MainActivity activity, float scale) {
+        final LinearLayout container; final CommunityFeedFilter filter,category; final View outside;
+        final List<String> selected = new ArrayList<>(),categories=new ArrayList<>(); final AtomicBoolean allowed = new AtomicBoolean(true);
+        Fixture(MainActivity activity, float scale, boolean paired) {
             Configuration configuration = new Configuration(activity.getResources().getConfiguration()); configuration.fontScale = scale;
             ContextThemeWrapper context = new ContextThemeWrapper(activity, activity.getTheme()); context.applyOverrideConfiguration(configuration);
             FrameLayout root = new FrameLayout(activity); root.setBackgroundColor(DesignUi.BG); activity.setContentView(root);
@@ -265,12 +343,17 @@ public final class CommunityFeedDropdownTest {
             headingPosition.leftMargin = DesignUi.dp(activity, 24); headingPosition.topMargin = DesignUi.dp(activity, 72); root.addView(heading, headingPosition);
             container = DesignUi.column(context); FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(DesignUi.dp(activity, 320), -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
             position.topMargin = DesignUi.dp(activity, 140); root.addView(container, position);
-            filter = new CommunityFeedFilter(context, allowed::get, selected::add); container.addView(filter, new LinearLayout.LayoutParams(-1, -2));
+            filter = new CommunityFeedFilter(context, allowed::get, selected::add);
+            category=CommunityFeedFilter.categories(context,allowed::get,categories::add);
+            if(paired){LinearLayout row=DesignUi.row(context);row.addView(filter,new LinearLayout.LayoutParams(0,-2,1));category.setPadding(DesignUi.dp(context,8),0,DesignUi.dp(context,8),0);row.addView(category,new LinearLayout.LayoutParams(DesignUi.dp(context,88),-2));View refresh=new View(context);refresh.setContentDescription("새로고침 자리");row.addView(refresh,new LinearLayout.LayoutParams(DesignUi.dp(context,48),DesignUi.dp(context,48)));container.addView(row,new LinearLayout.LayoutParams(-1,-2));}
+            else container.addView(filter, new LinearLayout.LayoutParams(-1, -2));
             TextView blank = DesignUi.text(context, "선택한 목록의 글이 표시됩니다.", 13, DesignUi.MUTED, false); blank.setGravity(Gravity.CENTER);
             FrameLayout.LayoutParams bottom = new FrameLayout.LayoutParams(-1, DesignUi.dp(activity, 48), Gravity.BOTTOM);
             bottom.bottomMargin = DesignUi.dp(activity, 100); root.addView(blank, bottom); outside = blank;
         }
         TextView label() { return filter.findViewWithTag("community-view-label"); }
         View arrow() { return filter.findViewWithTag("community-view-chevron"); }
+        TextView categoryLabel(){return category.findViewWithTag("community-category-label");}
+        View categoryArrow(){return category.findViewWithTag("community-category-chevron");}
     }
 }

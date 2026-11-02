@@ -125,6 +125,13 @@ public final class CommunityGateway {
     public Call<?> following(Long beforeId, int size, HealthGateway.Callback<JsonObject> cb) {
         return send(cb, s -> { page(beforeId, size); return api.following(s.memberId, beforeId, size, s); });
     }
+    public Call<?> following(String category, Long beforeId, int size, HealthGateway.Callback<JsonObject> cb) {
+        return send(cb, s -> {
+            if (!CATEGORIES.contains(category)) throw invalid();
+            page(beforeId, size);
+            return api.followingByCategory(s.memberId, "ALL".equals(category) ? null : category, beforeId, size, s);
+        });
+    }
     public Call<?> author(long authorId, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.author(s.memberId, id(authorId), s)); }
     public Call<?> follow(long authorId, boolean active, HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.follow(s.memberId, id(authorId), flag("active", active), s)); }
     public Call<?> challenges(HealthGateway.Callback<JsonObject> cb) { return send(cb, s -> api.challenges(s.memberId, s)); }

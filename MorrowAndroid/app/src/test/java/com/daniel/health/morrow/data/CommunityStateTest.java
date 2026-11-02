@@ -141,17 +141,52 @@ public final class CommunityStateTest {
         assertEquals("EXERCISE", state.category); assertTrue(state.hasMore); assertEquals(Long.valueOf(76), state.nextBeforeId);
         assertEquals(2, source.requests.size());
     }
-    @Test public void switchingInterestAndFollowingViewsNormalizesCategoryAndDropsLatePages() {
+    @Test public void onlyLegacyInterestNormalizesCategoryAndFollowingRetainsItsSelection() {
         Fake source = new Fake(); CommunityState state = state(source);
         state.setFilter("MEAL", "INTERESTS"); Request interests = source.requests.get(0);
         assertEquals("ALL", interests.category); assertEquals("INTERESTS", interests.view);
         state.setFilter("EXERCISE", "FOLLOWING"); Request following = source.requests.get(1);
-        assertTrue(interests.cancelled); assertEquals("ALL", state.category); assertEquals("FOLLOWING", state.view);
+        assertTrue(interests.cancelled); assertEquals("EXERCISE", following.category);
+        assertEquals("EXERCISE", state.category); assertEquals("FOLLOWING", state.view);
         interests.callback.onSuccess(page(false, null, post(99, "MEAL", false, false)));
         interests.callback.onError(new ApiError(503, "old", "old interests error"));
         assertTrue(state.posts.isEmpty()); assertEquals("", state.error); assertTrue(state.loading);
         following.callback.onSuccess(page(false, null, post(90, "EXERCISE", false, false)));
         assertEquals(List.of(90L), ids(state)); assertFalse(state.loading);
+    }
+    @Test public void followingAllowsAllFourCategoriesAndRepeatingTheSameChoiceDoesNotReload() {
+        Fake source = new Fake(); CommunityState state = state(source);
+        String[] categories = {"ALL", "MEAL", "EXERCISE", "QUESTION"};
+        for (int index = 0; index < categories.length; index++) {
+            String category = categories[index]; state.setFilter(category, "FOLLOWING");
+            assertEquals(category, state.category); assertEquals("FOLLOWING", state.view);
+            assertEquals(category, source.requests.get(index).category);
+            assertNull(source.requests.get(index).before);
+            state.setFilter(category, "FOLLOWING"); assertEquals(index + 1, source.requests.size());
+        }
+    }
+    @Test public void changingFollowingCategoryResetsTheCursorAndRejectsOldPageAndErrorCallbacks() {
+        Fake source = new Fake(); CommunityState state = state(source); state.setFilter("MEAL", "FOLLOWING");
+        source.requests.get(0).callback.onSuccess(page(true, 90L, post(100, "MEAL", false, false), post(90, "MEAL", false, false)));
+        state.loadMore(); Request oldPage = source.requests.get(1);
+        assertEquals("MEAL", oldPage.category); assertEquals("FOLLOWING", oldPage.view); assertEquals(Long.valueOf(90), oldPage.before);
+        state.setFilter("EXERCISE", "FOLLOWING"); assertTrue(oldPage.cancelled);
+        assertTrue(state.posts.isEmpty()); assertNull(state.nextBeforeId); assertFalse(state.hasMore);
+        Request current = source.requests.get(2); assertEquals("EXERCISE", current.category); assertNull(current.before);
+        oldPage.callback.onSuccess(page(false, null, post(80, "MEAL", false, false)));
+        oldPage.callback.onError(new ApiError(503, "old", "old category error"));
+        assertTrue(state.posts.isEmpty()); assertEquals("", state.error); assertTrue(state.loading);
+        current.callback.onSuccess(page(false, null, post(70, "EXERCISE", false, false)));
+        assertEquals(List.of(70L), ids(state)); assertFalse(state.loading); assertEquals("EXERCISE", state.category);
+    }
+    @Test public void followingUpdatesLoadedMatchesButRemovesAChangedCategoryAndNeverInjectsNewRows() {
+        Fake source = new Fake(); CommunityState state = state(source); state.setFilter("EXERCISE", "FOLLOWING");
+        source.requests.get(0).callback.onSuccess(page(false, null, post(90, "EXERCISE", false, false)));
+        JsonObject reacted = post(90, "EXERCISE", false, true); reacted.addProperty("cheered", true); state.upsert(reacted);
+        assertEquals(List.of(90L), ids(state)); assertTrue(state.posts.get(0).get("cheered").getAsBoolean());
+        state.upsert(post(100, "EXERCISE", false, false)); assertEquals(List.of(90L), ids(state));
+        state.upsert(post(90, "MEAL", false, true)); assertTrue(state.posts.isEmpty());
+        assertEquals("EXERCISE", state.category); assertEquals("FOLLOWING", state.view); assertEquals(1, source.requests.size());
     }
     @Test public void derivedFeedPagingPreservesItsSelectionAndUpdatesOnlyAlreadyLoadedRows() {
         Fake source = new Fake(); CommunityState state = state(source); state.setFilter("ALL", "INTERESTS");

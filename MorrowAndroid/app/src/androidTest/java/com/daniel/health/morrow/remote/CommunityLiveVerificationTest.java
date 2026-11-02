@@ -7,6 +7,7 @@ import static androidx.test.espresso.action.ViewActions.replaceText;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
 import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.matcher.RootMatchers.isDialog;
+import static androidx.test.espresso.matcher.RootMatchers.isPlatformPopup;
 import static androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
@@ -37,6 +38,8 @@ import com.daniel.health.morrow.BuildConfig;
 import com.daniel.health.morrow.LiveActivity;
 import com.daniel.health.morrow.LiveState;
 import com.daniel.health.morrow.data.CommunityRecords;
+import com.daniel.health.morrow.data.CommunityState;
+import com.daniel.health.morrow.ui.CommunityFeedFilter;
 import com.daniel.health.morrow.ui.CommunityScreen;
 import com.daniel.health.morrow.ui.DesignUi;
 import com.google.gson.GsonBuilder;
@@ -188,7 +191,7 @@ public final class CommunityLiveVerificationTest {
                     detail(recipient, exercisePostId).get("cheerCount").getAsInt());
             assertEquals(1, scoped(recipient, "GET", "community/posts?view=SAVED&size=20", null)
                     .getAsJsonArray("posts").size());
-            segment("community-categories", 2, false); // ALL, MEAL, EXERCISE, QUESTION.
+            chooseFeedCategory("EXERCISE");
             awaitTag("community-post-" + exercisePostId, false);
             scenario.onActivity(activity -> {
                 ScrollView feed = activity.findViewById(android.R.id.content).findViewWithTag("community-feed-scroll");
@@ -214,9 +217,9 @@ public final class CommunityLiveVerificationTest {
             int loadedAfterDetail = feedPostCount();
             assertEquals("Detail back must retain every already-loaded feed page", loadedBeforeDetail, loadedAfterDetail);
             assertTrue("Detail back must preserve the feed viewport", Math.abs(feedY() - feedBeforeDetail) <= 16);
-            scenario.onActivity(activity -> assertEquals(2,
-                    ((DesignUi.SegmentControl) activity.findViewById(android.R.id.content).findViewWithTag("community-categories")).getSelectedIndex()));
-            segment("community-categories", 0, false);
+            scenario.onActivity(activity -> assertEquals("EXERCISE",
+                    ((CommunityFeedFilter) activity.findViewById(android.R.id.content).findViewWithTag("community-category-filter")).value()));
+            chooseFeedCategory("ALL");
             JsonObject commentRequest = json("clientRequestId", UUID.randomUUID().toString(), "text", "중복 방지 확인용 댓글");
             long retryComment = id(scoped(recipient, "POST", "community/posts/" + exercisePostId + "/comments", commentRequest));
             recipient.comments.add(retryComment);
@@ -561,24 +564,24 @@ public final class CommunityLiveVerificationTest {
 
     /** Extension checks share only these disposable accounts, never normal-app health/session data. */
     private void verifySocialFeaturesInActualUi() {
-        phase("ACTUAL_INTERESTS_FOLLOW_CHALLENGES_AND_PUBLIC_GROUPS");
+        phase("ACTUAL_CATEGORY_DROPDOWN_FOLLOW_CHALLENGES_AND_PUBLIC_GROUPS");
         List<Long> temporaryExercises = new ArrayList<>();
         int existingExercises = records(recipient, "exercises").size();
         try {
             clickActivity("nav-community");
             awaitTag("community-sections", false); segment("community-sections", 0, false);
-            tap("community-topics-open", false, false);
-            tap("community-topic-MEAL", true, true);
-            tap("community-topics-save", true, false);
-            await(() -> scoped(recipient, "GET", "community/topics", null).getAsJsonArray("selectedTopics")
-                    .asList().stream().anyMatch(value -> "MEAL".equals(value.getAsString())), "Interest topics were not saved");
-            JsonArray selected = scoped(recipient, "GET", "community/topics", null).getAsJsonArray("selectedTopics");
-            assertEquals(1, selected.size());
-            assertEquals(0, scoped(source, "GET", "community/topics", null).getAsJsonArray("selectedTopics").size());
-            JsonArray relevant = scoped(recipient, "GET", "community/discover?size=20", null).getAsJsonArray("posts");
-            assertFalse(relevant.isEmpty());
-            for (JsonElement item : relevant) assertEquals("MEAL", str(item.getAsJsonObject(), "category"));
-            report.addProperty("explicitInterestsPersistPerAccountAndFilterDiscovery", true);
+            onView(tag("community-topics-open")).check(doesNotExist());
+            onView(tag("community-categories")).check(doesNotExist());
+            awaitTag("community-category-filter",false);
+            for(String category:new String[]{"MEAL","EXERCISE","QUESTION","ALL"}){
+                chooseFeedCategory(category);
+                await(() -> feedReady(category,"ALL",true),"The actual category dropdown did not filter "+category);
+            }
+            capture("community-live-category-dropdown-feed");
+            tap("community-category-filter",false,false);
+            capture("community-live-category-dropdown-open");
+            onView(tag("community-category-option-ALL")).inRoot(isPlatformPopup()).perform(click());
+            report.addProperty("personalInterestSelectionRemovedAndFourCategoryDropdownVerified",true);
 
             awaitTag("community-post-" + exercisePostId, false);
             scenario.onActivity(activity -> {
@@ -597,6 +600,25 @@ public final class CommunityLiveVerificationTest {
             capture("community-live-author-follow");
             onView(tag("community-social-close")).inRoot(isDialog()).perform(click());
             report.addProperty("publicAuthorFollowAndFollowingFeedVerified", true);
+
+            chooseFeedCategory("EXERCISE");chooseFeedView("SAVED");
+            await(() -> feedReady("EXERCISE","SAVED",true),"Saved view must keep the selected exercise category");
+            chooseFeedCategory("MEAL");
+            await(() -> feedReady("MEAL","SAVED",false)&&feedPostCount()==0,"Meal category must not show a saved exercise");
+            chooseFeedView("ALL");
+            await(() -> feedReady("MEAL","ALL",true),"Returning to all posts must preserve the meal category");
+            chooseFeedView("MINE");chooseFeedCategory("QUESTION");
+            await(() -> feedReady("QUESTION","MINE",true),"My posts and question category must work together");
+            chooseFeedView("FOLLOWING");
+            await(() -> feedReady("QUESTION","FOLLOWING",false)&&feedPostCount()==0,"Following must respect the selected question category");
+            chooseFeedCategory("MEAL");
+            await(() -> feedReady("MEAL","FOLLOWING",true),"Following must load meals from followed authors");
+            chooseFeedCategory("EXERCISE");
+            await(() -> feedReady("EXERCISE","FOLLOWING",true),"Following must load exercises without resetting the category");
+            capture("community-live-following-exercise-dropdown");
+            chooseFeedView("ALL");chooseFeedCategory("ALL");
+            await(() -> feedReady("ALL","ALL",true),"The normal feed must remain available after filtering");
+            report.addProperty("categoryDropdownCombinesWithAllSavedMineAndFollowingViews",true);
 
             JsonObject challenges = scoped(recipient, "GET", "community/challenges", null);
             LocalDate start = LocalDate.parse(str(challenges, "weekStart"));
@@ -792,6 +814,38 @@ public final class CommunityLiveVerificationTest {
             }
             value.set(count);
         }); return value.get();
+    }
+    private void chooseFeedCategory(String category){
+        tap("community-category-filter",false,false);
+        onView(tag("community-category-option-"+category)).inRoot(isPlatformPopup()).perform(click());
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+    }
+    private void chooseFeedView(String view){
+        tap("community-view-filter",false,false);
+        onView(tag("community-view-option-"+view)).inRoot(isPlatformPopup()).perform(click());
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+    }
+    /** Reads only this synthetic Activity's model, never a persisted session or real account. */
+    private boolean feedReady(String category,String view,boolean requireRows){
+        AtomicBoolean ready=new AtomicBoolean();
+        scenario.onActivity(activity->{
+            try{
+                Field screenField=LiveActivity.class.getDeclaredField("communityScreen");screenField.setAccessible(true);
+                CommunityScreen screen=(CommunityScreen)screenField.get(activity);
+                Field stateField=CommunityScreen.class.getDeclaredField("state");stateField.setAccessible(true);
+                CommunityState state=(CommunityState)stateField.get(screen);
+                if(state.loading||state.loadingMore||!state.error.isEmpty()||!category.equals(state.category)||!view.equals(state.view)||requireRows&&state.posts.isEmpty())return;
+                for(JsonObject post:state.posts){
+                    if(!"ALL".equals(category)&&!category.equals(str(post,"category")))return;
+                    if("SAVED".equals(view)&&!bool(post,"saved"))return;
+                    if("MINE".equals(view)&&!bool(post,"mine"))return;
+                    if("FOLLOWING".equals(view)&&sourceAuthorId!=id(obj(post,"author")))return;
+                }
+                CommunityFeedFilter categoryControl=activity.findViewById(android.R.id.content).findViewWithTag("community-category-filter");
+                CommunityFeedFilter viewControl=activity.findViewById(android.R.id.content).findViewWithTag("community-view-filter");
+                ready.set(category.equals(categoryControl.value())&&view.equals(viewControl.value()));
+            }catch(ReflectiveOperationException failure){throw new AssertionError("Cannot inspect isolated community feed",failure);}
+        });return ready.get();
     }
     private void segment(String value, int index, boolean dialog) {
         androidx.test.espresso.ViewInteraction control = onView(tag(value));

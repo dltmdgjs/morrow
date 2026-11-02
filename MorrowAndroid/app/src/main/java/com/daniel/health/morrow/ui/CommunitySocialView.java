@@ -42,7 +42,6 @@ final class CommunitySocialView extends LinearLayout {
         boolean active();
         View post(JsonObject value);
         void compose(long groupId, String groupName);
-        void topicsChanged();
         void authorChanged();
         void blockAuthor(JsonObject author);
     }
@@ -64,7 +63,7 @@ final class CommunitySocialView extends LinearLayout {
     private Long next,listNext;
     private long groupId;
     private int epoch,listY;
-    private boolean disposed,shown,loading,loadingMore,hasMore,listHasMore,reloadGroupsOnBack;
+    private boolean disposed,shown,loading,loadingMore,hasMore,listHasMore;
 
     CommunitySocialView(AppCompatActivity activity,CommunityGateway gateway,Host host){
         super(activity);this.activity=activity;this.gateway=gateway;this.host=host;session=gateway.sessionValidity();
@@ -149,10 +148,10 @@ final class CommunitySocialView extends LinearLayout {
     }
     private void renderGroups(){
         int y=scroll.getScrollY();body.removeAllViews();body.setTag("community-groups-list");LinearLayout title=row(activity);TextView heading=t("함께할 모임",20,INK,true);ViewCompat.setAccessibilityHeading(heading,true);title.addView(heading,weight());title.addView(icon("plus","모임 만들기","community-group-create",()->groupForm(null)));body.addView(title);
-        SegmentControl filter=segmented(activity,new String[]{"전체","내 모임","관심 주제"},"MINE".equals(groupView)?1:"RECOMMENDED".equals(groupView)?2:0,index->{String nextView=new String[]{"ALL","MINE","RECOMMENDED"}[index];if(nextView.equals(groupView))return;groupView=nextView;groups.clear();scroll.scrollTo(0,0);refresh();});filter.setTag("community-groups-filter");add(body,filter,10);
+        SegmentControl filter=segmented(activity,new String[]{"전체","내 모임"},"MINE".equals(groupView)?1:0,index->{String nextView=new String[]{"ALL","MINE"}[index];if(nextView.equals(groupView))return;groupView=nextView;groups.clear();scroll.scrollTo(0,0);refresh();});filter.setTag("community-groups-filter");add(body,filter,10);
         add(body,t("공개 모임에서 식사와 운동 이야기를 나눠요.",12,MUTED,false),12);renderError();
         if(loading&&groups.isEmpty())add(body,t("모임을 불러오고 있어요",13,MUTED,false),20);
-        if(!loading&&groups.isEmpty()&&error.isEmpty()){LinearLayout empty=card();empty.addView(t("MINE".equals(groupView)?"아직 가입한 모임이 없어요":"RECOMMENDED".equals(groupView)?"선택한 주제의 모임이 아직 없어요":"아직 만들어진 모임이 없어요",16,INK,true));add(empty,t("작은 실천을 함께할 첫 모임을 만들어 보세요.",12,MUTED,false),8);add(body,empty,16);}
+        if(!loading&&groups.isEmpty()&&error.isEmpty()){LinearLayout empty=card();empty.addView(t("MINE".equals(groupView)?"아직 가입한 모임이 없어요":"아직 만들어진 모임이 없어요",16,INK,true));add(empty,t("작은 실천을 함께할 첫 모임을 만들어 보세요.",12,MUTED,false),8);add(body,empty,16);}
         for(JsonObject value:groups){LinearLayout card=card();long target=id(value);card.setTag("community-group-"+target);LinearLayout line=row(activity);line.addView(pill(topic(str(value,"topic"))));TextView joined=t(bool(value,"mine")?"내가 만든 모임":bool(value,"joined")?"참여 중":"공개 모임",11,bool(value,"joined")?BLUE:MUTED,false);joined.setGravity(Gravity.END);line.addView(joined,weight());card.addView(line);add(card,t(str(value,"name"),17,INK,true),10);if(!str(value,"description").isEmpty())add(card,t(str(value,"description"),12,MUTED,false),6);add(card,t(integer(num(value,"memberCount"))+"명 · "+str(object(value,"owner"),"nickname","사용자"),11,MUTED,false),12);click(card,"모임 보기",()->openGroup(target));add(body,card,12);}
         footerMore();restore(y);
     }
@@ -167,7 +166,7 @@ final class CommunitySocialView extends LinearLayout {
         read(gateway.groupPosts(target,before,20,cb(value->{if(!current(revision)||target!=groupId)return;error="";applyPage(value,"posts",posts,append,before);loading=loadingMore=false;renderGroup();},failure->fail(revision,failure))));
     }
     private void backToGroups(){
-        cancelReads();groupId=0;group=null;posts.clear();next=listNext;hasMore=listHasMore;loading=loadingMore=false;error="";updateBack();renderGroups();restore(listY);if(groups.isEmpty()||reloadGroupsOnBack){reloadGroupsOnBack=false;refresh();}
+        cancelReads();groupId=0;group=null;posts.clear();next=listNext;hasMore=listHasMore;loading=loadingMore=false;error="";updateBack();renderGroups();restore(listY);if(groups.isEmpty())refresh();
     }
     private void renderGroup(){
         int y=scroll.getScrollY();body.removeAllViews();body.setTag("community-group-detail");LinearLayout heading=row(activity);heading.addView(icon("back","모임 목록으로","community-group-back",this::backToGroups));TextView title=t(group==null?"모임":str(group,"name"),20,INK,true);ViewCompat.setAccessibilityHeading(title,true);heading.addView(title,weight());if(group!=null&&bool(group,"mine"))heading.addView(icon("more","모임 관리","community-group-manage",this::groupManagement));body.addView(heading);
@@ -213,13 +212,6 @@ final class CommunitySocialView extends LinearLayout {
         if(!append)target.clear();Set<Long> existing=new LinkedHashSet<>();for(JsonObject row:target)existing.add(id(row));for(JsonObject row:parsed)if(existing.add(id(row)))target.add(row);hasMore=more;next=more?cursor:null;
     }
 
-    void showTopics(){
-        if(!valid())return;Popup popup=new Popup("관심 주제");popup.content.addView(t("관심 있는 주제를 최대 3개 골라주세요. 건강 기록은 추천에 사용하지 않아요.",13,MUTED,false));LinearLayout options=column(activity);add(popup.content,options,12);TextView loading=t("주제를 불러오고 있어요",13,MUTED,false);options.addView(loading);popup.show();
-        write(gateway.topics(cb(value->{if(!popup.open())return;options.removeAllViews();Set<String> selected=new LinkedHashSet<>();for(JsonElement topic:array(value,"selectedTopics"))if(topic.isJsonPrimitive())selected.add(topic.getAsString());
-            List<ToggleRow> toggles=new ArrayList<>();for(int i=0;i<TOPICS.length;i++){String code=TOPICS[i];ToggleRow option=toggle(activity,LABELS[i],selected.contains(code),active->{if(active&&selected.size()>=3){for(ToggleRow row:toggles)if(("community-topic-"+code).equals(row.getTag()))row.setChecked(false);popup.message("최대 3개까지 선택할 수 있어요.");return;}if(active)selected.add(code);else selected.remove(code);popup.message("");});option.setTag("community-topic-"+code);toggles.add(option);options.addView(option);}
-            ActionButton save=button(activity,"저장",true,()->{JsonObject request=new JsonObject();JsonArray topics=new JsonArray();for(String code:selected)topics.add(code);request.add("topics",topics);popup.lock(true);write(gateway.updateTopics(request,cb(updated->{if(!popup.open())return;popup.dismiss();host.topicsChanged();if(shown&&"GROUPS".equals(page)&&"RECOMMENDED".equals(groupView))refresh();toast("관심 주제를 저장했어요");},failure->{if(popup.open()){popup.lock(false);popup.message(failure.message);}})));});save.setTag("community-topics-save");popup.actions.addView(save);
-        },failure->{if(popup.open()){options.removeAllViews();options.addView(t(failure.message,13,MUTED,false));add(options,button(activity,"다시 확인",false,()->{popup.dismiss();showTopics();}),8);}})));
-    }
     void showAuthor(long authorId){
         if(!valid()||authorId<=0)return;Popup popup=new Popup("커뮤니티 프로필");LinearLayout content=column(activity);popup.content.addView(content);content.addView(t("프로필을 불러오고 있어요",13,MUTED,false));popup.show();
         write(gateway.author(authorId,cb(value->{if(popup.open())renderAuthor(popup,content,value,authorId);},failure->{if(popup.open()){content.removeAllViews();content.addView(t(failure.message,13,MUTED,false));}})));
@@ -235,7 +227,7 @@ final class CommunitySocialView extends LinearLayout {
         if(!valid())return;Popup popup=new Popup(existing==null?"모임 만들기":"모임 정보 수정");Field name=field(activity,"모임 이름","2~40자",InputType.TYPE_CLASS_TEXT);name.input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});name.input.setText(str(existing,"name"));name.input.setTag("community-group-name");popup.content.addView(name.layout);Field description=field(activity,"소개","어떤 모임인가요? (300자 이내)",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);description.input.setSingleLine(false);description.input.setMinLines(2);description.input.setMaxLines(4);description.input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(300)});description.input.setText(str(existing,"description"));description.input.setTag("community-group-description");add(popup.content,description.layout,10);add(popup.content,t("모임 주제",13,INK,true),14);
         final String[] selected={str(existing,"topic",TOPICS[0])};List<ActionButton> choices=new ArrayList<>();for(int i=0;i<TOPICS.length;i++){String code=TOPICS[i];ActionButton choice=button(activity,LABELS[i],false,()->{selected[0]=code;for(ActionButton button:choices){boolean checked=("community-group-topic-"+code).equals(button.getTag());button.setSelected(checked);button.setTone(checked?SOFT:WHITE,checked?BLUE:INK,checked?0:LINE);}});choice.setTag("community-group-topic-"+code);boolean checked=code.equals(selected[0]);choice.setSelected(checked);choice.setTone(checked?SOFT:WHITE,checked?BLUE:INK,checked?0:LINE);choices.add(choice);add(popup.content,choice,0);}
         add(popup.content,t("누구나 볼 수 있는 공개 모임이에요. 게시글은 전체 커뮤니티에도 표시됩니다.",11,MUTED,false),10);String requestId=UUID.randomUUID().toString();final String[] fingerprint={""},key={requestId};
-        ActionButton save=button(activity,existing==null?"만들기":"저장",true,()->{if(name.value().length()<2){name.error("모임 이름을 2자 이상 입력해 주세요.");return;}JsonObject request=new JsonObject();request.addProperty("name",name.value());request.addProperty("description",description.value());request.addProperty("topic",selected[0]);String value=request.toString();if(!fingerprint[0].equals(value)){fingerprint[0]=value;key[0]=UUID.randomUUID().toString();}request.addProperty("clientRequestId",key[0]);popup.lock(true);HealthGateway.Callback<JsonObject> result=cb(created->{if(!popup.open())return;popup.dismiss();if(existing==null){listY=scroll.getScrollY();listNext=next;listHasMore=hasMore;if("RECOMMENDED".equals(groupView))reloadGroupsOnBack=true;else{groups.removeIf(row->id(row)==id(created));groups.add(0,created.deepCopy());}}else{replaceGroup(created);if("RECOMMENDED".equals(groupView))reloadGroupsOnBack=true;}groupId=id(created);group=created.deepCopy();posts.clear();loading=true;scroll.scrollTo(0,0);updateBack();refresh();},failure->{if(popup.open()){popup.lock(false);popup.message(failure.message);}});write(existing==null?gateway.createGroup(request,result):gateway.editGroup(id(existing),request,result));});save.setTag("community-group-save");popup.actions.addView(save);popup.show();
+        ActionButton save=button(activity,existing==null?"만들기":"저장",true,()->{if(name.value().length()<2){name.error("모임 이름을 2자 이상 입력해 주세요.");return;}JsonObject request=new JsonObject();request.addProperty("name",name.value());request.addProperty("description",description.value());request.addProperty("topic",selected[0]);String value=request.toString();if(!fingerprint[0].equals(value)){fingerprint[0]=value;key[0]=UUID.randomUUID().toString();}request.addProperty("clientRequestId",key[0]);popup.lock(true);HealthGateway.Callback<JsonObject> result=cb(created->{if(!popup.open())return;popup.dismiss();if(existing==null){listY=scroll.getScrollY();listNext=next;listHasMore=hasMore;groups.removeIf(row->id(row)==id(created));groups.add(0,created.deepCopy());}else replaceGroup(created);groupId=id(created);group=created.deepCopy();posts.clear();loading=true;scroll.scrollTo(0,0);updateBack();refresh();},failure->{if(popup.open()){popup.lock(false);popup.message(failure.message);}});write(existing==null?gateway.createGroup(request,result):gateway.editGroup(id(existing),request,result));});save.setTag("community-group-save");popup.actions.addView(save);popup.show();
     }
 
     private void confirm(String title,String message,String positive,Runnable action){Popup popup=new Popup(title);popup.content.addView(t(message,14,MUTED,false));LinearLayout row=row(activity);row.addView(button(activity,"취소",false,popup::dismiss),weight());ActionButton yes=button(activity,positive,true,()->{popup.dismiss();action.run();});LayoutParams p=weight();p.leftMargin=d(8);row.addView(yes,p);popup.actions.addView(row);popup.show();}
