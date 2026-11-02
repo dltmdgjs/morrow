@@ -1,0 +1,34 @@
+{
+  "syntheticOnly": true,
+  "currentDate": "2026-11-03",
+  "profile": {"age": 32, "goalDirection": "WEIGHT_LOSS", "goalWeight": 68, "dailyCalorieGoal": 2000, "constraints": "집에서 운동 가능, 별도 운동기구 없음", "medicalHistory": "미확인"},
+  "summary": {
+    "period": {"startDate": "2026-10-26", "endDate": "2026-11-01"},
+    "recordSummary": {"foodRecordedDays": 4, "exerciseRecordedDays": 3, "weightRecordedDays": 2},
+    "weight": {"startWeight": 72.4, "latestWeight": 72.1, "change": -0.3, "goalWeight": 68},
+    "nutrition": {"averageCaloriesPerRecordedDay": 1875, "averageCarbohydratePerRecordedDay": 230, "averageProteinPerRecordedDay": 72, "averageFatPerRecordedDay": 74.5556, "dailyCalorieGoal": 2000},
+    "exercise": {"totalExerciseCount": 3, "totalMinutes": 100, "totalCaloriesBurned": 430}
+  },
+  "exerciseRecords": {
+    "startDate": "2026-10-26", "endDate": "2026-11-01", "recordCount": 3, "returnedCount": 3, "truncated": false,
+    "records": [
+      {"date": "2026-10-27", "exerciseName": "걷기", "durationMinutes": 30, "caloriesBurned": 120, "intensity": null},
+      {"date": "2026-10-29", "exerciseName": "실내 자전거", "durationMinutes": 40, "caloriesBurned": 190, "intensity": null},
+      {"date": "2026-11-01", "exerciseName": "걷기", "durationMinutes": 30, "caloriesBurned": 120, "intensity": null}
+    ]
+  },
+  "foodRecords": {
+    "startDate": "2026-10-26", "endDate": "2026-11-01", "recordCount": 4, "returnedCount": 4, "truncated": false,
+    "scope": "네 날짜의 저녁 식사만 상세 제공. 하루 합계가 아니며 나머지 끼니의 구성은 미확인",
+    "records": [
+      {"date": "2026-10-26", "foodName": "치킨 덮밥", "mealType": "DINNER", "calories": 650, "carbohydrate": 80, "protein": 32, "fat": 22},
+      {"date": "2026-10-28", "foodName": "김밥", "mealType": "DINNER", "calories": 500, "carbohydrate": 75, "protein": 15, "fat": 15},
+      {"date": "2026-10-30", "foodName": "삼겹살과 밥", "mealType": "DINNER", "calories": 900, "carbohydrate": 70, "protein": 35, "fat": 53},
+      {"date": "2026-11-01", "foodName": "두부 비빔밥", "mealType": "DINNER", "calories": 550, "carbohydrate": 80, "protein": 22, "fat": 15}
+    ]
+  },
+  "cases": [
+    {"id": "exercise", "question": "내 2026-10-26~2026-11-01 운동 기록을 공식 지침과 비교하고, 감량 목표와 집에서 기구 없이 할 수 있다는 점을 고려해 이번 주 운동에서 무엇부터 바꾸면 좋을지 알려줘. 핵심만 700자 이내로 답해줘."},
+    {"id": "meal", "question": "내 2026-10-26~2026-11-01 식사·운동·체중 기록을 보고, 감량 목표에 맞춰 다음 저녁 식사에서 무엇부터 바꾸면 좋을지 알려줘. 공식 식사 지침은 내 기록과 관련 있는 내용만 연결하고, 핵심만 700자 이내로 답해줘."}
+  ]
+}

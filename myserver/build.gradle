@@ -84,3 +84,11 @@ tasks.register('scopeEvaluation', JavaExec) {
     mainClass = 'com.example.myserver.service.chatguard.ScopeEvaluationCommand'
     if (project.hasProperty('scopeReport')) args project.property('scopeReport').toString()
 }
+
+// Synthetic-only A/B/C experiment. Not part of tests, bootRun, or the shipped application.
+tasks.register('coachComparison', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.example.myserver.service.chatguard.CoachComparisonCommand'
+    if (project.hasProperty('coachComparisonReport')) args project.property('coachComparisonReport').toString()
+}
