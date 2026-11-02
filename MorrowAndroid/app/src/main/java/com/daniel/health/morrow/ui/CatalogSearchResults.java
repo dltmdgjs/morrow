@@ -47,7 +47,7 @@ public final class CatalogSearchResults extends LinearLayout {
         int epoch=++renderEpoch;removeAllViews();viewport=null;
         displayedQuery=snapshot==null?null:snapshot.query;
         displayedResults=snapshot!=null&&snapshot.status==CatalogSearch.Status.READY?snapshot.results.deepCopy():null;
-        boolean card=food&&snapshot!=null&&snapshot.status==CatalogSearch.Status.READY;
+        boolean card=snapshot!=null&&snapshot.status==CatalogSearch.Status.READY;
         setBackground(card?round(getContext(),WHITE,18,LINE):null);
         int inset=card?dp(getContext(),8):0;setPadding(inset,inset,inset,inset);
         if(snapshot==null)return;
@@ -65,29 +65,26 @@ public final class CatalogSearchResults extends LinearLayout {
         }
         add(this,statusRow,0);
         if(snapshot.status!=CatalogSearch.Status.READY)return;
-        LinearLayout rows=this;
-        if(food){
-            rows=column(getContext());rows.setTag(prefix+"-items");
-            BoundedResultsScroll list=new BoundedResultsScroll(getContext());list.setTag(prefix+"-viewport");
-            list.setContentDescription("음식 검색 결과 목록");list.setFillViewport(false);
-            list.setVerticalScrollBarEnabled(true);list.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
-            list.setOverScrollMode(View.OVER_SCROLL_NEVER);list.setNestedScrollingEnabled(false);
-            list.addView(rows,new ScrollView.LayoutParams(-1,-2));viewport=list;
-            Runnable revealCurrent=()->{if(epoch==renderEpoch&&viewport==list)list.revealWhileTyping();};
-            ViewCompat.setOnApplyWindowInsetsListener(list,(view,insets)->{
-                view.requestLayout();ViewCompat.postOnAnimation(view,revealCurrent);return insets;
-            });
-            list.addOnLayoutChangeListener(new View.OnLayoutChangeListener(){
-                private boolean restored;
-                @Override public void onLayoutChange(View view,int left,int top,int right,int bottom,int oldLeft,int oldTop,int oldRight,int oldBottom){
-                    if(epoch!=renderEpoch||viewport!=list)return;
-                    if(!restored){restored=true;list.scrollTo(0,previousScroll);}
-                    // Parent measurement and IME padding must settle before asking it to scroll.
-                    ViewCompat.postOnAnimation(view,revealCurrent);
-                }
-            });
-            add(this,list,0);
-        }
+        LinearLayout rows=column(getContext());rows.setTag(prefix+"-items");
+        BoundedResultsScroll list=new BoundedResultsScroll(getContext());list.setTag(prefix+"-viewport");
+        list.setContentDescription(food?"음식 검색 결과 목록":"운동 검색 결과 목록");list.setFillViewport(false);
+        list.setVerticalScrollBarEnabled(true);list.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
+        list.setOverScrollMode(View.OVER_SCROLL_NEVER);list.setNestedScrollingEnabled(false);
+        list.addView(rows,new ScrollView.LayoutParams(-1,-2));viewport=list;
+        Runnable revealCurrent=()->{if(epoch==renderEpoch&&viewport==list)list.revealWhileTyping();};
+        ViewCompat.setOnApplyWindowInsetsListener(list,(view,insets)->{
+            view.requestLayout();ViewCompat.postOnAnimation(view,revealCurrent);return insets;
+        });
+        list.addOnLayoutChangeListener(new View.OnLayoutChangeListener(){
+            private boolean restored;
+            @Override public void onLayoutChange(View view,int left,int top,int right,int bottom,int oldLeft,int oldTop,int oldRight,int oldBottom){
+                if(epoch!=renderEpoch||viewport!=list)return;
+                if(!restored){restored=true;list.scrollTo(0,previousScroll);}
+                // Parent measurement and IME padding must settle before asking it to scroll.
+                ViewCompat.postOnAnimation(view,revealCurrent);
+            }
+        });
+        add(this,list,0);
         int index=0;
         for(JsonElement element:snapshot.results){
             if(!element.isJsonObject())continue;
@@ -97,7 +94,7 @@ public final class CatalogSearchResults extends LinearLayout {
             boolean complete=!food||!candidate.has("nutritionComplete")||bool(candidate,"nutritionComplete");
             LinearLayout cell=row(getContext());cell.setGravity(Gravity.CENTER_VERTICAL);
             cell.setMinimumHeight(dp(getContext(),58));cell.setPadding(dp(getContext(),14),dp(getContext(),12),dp(getContext(),12),dp(getContext(),12));
-            cell.setBackground(round(getContext(),WHITE,14,food?0:LINE));
+            cell.setBackground(round(getContext(),WHITE,14,0));
             LinearLayout copy=column(getContext());copy.addView(text(getContext(),parts[0],15,INK,true));
             if(parts.length>1)add(copy,text(getContext(),parts[1],12,MUTED,false),5);
             if(!complete)add(copy,text(getContext(),"영양정보 미확인 · 다른 항목을 선택해주세요",12,MUTED,false),5);
@@ -106,13 +103,13 @@ public final class CatalogSearchResults extends LinearLayout {
             cell.setTag(prefix+"-result-"+index++);cell.setContentDescription(label+(complete?" · 선택":" · 선택할 수 없음"));
             cell.setFocusable(enabled&&complete);cell.setClickable(true);cell.setEnabled(enabled&&complete);cell.setAlpha(complete?1f:.55f);
             cell.setOnClickListener(ignored->{if(epoch==renderEpoch&&enabled&&complete)selected.accept(candidate.deepCopy());});
-            if(food&&index>1){View divider=new View(getContext());divider.setBackgroundColor(LINE);
+            if(index>1){View divider=new View(getContext());divider.setBackgroundColor(LINE);
                 LayoutParams line=new LayoutParams(-1,dp(getContext(),1));line.leftMargin=dp(getContext(),14);line.rightMargin=dp(getContext(),14);rows.addView(divider,line);}
-            add(rows,cell,food?0:8);
+            add(rows,cell,0);
         }
     }
 
-    /** Capped food list; an overflowing list owns its complete drag, including at its edges. */
+    /** Capped catalog list; an overflowing list owns its complete drag, including at its edges. */
     private static final class BoundedResultsScroll extends ScrollView {
         private final Rect visible=new Rect();
         private final Rect reveal=new Rect();
