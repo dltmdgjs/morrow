@@ -42,4 +42,9 @@ public interface FoodRecordRepository extends JpaRepository<FoodRecord,Long> {
   java.math.BigDecimal getCarbohydrate(); long getCarbohydrateCount();
   java.math.BigDecimal getProtein(); long getProteinCount(); java.math.BigDecimal getFat(); long getFatCount();
  }
+ @org.springframework.data.jpa.repository.Query("select f.mealType as mealType, count(distinct f.date) as recordedDays, count(f) as recordCount, sum(f.calories) as calories, count(f.calories) as caloriesCount, sum(f.carbohydrate) as carbohydrate, count(f.carbohydrate) as carbohydrateCount, sum(f.protein) as protein, count(f.protein) as proteinCount, sum(f.fat) as fat, count(f.fat) as fatCount from FoodRecord f where f.member.id = :memberId and f.date between :start and :end group by f.mealType order by f.mealType")
+ List<RecordAnalysisMealTotals> aggregateAnalysisMeals(@org.springframework.data.repository.query.Param("memberId") Long memberId,
+         @org.springframework.data.repository.query.Param("start") LocalDate start,
+         @org.springframework.data.repository.query.Param("end") LocalDate end);
+ interface RecordAnalysisMealTotals extends DiningMealTotals { long getRecordedDays(); }
 }

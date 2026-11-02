@@ -9,7 +9,7 @@ import java.util.Set;
 
 /** Versioned, server-grounded visual snapshot stored with an assistant message. */
 public record ChatPresentationResponse(int version, List<Block> blocks) {
-    private static final Set<String> TYPES = Set.of("NUTRIENT_PROGRESS", "ENERGY_TREND", "MEAL_OPTIONS", "RECORD_ANALYSIS_OPTIONS", "WORKOUT_OPTIONS");
+    private static final Set<String> TYPES = Set.of("NUTRIENT_PROGRESS", "ENERGY_TREND", "MEAL_OPTIONS", "RECORD_ANALYSIS_OPTIONS", "WORKOUT_OPTIONS", "RECORD_INSIGHT");
 
     public ChatPresentationResponse {
         blocks = blocks == null ? List.of() : List.copyOf(blocks);
@@ -17,7 +17,12 @@ public record ChatPresentationResponse(int version, List<Block> blocks) {
 
     public record Block(String type, String title, String startDate, String endDate,
             Nutrition consumed, Nutrition targets, List<EnergyPoint> points, List<MealOption> meals,
-            List<AnalysisOption> analysisOptions, List<WorkoutOption> workouts) {
+            List<AnalysisOption> analysisOptions, List<WorkoutOption> workouts, RecordInsight insight) {
+        public Block(String type, String title, String startDate, String endDate,
+                Nutrition consumed, Nutrition targets, List<EnergyPoint> points, List<MealOption> meals,
+                List<AnalysisOption> analysisOptions, List<WorkoutOption> workouts) {
+            this(type, title, startDate, endDate, consumed, targets, points, meals, analysisOptions, workouts, null);
+        }
         public Block(String type, String title, String startDate, String endDate,
                 Nutrition consumed, Nutrition targets, List<EnergyPoint> points, List<MealOption> meals,
                 List<AnalysisOption> analysisOptions) {
@@ -37,6 +42,15 @@ public record ChatPresentationResponse(int version, List<Block> blocks) {
 
     public record AnalysisOption(String period, String label, String startDate, String endDate, String prompt) {}
 
+    /** Selected evidence is supplied by the server, never model-authored arithmetic. */
+    public record RecordInsight(String headline, String meaning, List<String> evidence, String nextStep,
+            int totalDays, int foodRecordedDays, int exerciseRecordedDays, List<String> detailNotes) {
+        public RecordInsight {
+            evidence = evidence == null ? List.of() : List.copyOf(evidence);
+            detailNotes = detailNotes == null ? List.of() : List.copyOf(detailNotes);
+        }
+    }
+
     /** null is unknown or not recorded, never a fabricated zero. Units are kcal and g. */
     public record Nutrition(Double calories, Double carbohydrate, Double protein, Double fat) {}
 
@@ -54,11 +68,31 @@ public record ChatPresentationResponse(int version, List<Block> blocks) {
     @JsonIgnore
     public boolean isValid() {
         if (version != 1 || blocks.isEmpty() || blocks.size() > 3) return false;
+        boolean hasInsight = false;
         for (Block block : blocks) {
             if (block == null || block.type() == null || !TYPES.contains(block.type()) || !text(block.title(), 100)) return false;
             LocalDate start = date(block.startDate()), end = date(block.endDate());
             if (start == null || end == null || end.isBefore(start) || ChronoUnit.DAYS.between(start, end) >= 31) return false;
             if (!nutrition(block.consumed()) || !nutrition(block.targets())) return false;
+            if ("RECORD_INSIGHT".equals(block.type())) {
+                if (hasInsight) return false;
+                hasInsight = true;
+                RecordInsight insight = block.insight();
+                int days = (int) ChronoUnit.DAYS.between(start, end) + 1;
+                if (insight == null || !text(insight.headline(), 120) || !text(insight.meaning(), 180)
+                        || !text(insight.nextStep(), 160) || insight.totalDays() != days
+                        || insight.foodRecordedDays() < 0 || insight.foodRecordedDays() > days
+                        || insight.exerciseRecordedDays() < 0 || insight.exerciseRecordedDays() > days
+                        || insight.evidence().isEmpty() || insight.evidence().size() > 2
+                        || insight.evidence().stream().anyMatch(value -> !text(value, 180))
+                        || new java.util.HashSet<>(insight.evidence()).size() != insight.evidence().size()
+                        || insight.detailNotes().size() > 4
+                        || new java.util.HashSet<>(insight.detailNotes()).size() != insight.detailNotes().size()
+                        || insight.detailNotes().stream().anyMatch(value -> !text(value, 180))
+                        || block.consumed() != null || block.targets() != null
+                        || !block.points().isEmpty() || !block.meals().isEmpty()
+                        || !block.workouts().isEmpty() || !block.analysisOptions().isEmpty()) return false;
+            } else if (block.insight() != null) return false;
             if (block.points().size() > 31 || block.meals().size() > 3) return false;
             LocalDate previous = null;
             for (EnergyPoint point : block.points()) {

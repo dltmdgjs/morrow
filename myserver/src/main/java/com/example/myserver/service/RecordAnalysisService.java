@@ -5,9 +5,17 @@ import com.example.myserver.dto.ai.AiHealthContext;
 import com.example.myserver.dto.chat.tool.RecordAnalysisToolResult;
 import com.example.myserver.dto.chat.tool.RecordAnalysisToolResult.Day;
 import com.example.myserver.dto.chat.tool.RecordAnalysisToolResult.Totals;
+import com.example.myserver.dto.chat.tool.RecordAnalysisToolResult.AnalysisContext;
+import com.example.myserver.dto.chat.tool.RecordAnalysisToolResult.FoodObservation;
+import com.example.myserver.dto.chat.tool.RecordAnalysisToolResult.ExerciseObservation;
+import com.example.myserver.dto.chat.tool.RecordAnalysisToolResult.MealSummary;
+import com.example.myserver.dto.chat.tool.RecordAnalysisToolResult.Comparison;
+import com.example.myserver.dto.chat.tool.RecordAnalysisToolResult.WeightContext;
 import com.example.myserver.repository.ExerciseRecordRepository;
 import com.example.myserver.repository.FoodRecordRepository;
+import com.example.myserver.repository.WeightRecordRepository;
 import java.math.BigDecimal;
+import java.text.Normalizer;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -16,26 +24,40 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.HashSet;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.transaction.annotation.Transactional;
 
 /** Full SQL aggregates for a server-selected calendar period, with at most 31 dated points. */
 @Service
 public class RecordAnalysisService {
     private static final int MAX_DAYS = 31;
+    private static final int FOOD_EXAMPLES = 40;
+    private static final int EXERCISE_EXAMPLES = 20;
     private final MemberService members;
     private final FoodRecordRepository foods;
     private final ExerciseRecordRepository exercises;
     private final Clock clock;
+    private final WeightRecordRepository weights;
 
+    /** Aggregate-only constructor retained for older fixtures; production uses the injected form. */
     public RecordAnalysisService(MemberService members, FoodRecordRepository foods,
             ExerciseRecordRepository exercises, Clock clock) {
+        this(members, foods, exercises, null, clock);
+    }
+
+    @Autowired
+    public RecordAnalysisService(MemberService members, FoodRecordRepository foods,
+            ExerciseRecordRepository exercises, WeightRecordRepository weights, Clock clock) {
         this.members = members;
         this.foods = foods;
         this.exercises = exercises;
         this.clock = clock;
+        this.weights = weights;
     }
 
     @Transactional(readOnly = true)
@@ -47,12 +69,33 @@ public class RecordAnalysisService {
         if (endDate.isAfter(today)) throw new IllegalArgumentException("미래 날짜는 분석할 수 없습니다.");
         long totalDays = ChronoUnit.DAYS.between(startDate, endDate) + 1;
         if (totalDays > MAX_DAYS) throw new IllegalArgumentException("기록 분석 기간은 최대 31일입니다.");
+        final LocalDate previousStart;
+        final LocalDate previousEnd;
+        try { previousStart = startDate.minusDays(totalDays); previousEnd = startDate.minusDays(1); }
+        catch (java.time.DateTimeException invalid) { throw new IllegalArgumentException("비교할 이전 기간이 올바르지 않습니다.", invalid); }
         Member member = members.require(memberId);
+        List<Day> days = days(memberId, startDate, endDate, (int) totalDays);
+        Totals totals = totals(days);
+        List<Day> previous = days(memberId, previousStart, previousEnd, (int) totalDays);
+        WeightContext weight = weight(memberId, member, endDate);
+        var foodExamples = foodExamples(memberId, startDate, endDate, totals.foodRecordCount());
+        var exerciseExamples = exerciseExamples(memberId, startDate, endDate, totals.exerciseRecordCount());
+        AnalysisContext context = new AnalysisContext(foodExamples,
+                totals.foodRecordCount(), totals.foodRecordCount() > foodExamples.size(),
+                exerciseExamples, totals.exerciseRecordCount(), totals.exerciseRecordCount() > exerciseExamples.size(),
+                meals(memberId, startDate, endDate, (int) totalDays),
+                new Comparison(previousStart, previousEnd, (int) totalDays, totals(previous)), weight);
+        // A failed contextual query must fail this read as a whole, never fabricate absence.
+        BigDecimal periodWeight = weight.recordedDate() != null && !weight.recordedDate().isBefore(startDate) ? weight.currentWeight() : null;
+        return new RecordAnalysisToolResult(startDate, endDate, (int) totalDays, profile(member, periodWeight), days, totals, context);
+    }
+
+    private List<Day> days(Long memberId, LocalDate startDate, LocalDate endDate, int totalDays) {
         var foodRows = index(foods.aggregateAnalysisDays(memberId, startDate, endDate),
                 FoodRecordRepository.RecordAnalysisDailyTotals::getDate, startDate, endDate);
         var exerciseRows = index(exercises.aggregateAnalysisDays(memberId, startDate, endDate),
                 ExerciseRecordRepository.RecordAnalysisDailyTotals::getDate, startDate, endDate);
-        List<Day> days = new ArrayList<>((int) totalDays);
+        List<Day> days = new ArrayList<>(totalDays);
         for (LocalDate date = startDate; !date.isAfter(endDate); date = date.plusDays(1)) {
             var food = foodRows.get(date);
             var exercise = exerciseRows.get(date);
@@ -67,9 +110,13 @@ public class RecordAnalysisService {
                     exercise == null ? null : complete(exercise.getMinutes(), exercise.getMinutesCount(), exerciseCount),
                     exercise == null ? null : complete(exercise.getCaloriesBurned(), exercise.getCaloriesBurnedCount(), exerciseCount)));
         }
+        return List.copyOf(days);
+    }
+
+    private static Totals totals(List<Day> days) {
         Predicate<Day> foodRecorded = day -> day.foodRecordCount() > 0;
         Predicate<Day> exerciseRecorded = day -> day.exerciseRecordCount() > 0;
-        var totals = new Totals(
+        return new Totals(
                 count(days, Day::foodRecordCount), count(days, Day::exerciseRecordCount),
                 sumLong(days, foodRecorded, Day::consumedCalories),
                 sumDecimal(days, foodRecorded, Day::carbohydrate),
@@ -79,19 +126,95 @@ public class RecordAnalysisService {
                 sumLong(days, exerciseRecorded, Day::burnedCalories),
                 (int) days.stream().filter(foodRecorded).count(),
                 (int) days.stream().filter(exerciseRecorded).count());
-        return new RecordAnalysisToolResult(startDate, endDate, (int) totalDays, profile(member), days, totals);
     }
 
-    private static AiHealthContext.ProfileContext profile(Member member) {
+    private static AiHealthContext.ProfileContext profile(Member member, BigDecimal currentWeight) {
         boolean completed = member.isProfileCompleted();
         BigDecimal goalWeight = member.getGoalWeight();
         Integer calorieGoal = member.getDailyCalorieGoal();
         return new AiHealthContext.ProfileContext(completed,
                 completed ? member.getGender() : null, completed ? member.getAge() : null,
-                completed ? member.getHeight() : null, null,
+                completed ? member.getHeight() : null, currentWeight,
                 completed && goalWeight != null && goalWeight.signum() > 0 ? goalWeight : null,
                 completed && calorieGoal != null && calorieGoal > 0 ? calorieGoal : null,
                 completed ? member.getActivityLevel() : null);
+    }
+
+    private List<FoodObservation> foodExamples(Long memberId, LocalDate start, LocalDate end, long total) {
+        var rows = foods.findDiningObservations(memberId, start, end, PageRequest.of(0, FOOD_EXAMPLES));
+        if (rows.size() > FOOD_EXAMPLES || rows.size() > total) throw new IllegalStateException("식사 관찰 건수가 올바르지 않습니다.");
+        List<FoodObservation> result = new ArrayList<>(rows.size());
+        for (var row : rows) {
+            if (row == null || row.getMealType() == null) throw new IllegalStateException("식사 관찰이 올바르지 않습니다.");
+            dateInRange(row.getDate(), start, end);
+            result.add(new FoodObservation(row.getDate(), row.getMealType().name(), name(row.getFoodName())));
+        }
+        return result;
+    }
+
+    private List<ExerciseObservation> exerciseExamples(Long memberId, LocalDate start, LocalDate end, long total) {
+        var rows = exercises.findDiningObservations(memberId, start, end, PageRequest.of(0, EXERCISE_EXAMPLES));
+        if (rows.size() > EXERCISE_EXAMPLES || rows.size() > total) throw new IllegalStateException("운동 관찰 건수가 올바르지 않습니다.");
+        List<ExerciseObservation> result = new ArrayList<>(rows.size());
+        for (var row : rows) {
+            if (row == null) throw new IllegalStateException("운동 관찰이 올바르지 않습니다.");
+            dateInRange(row.getDate(), start, end);
+            nonnegative(row.getDurationMinutes()); nonnegative(row.getCaloriesBurned());
+            result.add(new ExerciseObservation(row.getDate(), name(row.getExerciseName()),
+                    row.getCategory() == null ? null : row.getCategory().name(), row.getDurationMinutes(), row.getCaloriesBurned()));
+        }
+        return result;
+    }
+
+    private List<MealSummary> meals(Long memberId, LocalDate start, LocalDate end, int days) {
+        var rows = foods.aggregateAnalysisMeals(memberId, start, end);
+        if (rows.size() > 4) throw new IllegalStateException("끼니 집계가 올바르지 않습니다.");
+        var seen = new HashSet<String>(); List<MealSummary> result = new ArrayList<>(rows.size());
+        for (var row : rows) {
+            if (row == null || row.getMealType() == null || !seen.add(row.getMealType().name())
+                    || row.getRecordedDays() < 1 || row.getRecordedDays() > days)
+                throw new IllegalStateException("끼니 집계가 올바르지 않습니다.");
+            long count = positiveCount(row.getRecordCount());
+            if (row.getRecordedDays() > count) throw new IllegalStateException("끼니 기록일이 올바르지 않습니다.");
+            result.add(new MealSummary(row.getMealType().name(), Math.toIntExact(row.getRecordedDays()), count,
+                    complete(row.getCalories(), row.getCaloriesCount(), count),
+                    complete(row.getCarbohydrate(), row.getCarbohydrateCount(), count),
+                    complete(row.getProtein(), row.getProteinCount(), count),
+                    complete(row.getFat(), row.getFatCount(), count)));
+        }
+        return result;
+    }
+
+    private WeightContext weight(Long memberId, Member member, LocalDate end) {
+        if (weights == null) return new WeightContext(null, null, "UNKNOWN");
+        var found = weights.findFirstByMemberIdAndDateLessThanEqualOrderByDateDesc(memberId, end);
+        if (found.isEmpty()) return new WeightContext(null, null, "UNKNOWN");
+        var record = found.get();
+        if (record.getDate() == null || record.getDate().isAfter(end) || record.getWeight() == null
+                || record.getWeight().signum() <= 0 || record.getMember() == null
+                || !memberId.equals(record.getMember().getId())) throw new IllegalStateException("체중 관찰이 올바르지 않습니다.");
+        BigDecimal goal = member.isProfileCompleted() ? member.getGoalWeight() : null;
+        String direction = goal == null || goal.signum() <= 0 ? "UNKNOWN"
+                : goal.compareTo(record.getWeight()) < 0 ? "LOSS" : goal.compareTo(record.getWeight()) > 0 ? "GAIN" : "MAINTAIN";
+        return new WeightContext(record.getWeight(), record.getDate(), direction);
+    }
+
+    private static String name(String raw) {
+        if (raw == null) throw new IllegalStateException("기록명이 올바르지 않습니다.");
+        String normalized = Normalizer.normalize(raw, Normalizer.Form.NFC)
+                .replaceAll("[\\p{Cntrl}\\p{Cf}]", " ").replaceAll("\\s+", " ").strip();
+        if (normalized.isEmpty()) throw new IllegalStateException("기록명이 올바르지 않습니다.");
+        if (normalized.length() <= 80) return normalized;
+        int limit = Character.isHighSurrogate(normalized.charAt(79)) ? 79 : 80;
+        return normalized.substring(0, limit);
+    }
+
+    private static void dateInRange(LocalDate date, LocalDate start, LocalDate end) {
+        if (date == null || date.isBefore(start) || date.isAfter(end)) throw new IllegalStateException("관찰 날짜가 올바르지 않습니다.");
+    }
+
+    private static void nonnegative(Number value) {
+        if (value != null && new BigDecimal(value.toString()).signum() < 0) throw new IllegalStateException("기록 수치가 올바르지 않습니다.");
     }
 
     private static <T> Map<LocalDate, T> index(List<T> rows, Function<T, LocalDate> dateOf,
@@ -113,7 +236,10 @@ public class RecordAnalysisService {
     private static <T> T complete(T sum, long presentCount, long recordCount) {
         if (presentCount < 0 || presentCount > recordCount)
             throw new IllegalStateException("기록 집계 결과의 측정 건수가 올바르지 않습니다.");
-        return presentCount == recordCount ? sum : null;
+        if (presentCount != recordCount) return null;
+        if (sum == null) throw new IllegalStateException("기록 집계 결과의 측정값이 올바르지 않습니다.");
+        if (sum instanceof Number number) nonnegative(number);
+        return sum;
     }
 
     private static long count(List<Day> days, Function<Day, Long> value) {

@@ -9,6 +9,7 @@ import com.example.myserver.repository.*;
 import com.example.myserver.service.*;
 import com.example.myserver.service.chatguard.*;
 import com.example.myserver.knowledge.HealthKnowledgeRetriever;
+import com.example.myserver.exception.AiChatProviderUnavailableException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -55,7 +56,13 @@ class RecordAnalysisChatIntegrationTest {
     @BeforeEach void setup() {
         when(clock.instant()).thenReturn(Instant.parse("2026-10-31T03:00:00Z"));
         when(clock.getZone()).thenReturn(ZoneId.of("Asia/Seoul"));
-        when(conversation.generateRecordAnalysis(anyString(), anyList(), any(), any())).thenReturn("선택한 기간의 식사와 운동 기록을 함께 확인했어요.");
+        when(conversation.generateRecordAnalysis(anyString(), anyList(), any(), any())).thenAnswer(invocation -> {
+            JsonNode envelope = json.readTree(invocation.getArgument(0, String.class));
+            return new RecordAnalysisNarrative("기록한 식사와 운동을 함께 살펴봤어요.",
+                    "남긴 기록에서 다음 선택에 참고할 내용을 골랐어요.",
+                    List.of(envelope.path("approvedEvidence").get(0).path("id").asText()),
+                    "다음 식사는 기록했던 음식 구성을 살펴보고 메뉴를 골라보세요.").toJson();
+        });
         when(classifier.classify(any())).thenReturn(new StructuredScopeClassifier.Classification(ChatScope.OUT_OF_SCOPE, 0, true));
     }
 
@@ -97,7 +104,8 @@ class RecordAnalysisChatIntegrationTest {
 
         var captured = org.mockito.ArgumentCaptor.forClass(String.class);
         verify(conversation).generateRecordAnalysis(captured.capture(), anyList(), any(), any());
-        JsonNode data = json.readTree(captured.getValue());
+        JsonNode envelope = json.readTree(captured.getValue());
+        JsonNode data = envelope.path("record");
         assertThat(data.path("startDate").asText()).isEqualTo("2026-10-01");
         assertThat(data.path("endDate").asText()).isEqualTo("2026-10-31");
         assertThat(data.path("totals").path("foodRecordCount").asLong()).isEqualTo(248);
@@ -105,7 +113,27 @@ class RecordAnalysisChatIntegrationTest {
         assertThat(data.path("totals").path("consumedCalories").asLong()).isEqualTo(24800);
         assertThat(data.path("totals").path("burnedCalories").asLong()).isEqualTo(4960);
         assertThat(data.path("days")).hasSize(31);
-        assertThat(data.toString()).doesNotContain("rawRows", "records", "foodName", "exerciseName", "model");
+        assertThat(data.toString()).doesNotContain("rawRows", "\"records\"", "\"memberId\"", "\"email\"", "\"password\"", "model");
+        assertThat(envelope.path("approvedEvidence").size()).isBetween(1, 24);
+        assertThat(envelope.path("sparse").asBoolean()).isFalse();
+        JsonNode context = data.path("context");
+        assertThat(context.path("foodObservationCount").asLong()).isEqualTo(248);
+        assertThat(context.path("exerciseObservationCount").asLong()).isEqualTo(248);
+        assertThat(context.path("foodObservations")).hasSize(40);
+        assertThat(context.path("exerciseObservations")).hasSize(20);
+        assertThat(context.path("foodObservationsTruncated").asBoolean()).isTrue();
+        assertThat(context.path("exerciseObservationsTruncated").asBoolean()).isTrue();
+        assertThat(context.path("foodObservations").get(0).path("name").asText()).isEqualTo("범위검증식사");
+        assertThat(context.path("foodObservations").get(0).path("mealType").asText()).isEqualTo("LUNCH");
+        assertThat(context.path("exerciseObservations").get(0).path("name").asText()).isEqualTo("범위검증운동");
+        assertThat(captured.getValue().length()).isLessThanOrEqualTo(32_000);
+        JsonNode insight = block(sent, "RECORD_INSIGHT").path("insight");
+        assertThat(insight.path("headline").asText()).isEqualTo("기록한 식사와 운동을 함께 살펴봤어요.");
+        assertThat(insight.path("meaning").asText()).isEqualTo("남긴 기록에서 다음 선택에 참고할 내용을 골랐어요.");
+        assertThat(insight.path("nextStep").asText()).isEqualTo("다음 식사는 기록했던 음식 구성을 살펴보고 메뉴를 골라보세요.");
+        assertThat(insight.path("evidence").get(0).asText())
+                .isEqualTo(envelope.path("approvedEvidence").get(0).path("text").asText());
+        assertThat(insight.path("totalDays").asInt()).isEqualTo(31);
         JsonNode trend = block(sent, "ENERGY_TREND");
         assertThat(trend.path("points")).hasSize(31);
         assertThat(trend.path("points").get(30).path("date").asText()).isEqualTo("2026-10-31");
@@ -135,7 +163,8 @@ class RecordAnalysisChatIntegrationTest {
     @Test void emptyAndOneSidedRecordsDoNotBecomeObservedZeroOrInactivity() throws Exception {
         Member empty = member();
         JsonNode absent = send(empty, create(empty), "주간 기록 분석해줘", UUID.randomUUID().toString(), 201);
-        assertThat(absent.path("assistantMessage").path("content").asText()).contains("2026-10-26~2026-10-31", "실제 식사나 운동 여부");
+        assertThat(absent.path("assistantMessage").path("content").asText()).contains("2026-10-26~2026-10-31", "식사 0/6일", "운동 0/6일", "분석할 기록이 없어요");
+        assertThat(block(absent, "RECORD_INSIGHT").path("insight").path("detailNotes").toString()).contains("미기록", "결식");
         assertThat(block(absent, "ENERGY_TREND").path("points").get(5).path("consumedCalories").isNull()).isTrue();
         verify(conversation, never()).generateRecordAnalysis(anyString(), anyList(), any(), any());
         Member foodOnly = member(); foods.saveAndFlush(food(foodOnly, TODAY, 0));
@@ -144,7 +173,9 @@ class RecordAnalysisChatIntegrationTest {
         assertThat(daily.path("consumed").path("calories").asDouble()).isZero();
         var captured = org.mockito.ArgumentCaptor.forClass(String.class);
         verify(conversation).generateRecordAnalysis(captured.capture(), anyList(), any(), any());
-        assertThat(json.readTree(captured.getValue()).path("totals").path("burnedCalories").isNull()).isTrue();
+        assertThat(json.readTree(captured.getValue()).path("record").path("totals").path("burnedCalories").isNull()).isTrue();
+        assertThat(block(oneSide, "RECORD_INSIGHT").path("insight").path("foodRecordedDays").asInt()).isEqualTo(1);
+        assertThat(block(oneSide, "RECORD_INSIGHT").path("insight").path("exerciseRecordedDays").asInt()).isZero();
     }
 
     @Test void invalidDatesAndScopeRejectionsCannotTriggerPrivateReadAndForeignMemberIsForbidden() throws Exception {
@@ -179,12 +210,58 @@ class RecordAnalysisChatIntegrationTest {
         String key = UUID.randomUUID().toString(); Sink selected = new Sink();
         streaming.send(owner.getId(), new ChatMessageRequest(prompt, key), selected);
         assertThat(selected.closed.await(15, TimeUnit.SECONDS)).isTrue(); assertThat(selected.failed).isNull();
-        assertThat(selected.completed.assistantMessage().presentation().blocks().get(0).consumed().calories()).isEqualTo(500d);
+        assertThat(selected.completed.assistantMessage().presentation().blocks().stream()
+                .filter(block -> block.type().equals("NUTRIENT_PROGRESS")).findFirst().orElseThrow().consumed().calories()).isEqualTo(500d);
+        assertThat(selected.completed.assistantMessage().presentation().blocks().get(0).type()).isEqualTo("RECORD_INSIGHT");
         Sink same = new Sink(); streaming.send(owner.getId(), new ChatMessageRequest(prompt, key), same);
         assertThat(same.closed.await(15, TimeUnit.SECONDS)).isTrue();
         assertThat(same.completed.assistantMessage()).isEqualTo(selected.completed.assistantMessage());
         verify(analysis, times(1)).get(owner.getId(), TODAY, TODAY);
         verify(conversation, times(1)).generateRecordAnalysis(anyString(), anyList(), any(), any());
+    }
+
+    @Test void unavailableProviderStillReturnsVerifiedInsightAndChartsWithoutRetryOrHealthMutation() throws Exception {
+        doThrow(new AiChatProviderUnavailableException()).when(conversation)
+                .generateRecordAnalysis(anyString(), anyList(), any(), any());
+        Member owner = member(); long room = create(owner); String key = UUID.randomUUID().toString();
+        FoodRecord meal = foods.saveAndFlush(food(owner, TODAY, 500));
+        ExerciseRecord exercise = exercises.saveAndFlush(exercise(owner, TODAY, 30, 100));
+        JsonNode sent = send(owner, room, RecordAnalysisPlanner.prompt(TODAY, TODAY), key, 201);
+        assertFallbackIsVerifiedAndPreservesRows(sent, owner, meal, exercise);
+        assertThat(send(owner, room, RecordAnalysisPlanner.prompt(TODAY, TODAY), key, 200)).isEqualTo(sent);
+        verify(conversation, times(1)).generateRecordAnalysis(anyString(), anyList(), any(), any());
+        verifyNoInteractions(grounded, knowledge);
+    }
+
+    @Test void invalidNarrativeUsesOneFallbackRatherThanPublishingUnknownEvidenceOrRetrying() throws Exception {
+        doReturn(new RecordAnalysisNarrative("의심스러운 답변이에요.", "알 수 없는 근거를 골랐어요.", List.of("UNKNOWN"), "다음 식사를 골라보세요.").toJson())
+                .when(conversation).generateRecordAnalysis(anyString(), anyList(), any(), any());
+        Member owner = member(); long room = create(owner);
+        FoodRecord meal = foods.saveAndFlush(food(owner, TODAY, 500));
+        ExerciseRecord exercise = exercises.saveAndFlush(exercise(owner, TODAY, 30, 100));
+        JsonNode sent = send(owner, room, RecordAnalysisPlanner.prompt(TODAY, TODAY), UUID.randomUUID().toString(), 201);
+        assertFallbackIsVerifiedAndPreservesRows(sent, owner, meal, exercise);
+        assertThat(sent.toString()).doesNotContain("의심스러운", "UNKNOWN", "알 수 없는 근거");
+        verify(conversation, times(1)).generateRecordAnalysis(anyString(), anyList(), any(), any());
+    }
+
+    private void assertFallbackIsVerifiedAndPreservesRows(JsonNode sent, Member owner, FoodRecord meal, ExerciseRecord exercise) {
+        assertThat(sent.path("assistantMessage").path("content").asText()).doesNotContain("UNAVAILABLE", "VALIDATION");
+        JsonNode insight = block(sent, "RECORD_INSIGHT").path("insight");
+        assertThat(insight.path("headline").asText()).isEqualTo("기록한 식사와 운동을 함께 살펴봤어요.");
+        assertThat(insight.path("foodRecordedDays").asInt()).isEqualTo(1);
+        assertThat(insight.path("exerciseRecordedDays").asInt()).isEqualTo(1);
+        assertThat(block(sent, "NUTRIENT_PROGRESS").path("consumed").path("calories").asDouble()).isEqualTo(500d);
+        assertThat(foods.findByMemberIdAndDateBetweenOrderByDateAscIdAsc(owner.getId(), TODAY, TODAY))
+                .singleElement().satisfies(row -> {
+                    assertThat(row.getId()).isEqualTo(meal.getId()); assertThat(row.getCalories()).isEqualTo(500);
+                    assertThat(row.getFoodName()).isEqualTo("범위검증식사");
+                });
+        assertThat(exercises.findByMemberIdAndDateBetweenOrderByDateAscIdAsc(owner.getId(), TODAY, TODAY))
+                .singleElement().satisfies(row -> {
+                    assertThat(row.getId()).isEqualTo(exercise.getId()); assertThat(row.getDuration()).isEqualTo(30);
+                    assertThat(row.getCaloriesBurned()).isEqualTo(100); assertThat(row.getExerciseName()).isEqualTo("범위검증운동");
+                });
     }
 
     private static final class Sink implements AiChatStreamEventSink {

@@ -9,6 +9,7 @@ import android.text.Layout;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import androidx.core.view.ViewCompat;
 import com.daniel.health.morrow.data.ChatPresentation;
 import com.daniel.health.morrow.data.ChatPresentation.Block;
 import com.daniel.health.morrow.data.ChatPresentation.AnalysisOption;
@@ -33,6 +34,9 @@ public final class ChatPresentationView extends LinearLayout {
     private final List<View> analysisChoices = new ArrayList<>();
     private final List<View> workoutActions = new ArrayList<>();
     private boolean analysisEnabled;
+    private LinearLayout insightDetails;
+    private ActionButton insightDetailsToggle;
+    private Consumer<Boolean> insightDetailsListener;
     public ChatPresentationView(Context context, ChatPresentation presentation, Consumer<Meal> recordMeal) {
         this(context, presentation, recordMeal, null);
     }
@@ -45,7 +49,15 @@ public final class ChatPresentationView extends LinearLayout {
         super(context); setTag(TAG); setOrientation(VERTICAL);
         analysisEnabled = analyzeRecords != null;
         if (presentation == null) return;
+        boolean conciseAnalysis = presentation.hasRecordInsight();
+        LinearLayout analysisDetails = column(context);
+        analysisDetails.setTag("chat-insight-details"); analysisDetails.setVisibility(GONE);
+        ChatPresentation.RecordInsight insight = null;
+        if (conciseAnalysis) for (Block block : presentation.blocks) if (block.type == ChatPresentation.Type.RECORD_INSIGHT) {
+            insight = block.insight; add(this, insight(context, block), 0); break;
+        }
         for (Block block : presentation.blocks) {
+            if (block.type == ChatPresentation.Type.RECORD_INSIGHT) continue;
             LinearLayout card = column(context);
             card.setTag("chat-block-" + block.type.name());
             card.setPadding(dp(context, 14), dp(context, 14), dp(context, 14), dp(context, 14));
@@ -61,9 +73,63 @@ public final class ChatPresentationView extends LinearLayout {
             else if (block.type == ChatPresentation.Type.MEAL_OPTIONS) meals(card, block, recordMeal);
             else if (block.type == ChatPresentation.Type.WORKOUT_OPTIONS) workouts(card, block, createWorkout);
             else analysis(card, block, analyzeRecords);
-            add(this, card, getChildCount() == 0 ? 0 : 10);
+            boolean numeric = block.type == ChatPresentation.Type.NUTRIENT_PROGRESS || block.type == ChatPresentation.Type.ENERGY_TREND;
+            LinearLayout destination = conciseAnalysis && numeric ? analysisDetails : this;
+            add(destination, card, destination.getChildCount() == 0 ? 0 : 10);
+        }
+        if (insight != null) {
+            for (int index = 0; index < insight.detailNotes.size(); index++) {
+                TextView note = text(context, "• " + insight.detailNotes.get(index), 11, MUTED, false);
+                note.setTag("chat-insight-note-" + index); add(analysisDetails, note, 8);
+            }
+            if (analysisDetails.getChildCount() > 0) {
+                ActionButton toggle = button(context, "수치·계산 보기", false, () -> {});
+                toggle.setTag("chat-insight-details-toggle");
+                insightDetails = analysisDetails; insightDetailsToggle = toggle;
+                ViewCompat.setStateDescription(toggle, "접힘");
+                toggle.setOnClickListener(unused -> {
+                    boolean expanded = analysisDetails.getVisibility() != VISIBLE;
+                    setInsightDetailsExpanded(expanded);
+                    if (insightDetailsListener != null) insightDetailsListener.accept(expanded);
+                });
+                add(this, toggle, 6); add(this, analysisDetails, 6);
+            }
         }
     }
+    private LinearLayout insight(Context context, Block block) {
+        ChatPresentation.RecordInsight value = block.insight;
+        LinearLayout card = column(context); card.setTag("chat-block-RECORD_INSIGHT");
+        card.setPadding(dp(context, 14), dp(context, 14), dp(context, 14), dp(context, 14));
+        card.setBackground(round(context, WHITE, 18, LINE));
+        TextView label = text(context, block.title.isEmpty() ? "이번 기록의 핵심" : block.title, 12, MUTED, true);
+        add(card, label, 0);
+        add(card, text(context, dates(block), 10, MUTED, false), 5);
+        TextView headline = text(context, value.headline, 18, INK, true); headline.setTag("chat-insight-headline");
+        ViewCompat.setAccessibilityHeading(headline, true); add(card, headline, 10);
+        TextView meaning = text(context, value.meaning, 13, INK, false); meaning.setTag("chat-insight-meaning"); add(card, meaning, 9);
+        TextView coverage = text(context, "식사 " + value.foodRecordedDays + "/" + value.totalDays + "일 · 운동 "
+                + value.exerciseRecordedDays + "/" + value.totalDays + "일", 10, MUTED, false);
+        coverage.setTag("chat-insight-coverage");
+        coverage.setContentDescription(dates(block) + ", 앱 기록 범위, " + coverage.getText()); add(card, coverage, 9);
+        TextView evidenceLabel = text(context, "내 기록에서 확인한 근거", 11, MUTED, true); add(card, evidenceLabel, 16);
+        LinearLayout evidence = column(context); evidence.setTag("chat-insight-evidence");
+        for (String item : value.evidence) add(evidence, text(context, "• " + item, 12, INK, false), 6);
+        add(card, evidence, 0);
+        LinearLayout next = column(context); next.setPadding(dp(context, 12), dp(context, 12), dp(context, 12), dp(context, 12));
+        next.setBackground(round(context, 0xFFF0F3FF, 12, 0));
+        add(next, text(context, "다음 행동", 11, BLUE, true), 0);
+        TextView action = text(context, value.nextStep, 13, INK, true); action.setTag("chat-insight-next-step"); add(next, action, 6);
+        add(card, next, 16); return card;
+    }
+    /** Restore per-message UI state without treating restoration as another user action. */
+    public void setInsightDetailsExpanded(boolean expanded) {
+        if (insightDetails == null || insightDetailsToggle == null) return;
+        insightDetails.setVisibility(expanded ? VISIBLE : GONE);
+        insightDetailsToggle.setText(expanded ? "수치·계산 접기" : "수치·계산 보기");
+        ViewCompat.setStateDescription(insightDetailsToggle, expanded ? "펼쳐짐" : "접힘");
+    }
+    public boolean isInsightDetailsExpanded() { return insightDetails != null && insightDetails.getVisibility() == VISIBLE; }
+    public void setInsightDetailsListener(Consumer<Boolean> listener) { insightDetailsListener = listener; }
     /** The owner synchronizes these controls with its current room's sending/pending state. */
     public void setAnalysisEnabled(boolean enabled) {
         analysisEnabled = enabled;

@@ -93,17 +93,28 @@ public class AiCoachGuardedGenerator implements AiChatGenerator, AiChatStreaming
                 audit.increment("healthToolCalls"); audit.healthTool("getRecordAnalysis");
                 audit.timing("healthToolsMs", System.nanoTime() - started);
                 String json;
+                var evidence = new RecordAnalysisEvidence(data);
                 try { json = mapper.writeValueAsString(data); }
                 catch (java.io.IOException invalid) { throw new com.example.myserver.exception.AiChatGenerationException(); }
                 if (prepared.presentationAttempt() != null) prepared.presentationAttempt().accept("getRecordAnalysis", json);
-                if (data.totals().foodRecordCount() == 0 && data.totals().exerciseRecordCount() == 0) {
-                    outcome = "RECORD_ANALYSIS_NO_OBSERVATIONS";
-                    return analysis.startDate() + "~" + analysis.endDate()
-                            + " 기간에 저장된 식사·운동 기록이 없어요. 앱에 기록이 없다는 뜻이며, 실제 식사나 운동 여부를 뜻하지는 않아요.";
+                var insight = evidence.fallback();
+                boolean observed = data.totals().foodRecordCount() > 0 || data.totals().exerciseRecordCount() > 0;
+                outcome = observed ? "RECORD_ANALYSIS_FALLBACK" : "RECORD_ANALYSIS_NO_OBSERVATIONS";
+                if (observed) {
+                    try {
+                        String envelope = mapper.writeValueAsString(evidence.input());
+                        String generated = conversation.generateRecordAnalysis(envelope, history, prepared.chat(), audit);
+                        insight = evidence.insight(RecordAnalysisNarrative.parse(generated, evidence.ids(), evidence.sparse()));
+                        outcome = "RECORD_ANALYSIS_VALIDATED";
+                    } catch (com.example.myserver.exception.AiChatGenerationException
+                            | com.example.myserver.exception.AiChatProviderUnavailableException
+                            | IllegalArgumentException | java.io.IOException invalidNarrative) {
+                        // Keep confirmed charts/facts usable without a second provider call or invented prose.
+                        audit.increment("recordAnalysisFallbacks");
+                    }
                 }
-                String result = conversation.generateRecordAnalysis(json, history, prepared.chat(), audit);
-                outcome = "RECORD_ANALYSIS_VALIDATED";
-                return result;
+                if (prepared.presentationAttempt() != null) prepared.presentationAttempt().showRecordInsight(insight);
+                return RecordAnalysisEvidence.text(insight, data);
             }
             if (prepared.fixedResponse()) { outcome = "SCOPE_FIXED"; return prepared.scope().fixedResponse(); }
             boolean personal = prepared.chat().needsHealthTools();

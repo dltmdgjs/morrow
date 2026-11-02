@@ -57,6 +57,7 @@ public final class LiveActivity extends AppCompatActivity {
     private final ChatScrollPolicy chatScrollPolicy=new ChatScrollPolicy();
     // Keep native media views through harmless data re-renders, never across chat sessions.
     private final Map<Long,CachedCoachAnswer> coachAnswers=new HashMap<>();
+    private final Map<Long,Boolean> analysisDetailsExpanded=new HashMap<>();
     private int coachAnswerSession=-1;
     private ChatScrollBinding chatScroll;
     private boolean started,networkRegistered;
@@ -431,12 +432,14 @@ public final class LiveActivity extends AppCompatActivity {
             if(!visual.blocks.isEmpty()){
                 int session=state.chatSession();Long room=state.roomId;
                 ChatPresentationView graphics=new ChatPresentationView(this,visual,this::prepareMealRecord,option->{if(state.chatOpen && state.chatSession()==session && room!=null && room.equals(state.roomId))sendChat(option.prompt);},block->{if(state.chatOpen && state.chatSession()==session && room!=null && room.equals(state.roomId))confirmWorkoutPlan(assistantId,block,session,room);});
+                graphics.setInsightDetailsExpanded(Boolean.TRUE.equals(analysisDetailsExpanded.get(assistantId)));
+                graphics.setInsightDetailsListener(expanded->{if(state.chatOpen && state.chatSession()==session)analysisDetailsExpanded.put(assistantId,expanded);});
                 graphics.setAnalysisEnabled(state.chatOpen && !state.chatSending && !state.chatLoading && state.pendingUserId==null && !state.creatingRoom);
                 graphics.setWorkoutEnabled(state.chatOpen && !state.workoutBusy && !state.chatSending && !state.chatLoading && state.pendingUserId==null && !state.creatingRoom,state.hasWorkoutPlan(assistantId));
                 add(wrap,graphics,10);
                 if(state.workoutErrorSourceMessageId==assistantId && !state.workoutError.isEmpty())add(wrap,t(state.workoutError,12,0xff9B4033,false),10);
             }
-            add(wrap,coachAnswer(assistantId,str(message,"content")),7);
+            if(!visual.hasRecordInsight())add(wrap,coachAnswer(assistantId,str(message,"content")),7);
         }add(page,wrap,16);
             if(user && "FAILED".equals(str(message,"responseStatus")))add(page,link("답변 다시 요청",()->state.retryChat(id(message))),6);}
         if(state.chatLoading || state.chatSending || state.pendingUserId!=null){LinearLayout busy=card(SOFT,14);busy.addView(t(state.chatLoading?"대화를 불러오는 중":state.pollPaused?"답변이 지연되고 있습니다.":"답변 작성 중  · · ·",13,BLUE,true));if(state.pendingUserId!=null)add(busy,link("답변 상태 확인",state::resumeChatPolling),4);add(page,busy,16);}
@@ -445,11 +448,12 @@ public final class LiveActivity extends AppCompatActivity {
     }
     private void retainCoachAnswers(boolean chat){
         int session=chat?state.chatSession():-1;
-        if(session!=coachAnswerSession || !chat){coachAnswers.clear();coachAnswerSession=session;}
+        if(session!=coachAnswerSession || !chat){coachAnswers.clear();analysisDetailsExpanded.clear();coachAnswerSession=session;}
         if(!chat)return;
         Set<Long> retained=new HashSet<>();
         for(JsonObject message:state.messages)if("ASSISTANT".equals(str(message,"role")))retained.add(id(message));
         coachAnswers.keySet().retainAll(retained);
+        analysisDetailsExpanded.keySet().retainAll(retained);
     }
     private CoachAnswerView coachAnswer(long messageId,String content){
         ExerciseGuides guides=state.exerciseGuides(messageId);

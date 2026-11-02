@@ -11,16 +11,34 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.TreeMap;
 
 /** Optional, versioned assistant snapshot. Never extracts nutrition from answer prose. */
 public final class ChatPresentation {
     public static final int VERSION = 1;
-    public enum Type { NUTRIENT_PROGRESS, ENERGY_TREND, MEAL_OPTIONS, RECORD_ANALYSIS_OPTIONS, WORKOUT_OPTIONS }
+    private static final Set<String> INSIGHT_FIELDS = Collections.unmodifiableSet(new HashSet<>(java.util.Arrays.asList(
+            "headline", "meaning", "evidence", "nextStep", "totalDays", "foodRecordedDays", "exerciseRecordedDays", "detailNotes")));
+    public enum Type { NUTRIENT_PROGRESS, ENERGY_TREND, MEAL_OPTIONS, RECORD_ANALYSIS_OPTIONS, WORKOUT_OPTIONS, RECORD_INSIGHT }
     public enum AnalysisPeriod { TODAY, WEEK, MONTH }
     public final List<Block> blocks;
     private ChatPresentation(List<Block> blocks) { this.blocks = Collections.unmodifiableList(blocks); }
     public boolean available() { return !blocks.isEmpty(); }
+    public boolean hasRecordInsight() { return blocks.stream().anyMatch(block -> block.type == Type.RECORD_INSIGHT); }
+
+    /** Server-validated, concise analysis. Numbers and caveats remain in optional details. */
+    public static final class RecordInsight {
+        public final String headline, meaning, nextStep;
+        public final List<String> evidence, detailNotes;
+        public final int totalDays, foodRecordedDays, exerciseRecordedDays;
+        private RecordInsight(String headline, String meaning, List<String> evidence, String nextStep,
+                              int totalDays, int foodRecordedDays, int exerciseRecordedDays, List<String> detailNotes) {
+            this.headline = headline; this.meaning = meaning; this.evidence = Collections.unmodifiableList(evidence);
+            this.nextStep = nextStep; this.totalDays = totalDays; this.foodRecordedDays = foodRecordedDays;
+            this.exerciseRecordedDays = exerciseRecordedDays; this.detailNotes = Collections.unmodifiableList(detailNotes);
+        }
+    }
 
     public static final class Nutrition {
         public final BigDecimal calories, carbohydrate, protein, fat;
@@ -100,13 +118,16 @@ public final class ChatPresentation {
         public final List<Meal> meals;
         public final List<AnalysisOption> analysisOptions;
         public final List<Workout> workouts;
+        public final RecordInsight insight;
         private Block(Type type, String title, LocalDate start, LocalDate end, Nutrition consumed,
-                      Nutrition targets, List<Point> points, List<Meal> meals, List<AnalysisOption> options, List<Workout> workouts) {
+                      Nutrition targets, List<Point> points, List<Meal> meals, List<AnalysisOption> options, List<Workout> workouts,
+                      RecordInsight insight) {
             this.type = type; this.title = title; startDate = start; endDate = end;
             this.consumed = consumed; this.targets = targets;
             this.points = Collections.unmodifiableList(points); this.meals = Collections.unmodifiableList(meals);
             analysisOptions = Collections.unmodifiableList(options);
             this.workouts = Collections.unmodifiableList(workouts);
+            this.insight = insight;
         }
     }
 
@@ -120,7 +141,11 @@ public final class ChatPresentation {
             if (!element.isJsonObject()) continue;
             try {
                 Block block = block(element.getAsJsonObject());
-                if (block != null) blocks.add(block);
+                if (block != null) {
+                    if (block.type == Type.RECORD_INSIGHT && blocks.stream().anyMatch(old -> old.type == Type.RECORD_INSIGHT))
+                        return new ChatPresentation(new ArrayList<>());
+                    blocks.add(block);
+                }
             } catch (IllegalArgumentException ignored) { /* Keep existing answer text. */ }
         }
         return new ChatPresentation(blocks);
@@ -138,7 +163,14 @@ public final class ChatPresentation {
         List<Point> points = new ArrayList<>(); List<Meal> meals = new ArrayList<>();
         List<AnalysisOption> options = new ArrayList<>();
         List<Workout> workouts = new ArrayList<>();
-        if (type == Type.NUTRIENT_PROGRESS) {
+        RecordInsight insight = null;
+        if (type == Type.RECORD_INSIGHT) {
+            if (nonNull(value, "consumed") || nonNull(value, "targets")
+                    || !emptyOptionalArray(value, "points") || !emptyOptionalArray(value, "meals")
+                    || !emptyOptionalArray(value, "workouts") || !emptyOptionalArray(value, "analysisOptions")) return null;
+            insight = insight(object(value, "insight"), (int) ChronoUnit.DAYS.between(start, end) + 1);
+            if (insight == null) return null;
+        } else if (type == Type.NUTRIENT_PROGRESS) {
             if (!start.equals(end) || !consumed.hasKnownValue()) return null;
         } else if (type == Type.ENERGY_TREND) {
             JsonArray rows = array(value, "points");
@@ -212,7 +244,35 @@ public final class ChatPresentation {
             }
             if (!earliest.equals(start)) return null;
         }
-        return new Block(type, title, start, end, consumed, targets, points, meals, options, workouts);
+        return new Block(type, title, start, end, consumed, targets, points, meals, options, workouts, insight);
+    }
+
+    private static RecordInsight insight(JsonObject value, int rangeDays) {
+        if (value == null || !INSIGHT_FIELDS.equals(value.keySet())) return null;
+        String headline = plain(value, "headline", 120), meaning = plain(value, "meaning", 180);
+        String next = plain(value, "nextStep", 160);
+        long days = integer(value, "totalDays"), food = integer(value, "foodRecordedDays"), exercise = integer(value, "exerciseRecordedDays");
+        List<String> evidence = boundedTexts(value, "evidence", 1, 2, 180), details = boundedTexts(value, "detailNotes", 0, 4, 180);
+        if (headline.isEmpty() || meaning.isEmpty() || next.isEmpty() || days != rangeDays || days < 1 || days > 31
+                || food < 0 || food > days || exercise < 0 || exercise > days || evidence == null || details == null) return null;
+        return new RecordInsight(headline, meaning, evidence, next, (int) days, (int) food, (int) exercise, details);
+    }
+    private static List<String> boundedTexts(JsonObject value, String key, int minimum, int maximum, int length) {
+        JsonArray rows = array(value, key);
+        if (rows == null || rows.size() < minimum || rows.size() > maximum) return null;
+        List<String> texts = new ArrayList<>(); Set<String> seen = new HashSet<>();
+        for (JsonElement row : rows) {
+            if (!row.isJsonPrimitive() || !row.getAsJsonPrimitive().isString()) return null;
+            String text = row.getAsString();
+            if (text.trim().isEmpty() || text.length() > length || text.codePoints().anyMatch(Character::isISOControl)
+                    || !seen.add(text.trim())) return null;
+            texts.add(text);
+        }
+        return texts;
+    }
+    private static boolean nonNull(JsonObject value, String key) { return value.has(key) && !value.get(key).isJsonNull(); }
+    private static boolean emptyOptionalArray(JsonObject value, String key) {
+        return !nonNull(value, key) || value.get(key).isJsonArray() && value.getAsJsonArray(key).size() == 0;
     }
 
     private static JsonObject object(JsonObject value, String key) {
