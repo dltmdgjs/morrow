@@ -133,11 +133,19 @@ class RecordAnalysisContextTest {
         when(exercises.findDiningObservations(7L, start, end, PageRequest.of(0, 20)))
                 .thenReturn(exerciseRows);
         when(foods.aggregateAnalysisMeals(7L, start, end)).thenReturn(mealRows);
+        var weightRows = IntStream.range(0, 31).mapToObj(n -> new WeightRecord(member,
+                start.plusDays(n), new BigDecimal("64.2"))).toList();
+        when(weights.findByMemberIdAndDateBetweenOrderByDateAsc(7L, start, end, PageRequest.of(0, 32)))
+                .thenReturn(weightRows);
+        when(weights.findFirstByMemberIdAndDateLessThanEqualOrderByDateDesc(7L, end))
+                .thenReturn(Optional.of(weightRows.get(30)));
         var result = service.get(7L, start, end);
         String encoded = JsonMapper.builder().addModule(new JavaTimeModule()).disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS).build().writeValueAsString(result);
         assertThat(encoded.length()).isLessThan(32_000);
         assertThat(result.context().meals()).hasSize(4);
         assertThat(result.days()).hasSize(31); assertThat(result.totals().foodRecordCount()).isEqualTo(310);
+        assertThat(result.context().weight().observations()).hasSize(31);
+        assertThat(result.context().weight().trend().recordedDays()).isEqualTo(31);
     }
 
     @Test void comparisonUsesImmediatelyPrecedingSameLengthRangeAndIndependentCoverage() {

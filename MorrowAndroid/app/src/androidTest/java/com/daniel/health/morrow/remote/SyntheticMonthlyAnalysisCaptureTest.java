@@ -23,6 +23,7 @@ import com.daniel.health.morrow.LiveActivity;
 import com.daniel.health.morrow.LiveState;
 import com.daniel.health.morrow.data.ChatPresentation;
 import com.daniel.health.morrow.ui.ChatPresentationView;
+import com.daniel.health.morrow.ui.DesignUi;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -45,6 +46,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import okhttp3.HttpUrl;
@@ -96,6 +98,8 @@ public final class SyntheticMonthlyAnalysisCaptureTest {
         end = requestedEnd == null ? seoulToday : LocalDate.parse(requestedEnd);
         assertEquals("The fixture date must equal the actual Seoul day; never seed future records", seoulToday, end);
         start = end.withDayOfMonth(1);
+        assumeTrue("Weight-change capture needs multiple real measurement dates in this month",
+                ChronoUnit.DAYS.between(start, end) >= 2);
         client = Transport.client(false).readTimeout(180, TimeUnit.SECONDS)
                 .callTimeout(210, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build();
         preferences = new PreferenceSnapshot(context);
@@ -151,9 +155,12 @@ public final class SyntheticMonthlyAnalysisCaptureTest {
             JsonArray foods = records("foods", start, end), exercise = records("exercises", start, end);
             JsonArray weights = records("weights", comparisonStart, end);
             for (JsonElement row : weights) created.get("weights").add(id(row.getAsJsonObject()));
+            JsonArray monthlyWeights = between(weights, start, end);
             report.addProperty("foodRecordsInMonth", foods.size());
             report.addProperty("exerciseRecordsInMonth", exercise.size());
             report.addProperty("weightRecordsAcrossFixture", weights.size());
+            report.addProperty("weightRecordsInMonth", monthlyWeights.size());
+            report.add("independentlyCalculatedWeightChange", weightChange(monthlyWeights));
             report.addProperty("comparisonStartDate", comparisonStart.toString());
             report.addProperty("comparisonEndDate", start.minusDays(1).toString());
             report.addProperty("foodRecordedDays", days);
@@ -178,7 +185,7 @@ public final class SyntheticMonthlyAnalysisCaptureTest {
             // Only imaginary fixture information is exported. No member/authentication DTOs.
             report.addProperty("actualStoredAnswer", string(answer, "content"));
             report.add("actualStoredPresentation", object(answer, "presentation").deepCopy());
-            verifyPresentation(answer, foods, exercise, days);
+            verifyPresentation(answer, foods, exercise, monthlyWeights, days);
             JsonObject beforeUi = scoped("GET", roomPath + "?size=20", null);
             assertStoredAnswer(beforeUi, answer);
 
@@ -194,6 +201,8 @@ public final class SyntheticMonthlyAnalysisCaptureTest {
             awaitUi(true, id(answer));
             captureUi(answer, false, "synthetic-monthly-analysis-collapsed");
             captureUi(answer, true, "synthetic-monthly-analysis-expanded");
+            captureUi(answer, true, "synthetic-monthly-analysis-protein", 2,
+                    sum(onDate(foods, end), "protein"));
             assertEquals("Rendering must not regenerate or mutate saved replies", beforeUi,
                     scoped("GET", roomPath + "?size=20", null));
             report.addProperty("savedReplyUnchangedAfterUi", true);
@@ -272,7 +281,8 @@ public final class SyntheticMonthlyAnalysisCaptureTest {
     }
     private void remember(String resource, JsonObject row) { created.get(resource).add(id(row)); }
 
-    private void verifyPresentation(JsonObject answer, JsonArray foods, JsonArray exercise, int days) {
+    private void verifyPresentation(JsonObject answer, JsonArray foods, JsonArray exercise,
+            JsonArray monthlyWeights, int days) {
         JsonObject presentation = object(answer, "presentation");
         ChatPresentation parsed = ChatPresentation.parse(presentation);
         assertTrue("Actual server response needs the concise record insight", parsed.hasRecordInsight());
@@ -293,6 +303,7 @@ public final class SyntheticMonthlyAnalysisCaptureTest {
         assertEquals(recordedDays(exercise), insight.get("exerciseRecordedDays").getAsInt());
         assertTrue(insight.getAsJsonArray("evidence").size() >= 1 && insight.getAsJsonArray("evidence").size() <= 2);
         assertTrue(insight.getAsJsonArray("detailNotes").size() <= 4);
+        verifyConcreteWeightConnection(insight, monthlyWeights);
         JsonArray points = graph.getAsJsonArray("points"); assertEquals(days, points.size());
         for (int index = 0; index < days; index++) {
             LocalDate date = start.plusDays(index); JsonObject point = points.get(index).getAsJsonObject();
@@ -307,6 +318,86 @@ public final class SyntheticMonthlyAnalysisCaptureTest {
         report.addProperty("graphPointCount", points.size());
         report.addProperty("dailyGraphAmountsMatchIndependentRecords", true);
         report.addProperty("recordCoverageMatchesIndependentRecords", true);
+    }
+
+    /** Compare displayed evidence with independently fetched fixture records, not a canned reply. */
+    private void verifyConcreteWeightConnection(JsonObject insight, JsonArray monthlyWeights) {
+        String prose = string(insight, "headline") + " " + string(insight, "meaning") + " " + string(insight, "nextStep");
+        String headline = string(insight, "headline");
+        assertTrue("The compact headline must describe weight relative to the stored goal",
+                headline.contains("체중") && headline.contains("목표"));
+        assertFalse("Meal/exercise interpretation belongs in meaning, not a vague combined headline",
+                has(headline, "식사|섭취|단백질|탄수|지방|운동|걷|근력|자전거"));
+        assertFalse("The actual answer must not use abstract progress wording",
+                Pattern.compile("흐름|리듬|살아났|선순환|흔들지\\s*않는\\s*방향|잘\\s*맞아요").matcher(prose).find());
+        assertTrue("The actual interpretation must discuss the observed weight", has(prose, "체중|몸무게"));
+        assertTrue("The actual interpretation must relate observations to the stored goal", has(prose, "목표|감량|증량|유지"));
+        assertTrue("The actual interpretation must consider the observed meals", has(prose, "식사|섭취|단백질|탄수|지방|달걀|두부|생선|현미|잡곡"));
+        assertTrue("The actual interpretation must consider the observed exercise", has(prose, "운동|걷|근력|자전거"));
+        assertFalse("Missing exercise entries must not be described as known inactivity",
+                has(prose, "운동(?:이)?\\s*없는\\s*날|운동하지\\s*않은\\s*날"));
+        assertFalse("A recorded association must not be presented as proven weight-loss causation",
+                has(prose, "(?:식사|섭취|운동).{0,30}(?:덕분에|때문에|효과로).{0,30}(?:체중|감량|빠졌|줄었)"
+                        + "|체중.{0,20}(?:줄|감소|빠졌).{0,25}(?:이유|원인)은.{0,20}(?:섭취|운동|식사)"));
+        String action = string(insight, "nextStep");
+        assertTrue("One next action should remain concise", action.length() <= 90);
+        boolean mealAction = has(action, "식사|점심|저녁|달걀|두부|생선|현미|잡곡|단백질");
+        boolean exerciseAction = has(action, "걷|근력|자전거|운동|러닝");
+        assertFalse("Do not turn the next step into both a meal and an exercise list", mealAction && exerciseAction);
+        assertTrue("The next step must name a concrete food or movement choice",
+                has(action, "걷|근력|자전거|달걀|두부|생선|현미|잡곡|단백질"));
+        JsonObject independentlyComputed = weightChange(monthlyWeights);
+        String weightEvidence = null, recordEvidence = null;
+        for (JsonElement value : insight.getAsJsonArray("evidence")) {
+            String text = value.getAsString();
+            if (has(text, "체중|몸무게") && text.contains("kg")) weightEvidence = text;
+            if (has(text, "식사|섭취|단백질") && has(text, "운동|걷|근력|자전거")) recordEvidence = text;
+        }
+        assertNotNull("The displayed facts must include the actual period weight change", weightEvidence);
+        assertNotNull("The compact displayed facts must connect meals and exercise", recordEvidence);
+        assertNumericFact(weightEvidence, independentlyComputed.get("firstWeight").getAsBigDecimal());
+        assertNumericFact(weightEvidence, independentlyComputed.get("lastWeight").getAsBigDecimal());
+        assertNumericFact(weightEvidence, independentlyComputed.get("change").getAsBigDecimal());
+        assertNumericFact(weightEvidence, independentlyComputed.get("goalWeight").getAsBigDecimal());
+        assertTrue("The weight evidence must identify the current stored goal", weightEvidence.contains("목표"));
+        report.addProperty("abstractWordingAbsent", true);
+        report.addProperty("weightGoalMealsAndExerciseConnected", true);
+        report.addProperty("weightEvidenceMatchesIndependentRecords", true);
+        report.addProperty("concreteNextStepVerified", true);
+        report.addProperty("weightFocusedHeadlineVerified", true);
+        report.addProperty("singleConciseActionVerified", true);
+    }
+
+    private JsonObject weightChange(JsonArray weights) {
+        assertTrue("The fixture needs distinct actual weight dates", weights.size() >= 2);
+        JsonObject first = null, last = null;
+        Set<String> dates = new LinkedHashSet<>();
+        for (JsonElement row : weights) {
+            JsonObject value = row.getAsJsonObject(); LocalDate date = LocalDate.parse(string(value, "date"));
+            assertFalse(date.isBefore(start)); assertFalse(date.isAfter(end));
+            assertTrue("Weight dates must be unique", dates.add(date.toString()));
+            assertTrue(value.get("weight").getAsBigDecimal().signum() > 0);
+            if (first == null || date.isBefore(LocalDate.parse(string(first, "date")))) first = value;
+            if (last == null || date.isAfter(LocalDate.parse(string(last, "date")))) last = value;
+        }
+        assertNotNull(first); assertNotNull(last);
+        BigDecimal firstValue = first.get("weight").getAsBigDecimal(), lastValue = last.get("weight").getAsBigDecimal();
+        BigDecimal goal = session.member.get("goalWeight").getAsBigDecimal();
+        JsonObject result = new JsonObject();
+        result.addProperty("firstDate", string(first, "date")); result.addProperty("firstWeight", firstValue);
+        result.addProperty("lastDate", string(last, "date")); result.addProperty("lastWeight", lastValue);
+        result.addProperty("recordedDays", dates.size()); result.addProperty("change", lastValue.subtract(firstValue));
+        result.addProperty("goalWeight", goal);
+        result.addProperty("distanceToGoalAtStart", firstValue.subtract(goal).abs());
+        result.addProperty("distanceToGoalAtEnd", lastValue.subtract(goal).abs());
+        return result;
+    }
+
+    private static boolean has(String text, String regex) { return Pattern.compile(regex).matcher(text).find(); }
+    private static void assertNumericFact(String text, BigDecimal value) {
+        String number = value.stripTrailingZeros().toPlainString();
+        assertTrue("Displayed weight evidence must contain the independently calculated numeric fact",
+                has(text, "(?<![\\d.])" + Pattern.quote(number) + "(?![\\d.])"));
     }
 
     private void installMemoryGateway() throws Exception {
@@ -342,12 +433,21 @@ public final class SyntheticMonthlyAnalysisCaptureTest {
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
     }
     private void captureUi(JsonObject answer, boolean expanded, String fileName) {
+        captureUi(answer, expanded, fileName, 0, null);
+    }
+    private void captureUi(JsonObject answer, boolean expanded, String fileName,
+            int selectedNutrient, BigDecimal expectedSelectedAmount) {
         scenario.onActivity(activity -> {
             View root = activity.findViewById(android.R.id.content);
             View message = root.findViewWithTag("chat-message-" + id(answer)); assertNotNull(message);
             ChatPresentationView graphics = message.findViewWithTag(ChatPresentationView.TAG); assertNotNull(graphics);
             View toggle = graphics.findViewWithTag("chat-insight-details-toggle"); assertNotNull(toggle);
             if (graphics.isInsightDetailsExpanded() != expanded) assertTrue("Actual details control should respond", toggle.performClick());
+            if (expanded) {
+                DesignUi.SegmentControl selector = graphics.findViewWithTag("chat-trend-selector"); assertNotNull(selector);
+                assertTrue("Actual nutrient selector should respond", selector.getChildAt(selectedNutrient).performClick());
+                assertEquals(selectedNutrient, selector.getSelectedIndex());
+            }
         });
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         scenario.onActivity(activity -> {
@@ -361,6 +461,11 @@ public final class SyntheticMonthlyAnalysisCaptureTest {
                 if ("RECORD_INSIGHT".equals(string(item.getAsJsonObject(), "type"))) insight = object(item.getAsJsonObject(), "insight");
             assertNotNull(insight); assertEquals(string(insight, "headline"), headline.getText().toString());
             assertEquals(expanded ? View.VISIBLE : View.GONE, graphics.findViewWithTag("chat-insight-details").getVisibility());
+            if (expectedSelectedAmount != null) {
+                TextView details = graphics.findViewWithTag("chat-trend-details"); assertNotNull(details);
+                assertNumericFact(details.getText().toString(), expectedSelectedAmount);
+                assertTrue(details.getText().toString().contains(" g"));
+            }
             ScrollView scroll = ancestorScroll(message);
             if (scroll != null) {
                 Rect bounds = new Rect(); graphics.getDrawingRect(bounds);
@@ -375,8 +480,10 @@ public final class SyntheticMonthlyAnalysisCaptureTest {
         Bitmap screenshot = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
         assertNotNull("Native device screenshot unavailable", screenshot);
         try { saveBitmap(screenshot, fileName + ".png"); } finally { screenshot.recycle(); }
-        report.addProperty(expanded ? "expandedScreenshot" : "collapsedScreenshot", fileName + ".png");
-        report.addProperty(expanded ? "expandedFullContent" : "collapsedFullContent", fileName + "-full.png");
+        String state = selectedNutrient == 2 ? "protein" : expanded ? "expanded" : "collapsed";
+        report.addProperty(state + "Screenshot", fileName + ".png");
+        report.addProperty(state + "FullContent", fileName + "-full.png");
+        if (selectedNutrient == 2) report.addProperty("proteinTabMatchesIndependentRecords", true);
         writeReport();
     }
     private static ScrollView ancestorScroll(View view) {
@@ -513,6 +620,14 @@ public final class SyntheticMonthlyAnalysisCaptureTest {
     private static JsonArray onDate(JsonArray rows, LocalDate date) {
         JsonArray selected = new JsonArray(); for (JsonElement row : rows)
             if (date.toString().equals(string(row.getAsJsonObject(), "date"))) selected.add(row); return selected;
+    }
+    private static JsonArray between(JsonArray rows, LocalDate first, LocalDate last) {
+        JsonArray selected = new JsonArray();
+        for (JsonElement row : rows) {
+            LocalDate date = LocalDate.parse(string(row.getAsJsonObject(), "date"));
+            if (!date.isBefore(first) && !date.isAfter(last)) selected.add(row);
+        }
+        return selected;
     }
     private static BigDecimal sum(JsonArray rows, String field) {
         BigDecimal sum = null; for (JsonElement item : rows) {

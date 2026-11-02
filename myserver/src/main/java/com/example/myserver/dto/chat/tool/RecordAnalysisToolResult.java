@@ -72,5 +72,19 @@ public record RecordAnalysisToolResult(
             Long calories, BigDecimal carbohydrate, BigDecimal protein, BigDecimal fat) {}
     /** The immediately preceding period with exactly the same number of calendar days. */
     public record Comparison(LocalDate startDate, LocalDate endDate, int totalDays, Totals totals) {}
-    public record WeightContext(BigDecimal currentWeight, LocalDate recordedDate, String goalDirection) {}
+    /** Actual selected-period observations only; gaps are not interpolated or treated as zero. */
+    public record WeightContext(BigDecimal currentWeight, LocalDate recordedDate, String goalDirection,
+            List<WeightObservation> observations, WeightTrend trend) {
+        public WeightContext(BigDecimal currentWeight, LocalDate recordedDate, String goalDirection) {
+            this(currentWeight, recordedDate, goalDirection, List.of(), null);
+        }
+        public WeightContext {
+            observations = observations == null ? List.of() : List.copyOf(observations);
+        }
+    }
+    public record WeightObservation(LocalDate date, BigDecimal weight) {}
+    /** Endpoint arithmetic, not a claim about fat loss or the cause of a weight change. */
+    public record WeightTrend(LocalDate firstDate, BigDecimal firstWeight, LocalDate lastDate,
+            BigDecimal lastWeight, int recordedDays, BigDecimal change, BigDecimal goalWeight,
+            String goalProgress) {}
 }

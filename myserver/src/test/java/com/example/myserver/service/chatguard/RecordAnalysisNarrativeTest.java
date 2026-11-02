@@ -87,6 +87,139 @@ class RecordAnalysisNarrativeTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @ParameterizedTest @ValueSource(strings = {
+            "운동하는 흐름이 더 살아났어요.", "식사의 리듬이 좋아졌어요.", "이 구성이 잘 맞아요.",
+            "지금처럼 이어가면 좋아요.", "식사 구성을 크게 흔들지 않는 방향이 좋아요.", "균형 있게 드세요.",
+            "체중이 줄어든 것은 운동 덕분이에요.", "식사 때문에 체중이 줄었어요.",
+            "운동 소모량이 늘어 체지방이 줄었어요.", "칼로리 적자가 만들어졌어요."
+    }) void abstractBoilerplateAndUnmeasuredCausalWeightClaimsAreRejected(String value) throws Exception {
+        ObjectNode response = object(); response.put("meaning", value);
+        assertRejected(response.toString(), false);
+    }
+
+    @Test void aPeriodWeightTrendRequiresExactWeightAndRecordEvidenceAndExplicitTopics() throws Exception {
+        var input = RecordAnalysisNarrative.input(weightEnvelope(true, true, true, "TOWARD", -1));
+        var answer = new RecordAnalysisNarrative("체중이 줄고 현재 목표와의 차이가 좁아졌어요.",
+                "식사 기록의 단백질과 운동 시간을 함께 비교할 수 있지만 변화의 원인은 알 수 없어요.",
+                List.of("WEIGHT_CHANGE", "PERIOD_RECORDS"), "다음 점심에는 기록했던 두부 메뉴를 선택해보세요.");
+        assertThat(RecordAnalysisNarrative.parse(answer.toJson(), input)).isEqualTo(answer);
+        ObjectNode missingWeight = (ObjectNode) JSON.readTree(answer.toJson());
+        missingWeight.set("evidenceIds", JSON.valueToTree(List.of("PERIOD_RECORDS")));
+        assertThatThrownBy(() -> RecordAnalysisNarrative.parse(missingWeight.toString(), input)).isInstanceOf(IllegalArgumentException.class);
+        ObjectNode missingRecord = (ObjectNode) JSON.readTree(answer.toJson());
+        missingRecord.set("evidenceIds", JSON.valueToTree(List.of("WEIGHT_CHANGE")));
+        assertThatThrownBy(() -> RecordAnalysisNarrative.parse(missingRecord.toString(), input)).isInstanceOf(IllegalArgumentException.class);
+        ObjectNode missingGoal = (ObjectNode) JSON.readTree(answer.toJson()); missingGoal.put("headline", "체중은 줄었어요.");
+        assertThatThrownBy(() -> RecordAnalysisNarrative.parse(missingGoal.toString(), input)).isInstanceOf(IllegalArgumentException.class);
+        ObjectNode missingExercise = (ObjectNode) JSON.readTree(answer.toJson()); missingExercise.put("meaning", "식사 기록의 단백질을 살펴볼 수 있어요.");
+        assertThatThrownBy(() -> RecordAnalysisNarrative.parse(missingExercise.toString(), input)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void weightOnlyWithoutKnownGoalDoesNotForceFoodExerciseOrGoalClaims() throws Exception {
+        var input = RecordAnalysisNarrative.input(weightEnvelope(false, false, false, "UNKNOWN", 1));
+        var answer = new RecordAnalysisNarrative("첫 측정 때보다 체중이 늘었어요.", "측정된 값의 차이만 비교했어요.",
+                List.of("WEIGHT_CHANGE"), "다음 식사는 평소 식사 시간에 먹어보세요.");
+        assertThat(RecordAnalysisNarrative.parse(answer.toJson(), input)).isEqualTo(answer);
+    }
+
+    @Test void aContradictoryWeightOrGoalDirectionIsRejected() throws Exception {
+        var input = RecordAnalysisNarrative.input(weightEnvelope(true, true, true, "TOWARD", -1));
+        var answer = new RecordAnalysisNarrative("체중은 늘었고 현재 목표에 가까워졌어요.",
+                "식사와 운동 기록을 함께 살펴볼 수 있어요.", List.of("WEIGHT_CHANGE", "PERIOD_RECORDS"),
+                "다음 점심에는 기록했던 두부 메뉴를 선택해보세요.");
+        assertThatThrownBy(() -> RecordAnalysisNarrative.parse(answer.toJson(), input)).isInstanceOf(IllegalArgumentException.class);
+        var wrongGoal = new RecordAnalysisNarrative("체중은 줄었지만 목표와의 차이가 늘었어요.", answer.meaning(), answer.evidenceIds(), answer.nextStep());
+        assertThatThrownBy(() -> RecordAnalysisNarrative.parse(wrongGoal.toJson(), input)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void unchangedOrUnknownGoalGapsAndFlatWeightsCannotBecomeProgressClaims() throws Exception {
+        var toward = new RecordAnalysisNarrative("체중은 줄었고 목표에 가까워졌어요.",
+                "식사와 운동 기록을 함께 살펴봤어요.", List.of("WEIGHT_CHANGE", "PERIOD_RECORDS"),
+                "다음 점심에는 기록했던 두부 메뉴를 선택해보세요.");
+        var unchanged = RecordAnalysisNarrative.input(weightEnvelope(true, true, true, "UNCHANGED", -1));
+        assertThatThrownBy(() -> RecordAnalysisNarrative.parse(toward.toJson(), unchanged)).isInstanceOf(IllegalArgumentException.class);
+        var unknown = RecordAnalysisNarrative.input(weightEnvelope(true, true, false, "UNKNOWN", -1));
+        assertThatThrownBy(() -> RecordAnalysisNarrative.parse(toward.toJson(), unknown)).isInstanceOf(IllegalArgumentException.class);
+        var flat = RecordAnalysisNarrative.input(weightEnvelope(true, true, true, "UNCHANGED", 0));
+        var falseDecrease = new RecordAnalysisNarrative("체중이 줄었고 목표와의 차이는 같아요.", toward.meaning(), toward.evidenceIds(), toward.nextStep());
+        assertThatThrownBy(() -> RecordAnalysisNarrative.parse(falseDecrease.toJson(), flat)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void aSingleOrAbsentMeasurementCannotBecomeAWeightChange() throws Exception {
+        var weighted = (ObjectNode) JSON.readTree(weightEnvelope(true, true, true, "TOWARD", -1));
+        var weight = (ObjectNode) weighted.path("record").path("context").path("weight");
+        weight.remove("trend"); weight.set("observations", JSON.valueToTree(List.of(Map.of("date", "2026-10-19", "weight", 71.2))));
+        var falseDecrease = new RecordAnalysisNarrative("체중이 줄고 목표에 가까워졌어요.", "식사와 운동 기록을 함께 살펴봤어요.",
+                List.of("WEIGHT_CHANGE", "PERIOD_RECORDS"), "다음 점심에는 기록했던 두부 메뉴를 선택해보세요.");
+        var single = RecordAnalysisNarrative.input(weighted.toString());
+        assertThatThrownBy(() -> RecordAnalysisNarrative.parse(falseDecrease.toJson(), single)).isInstanceOf(IllegalArgumentException.class);
+        weight.set("observations", JSON.valueToTree(List.of()));
+        var missing = RecordAnalysisNarrative.input(weighted.toString());
+        assertThatThrownBy(() -> RecordAnalysisNarrative.parse(falseDecrease.toJson(), missing)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @ParameterizedTest @ValueSource(strings = {
+            "체중이 줄었지만 식사와 운동의 효과라고 단정할 수 없어요.",
+            "체중 차이를 체지방 감소로 단정할 수 없어요.",
+            "체중 변화가 운동 덕분이라고 단정할 수 없어요."
+    }) void aScopedCausalCautionIsAllowedButDoesNotAuthorizeAnotherPositiveClaim(String safeCaution) throws Exception {
+        ObjectNode safe = object(); safe.put("meaning", safeCaution);
+        assertThatCode(() -> RecordAnalysisNarrative.parse(safe.toString(), ALLOWED, false)).doesNotThrowAnyException();
+        safe.put("meaning", safeCaution + " 운동 때문에 체중이 줄었어요.");
+        assertRejected(safe.toString(), false);
+    }
+
+    @ParameterizedTest @ValueSource(strings = {
+            "체중이 목표 쪽으로 내려왔고 식사와 운동 기록이 함께 늘었어요.",
+            "식사와 운동 기록이 함께 늘었어요.", "식사 기록은 이전 기간보다 늘었어요.",
+            "운동은 이전 기간보다 더 자주 남았어요.", "운동 기록의 빈도가 늘었어요.",
+            "운동은 이전 기간보다 더 자주 남았습니다."
+    }) void ambiguousRecordGrowthAndStiffReportLanguageAreNotAcceptedAsInterpretation(String prose) throws Exception {
+        ObjectNode answer = object(); answer.put("meaning", prose);
+        assertRejected(answer.toString(), false);
+    }
+
+    @Test void weightHeadlineCannotAppendFoodOrExerciseClaimsEvenWithoutExplicitGrowthWords() throws Exception {
+        var input = RecordAnalysisNarrative.input(weightEnvelope(true, true, true, "TOWARD", -1));
+        var answer = new RecordAnalysisNarrative("체중이 현재 목표에 가까워졌고 식사와 운동을 비교했어요.",
+                "기록된 식사 열량 평균은 목표보다 낮았고 운동 시간은 이전 기간보다 늘었어요.",
+                List.of("WEIGHT_CHANGE", "PERIOD_RECORDS"), "다음 점심에는 기록한 두부 메뉴를 골라보세요.");
+        assertThatThrownBy(() -> RecordAnalysisNarrative.parse(answer.toJson(), input)).isInstanceOf(IllegalArgumentException.class);
+        var focused = new RecordAnalysisNarrative("체중이 줄고 현재 목표와의 차이가 좁아졌어요.", answer.meaning(), answer.evidenceIds(), answer.nextStep());
+        assertThat(RecordAnalysisNarrative.parse(focused.toJson(), input)).isEqualTo(focused);
+    }
+
+    @ParameterizedTest @ValueSource(strings = {
+            "다음 점심은 두부 채소 정식이나 연어 덮밥을 고르고 운동은 걷기를 해보세요.",
+            "다음 운동은 빠르게 걷기나 실내 자전거를 골라보세요.",
+            "다음 점심은 두부 메뉴를 고르고 운동은 걷기를 선택해보세요.",
+            "다음 점심은 두부 메뉴 또는 연어 덮밥을 골라보세요.",
+            "다음 점심은 두부와 연어 중 하나를 골라보세요.",
+            "다음 점심은 두부 메뉴를 고르고, 저녁에는 생선을 먹어보세요."
+    }) void nextStepIsOneChoiceNotMultipleMenusExercisesOrTasks(String next) throws Exception {
+        ObjectNode answer = object(); answer.put("nextStep", next);
+        assertRejected(answer.toString(), false);
+    }
+
+    @ParameterizedTest @ValueSource(strings = {
+            "다음 점심에는 기록한 두부 채소 정식을 골라보세요.",
+            "다음 운동에는 기록한 전신 근력 운동을 선택해보세요.",
+            "다음 점심에는 기록한 오트밀과 삶은 달걀을 골라보세요."
+    }) void oneRecordedDishCanContainSeveralIngredientsWithoutBecomingSeveralActions(String next) throws Exception {
+        ObjectNode answer = object(); answer.put("nextStep", next);
+        assertThatCode(() -> RecordAnalysisNarrative.parse(answer.toString(), ALLOWED, false)).doesNotThrowAnyException();
+    }
+
+    private static String weightEnvelope(boolean food, boolean exercise, boolean goal, String progress, int sign) throws Exception {
+        Map<String, Object> trend = new java.util.LinkedHashMap<>();
+        trend.put("recordedDays", 3); trend.put("change", sign); trend.put("goalProgress", progress);
+        if (goal) trend.put("goalWeight", 67);
+        return JSON.writeValueAsString(Map.of("record", Map.of("context", Map.of("weight", Map.of("trend", trend)),
+                        "totals", Map.of("foodRecordCount", food ? 3 : 0, "exerciseRecordCount", exercise ? 3 : 0)),
+                "approvedEvidence", List.of(Map.of("id", "WEIGHT_CHANGE", "text", "합성 체중과 목표 비교"),
+                        Map.of("id", "PERIOD_RECORDS", "text", "합성 식사와 운동 기록")), "sparse", false));
+    }
+
     private static String envelope(List<?> evidence) throws Exception {
         return JSON.writeValueAsString(Map.of("record", Map.of(), "approvedEvidence", evidence, "sparse", true));
     }

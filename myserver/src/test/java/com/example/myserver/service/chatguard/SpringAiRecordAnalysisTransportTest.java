@@ -140,6 +140,57 @@ class SpringAiRecordAnalysisTransportTest {
         assertNoPrivateLogs();
     }
 
+    @Test void observedWeightsRequireTheirServerFactsAndConcreteLinkedKoreanOverTheWire() throws Exception {
+        String weightedData = weightData();
+        String answer = new RecordAnalysisNarrative("체중이 줄고 현재 목표와의 차이가 좁아졌어요.",
+                "식사 기록의 단백질과 운동 시간을 함께 비교했지만 체중 변화의 원인으로 단정하지 않았어요.",
+                List.of("WEIGHT_CHANGE", "PERIOD_RECORDS"), "다음 점심에는 기록했던 두부 메뉴를 선택해보세요.").toJson();
+        responseBody = completion(answer);
+        ChatAttemptAudit audit = freshReadAudit();
+        assertThat(generator.generateRecordAnalysis(weightedData, history(), decision(), audit)).isEqualTo(answer);
+        JsonNode body = json.readTree(requestBody.get());
+        String policy = body.path("messages").get(1).path("content").asText();
+        assertThat(policy).contains("WEIGHT_CHANGE", "PERIOD_RECORDS", "CURRENT stored goal", "never use 흐름",
+                "Never attribute its change", "No interpolation", "Do not claim that meals were regular",
+                "headline must discuss ONLY measured 체중", "nextStep <=80", "exactly ONE concrete recorded dish OR ONE recorded exercise",
+                "Do not narrate record-count", "consistent 해요 style");
+        assertThat(body.path("messages").get(3).path("content").asText()).contains(weightedData, "체중 기록");
+        assertThat(requests.get()).isOne();
+        assertThat(audit.count("mainProviderCalls")).isOne();
+        assertThat(audit.count("validationRejects")).isZero();
+        assertNoPrivateLogs();
+    }
+
+    @Test void aVagueOrWeightOmittingProviderAnswerIsRejectedWithoutRegeneration() throws Exception {
+        responseBody = completion(ANSWER);
+        ChatAttemptAudit audit = freshReadAudit();
+        assertThatThrownBy(() -> generator.generateRecordAnalysis(weightData(), history(), decision(), audit))
+                .isInstanceOf(com.example.myserver.exception.AiChatGenerationException.class);
+        assertThat(requests.get()).isOne();
+        assertThat(audit.count("mainProviderCalls")).isOne();
+        assertThat(audit.count("validationRejects")).isOne();
+        assertThat(audit.count("regenerations")).isZero();
+        assertNoPrivateLogs();
+    }
+
+    private String weightData() throws Exception {
+        var data = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(DATA);
+        var record = (com.fasterxml.jackson.databind.node.ObjectNode) data.path("record");
+        record.set("context", json.valueToTree(Map.of("weight", Map.of("observations", List.of(
+                        Map.of("date", "2026-10-05", "weight", 72.4), Map.of("date", "2026-10-10", "weight", 71.2)),
+                "trend", Map.of("recordedDays", 2, "change", -1.2, "goalWeight", 67, "goalProgress", "TOWARD")))));
+        data.set("approvedEvidence", json.valueToTree(List.of(
+                Map.of("id", "WEIGHT_CHANGE", "text", "체중 72.4 → 71.2 kg · 현재 목표 67 kg과 차이가 줄었어요."),
+                Map.of("id", "PERIOD_RECORDS", "text", "식사와 운동에 대한 합성 기간 집계"))));
+        return data.toString();
+    }
+
+    private String completion(String answer) throws Exception {
+        return json.writeValueAsString(Map.of("id", "loopback-record-completion", "object", "chat.completion",
+                "created", 1, "model", MODEL, "choices", List.of(Map.of("index", 0, "finish_reason", "stop",
+                        "message", Map.of("role", "assistant", "content", answer)))));
+    }
+
     private void respond(HttpExchange exchange) throws IOException {
         requests.incrementAndGet();
         requestPath.set(exchange.getRequestMethod() + " " + exchange.getRequestURI().getPath());

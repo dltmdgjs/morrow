@@ -162,6 +162,37 @@ class RecordAnalysisRepositoryIntegrationTest {
         assertThat(context.weight().recordedDate()).isEqualTo(END); assertThat(context.weight().goalDirection()).isEqualTo("LOSS");
     }
 
+    @Test void weightTrendUsesOnlyThisMembersActualInPeriodMeasurementsWithoutFillingGaps() throws Exception {
+        Member owner = members.save(new Member("weight-month-owner@example.invalid", "unused", "회원",
+                Gender.FEMALE, 31, new BigDecimal("167"), new BigDecimal("67"), 1900, ActivityLevel.LIGHT));
+        Member other = members.save(new Member("weight-month-other@example.invalid", "unused", "다른회원"));
+        weights.save(new WeightRecord(owner, START.minusDays(1), new BigDecimal("74")));
+        weights.save(new WeightRecord(owner, START.plusDays(2), new BigDecimal("72.4")));
+        weights.save(new WeightRecord(owner, START.plusDays(9), new BigDecimal("72")));
+        weights.save(new WeightRecord(owner, END.minusDays(2), new BigDecimal("71.2")));
+        weights.save(new WeightRecord(owner, END.plusDays(1), new BigDecimal("70")));
+        weights.save(new WeightRecord(other, START, new BigDecimal("99")));
+
+        var result = service(owner).get(owner.getId(), START, END);
+        var weight = result.context().weight();
+        assertThat(weight.observations()).hasSize(3);
+        assertThat(weight.observations()).extracting(value -> value.date())
+                .containsExactly(START.plusDays(2), START.plusDays(9), END.minusDays(2));
+        assertThat(weight.trend().firstDate()).isEqualTo(START.plusDays(2));
+        assertThat(weight.trend().lastDate()).isEqualTo(END.minusDays(2));
+        assertThat(weight.trend().firstWeight()).isEqualByComparingTo("72.4");
+        assertThat(weight.trend().lastWeight()).isEqualByComparingTo("71.2");
+        assertThat(weight.trend().change()).isEqualByComparingTo("-1.2");
+        assertThat(weight.trend().recordedDays()).isEqualTo(3);
+        assertThat(weight.trend().goalWeight()).isEqualByComparingTo("67");
+        assertThat(weight.trend().goalProgress()).isEqualTo("TOWARD");
+        assertThat(weight.currentWeight()).isEqualByComparingTo("71.2");
+        var encoded = JsonMapper.builder().addModule(new JavaTimeModule())
+                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS).build().writeValueAsString(result);
+        assertThat(encoded).doesNotContain("weight-month-owner", "weight-month-other", "memberId", "email");
+        assertThat(weights.findByMemberIdAndDateBetweenOrderByDateAsc(owner.getId(), START.minusDays(1), END.plusDays(1))).hasSize(5);
+    }
+
     private RecordAnalysisService service(Member member) {
         MemberService service = mock(MemberService.class);
         when(service.require(member.getId())).thenReturn(member);

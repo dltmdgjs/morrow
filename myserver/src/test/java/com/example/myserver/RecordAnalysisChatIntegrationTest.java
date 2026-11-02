@@ -4,6 +4,7 @@ import com.example.myserver.domain.food.FoodRecord;
 import com.example.myserver.domain.food.MealType;
 import com.example.myserver.domain.exercise.ExerciseRecord;
 import com.example.myserver.domain.member.*;
+import com.example.myserver.domain.weight.WeightRecord;
 import com.example.myserver.dto.chat.*;
 import com.example.myserver.repository.*;
 import com.example.myserver.service.*;
@@ -43,6 +44,7 @@ class RecordAnalysisChatIntegrationTest {
     @Autowired MemberRepository members;
     @Autowired FoodRecordRepository foods;
     @Autowired ExerciseRecordRepository exercises;
+    @Autowired WeightRecordRepository weights;
     @Autowired AiChatStreamingService streaming;
     @MockitoBean Clock clock;
     @MockitoBean SpringAiConversationalGenerator conversation;
@@ -231,6 +233,67 @@ class RecordAnalysisChatIntegrationTest {
         assertThat(send(owner, room, RecordAnalysisPlanner.prompt(TODAY, TODAY), key, 200)).isEqualTo(sent);
         verify(conversation, times(1)).generateRecordAnalysis(anyString(), anyList(), any(), any());
         verifyNoInteractions(grounded, knowledge);
+    }
+
+    @Test void monthlyWeightGoalFoodAndExerciseReachTheSameAnalysisAndReopenWithoutChangingRecords() throws Exception {
+        Member owner = member(), other = member(); long room = create(owner);
+        for (int i = 0; i < 3; i++) {
+            foods.save(new FoodRecord(owner, TODAY.minusDays(i), MealType.LUNCH, "두부 정식", BigDecimal.valueOf(400), 600,
+                    new BigDecimal("70"), new BigDecimal("30"), new BigDecimal("20")));
+            exercises.save(new ExerciseRecord(owner, TODAY.minusDays(i), "빠르게 걷기", 30, 150));
+        }
+        weights.save(new WeightRecord(owner, TODAY.withDayOfMonth(1), new BigDecimal("72.4")));
+        weights.save(new WeightRecord(owner, TODAY.minusDays(12), new BigDecimal("71.8")));
+        weights.save(new WeightRecord(owner, TODAY, new BigDecimal("71.2")));
+        weights.save(new WeightRecord(owner, TODAY.withDayOfMonth(1).minusDays(1), new BigDecimal("74")));
+        weights.save(new WeightRecord(other, TODAY, new BigDecimal("99")));
+        weights.flush(); foods.flush(); exercises.flush();
+        doAnswer(invocation -> {
+            JsonNode envelope = json.readTree(invocation.getArgument(0, String.class));
+            return new RecordAnalysisNarrative("체중이 줄고 현재 목표와의 차이도 좁아졌어요.",
+                    "체중이 낮아진 기간의 식사와 운동 기록을 함께 살펴봤지만 원인으로 단정할 수는 없어요.",
+                    List.of(envelope.path("approvedEvidence").get(0).path("id").asText(),
+                            envelope.path("approvedEvidence").get(1).path("id").asText()),
+                    "다음 점심은 기록했던 두부 정식을 선택해보세요.").toJson();
+        }).when(conversation).generateRecordAnalysis(anyString(), anyList(), any(), any());
+
+        String prompt = RecordAnalysisPlanner.prompt(TODAY.withDayOfMonth(1), TODAY);
+        JsonNode sent = send(owner, room, prompt, UUID.randomUUID().toString(), 201);
+        var captured = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(conversation).generateRecordAnalysis(captured.capture(), anyList(), any(), any());
+        JsonNode envelope = json.readTree(captured.getValue());
+        JsonNode weight = envelope.path("record").path("context").path("weight");
+        assertThat(weight.path("observations")).hasSize(3);
+        assertThat(weight.path("trend").path("firstWeight").decimalValue()).isEqualByComparingTo("72.4");
+        assertThat(weight.path("trend").path("lastWeight").decimalValue()).isEqualByComparingTo("71.2");
+        assertThat(weight.path("trend").path("change").decimalValue()).isEqualByComparingTo("-1.2");
+        assertThat(weight.path("trend").path("goalWeight").decimalValue()).isEqualByComparingTo("65");
+        assertThat(weight.path("trend").path("goalProgress").asText()).isEqualTo("TOWARD");
+        assertThat(captured.getValue()).contains("두부 정식", "빠르게 걷기").doesNotContain("memberId", "email", "password");
+        JsonNode insight = block(sent, "RECORD_INSIGHT").path("insight");
+        assertThat(insight.path("headline").asText()).contains("체중", "목표");
+        assertThat(insight.path("evidence")).hasSize(2);
+        assertThat(insight.path("evidence").toString()).contains("72.4", "71.2", "65");
+        assertThat(insight.toString()).doesNotContain("흐름", "리듬", "살아났");
+        assertThat(history(owner, room).path("messages").get(1).path("presentation"))
+                .isEqualTo(sent.path("assistantMessage").path("presentation"));
+        assertThat(foods.countByMemberIdAndDateBetween(owner.getId(), TODAY.withDayOfMonth(1), TODAY)).isEqualTo(3);
+        assertThat(exercises.countByMemberIdAndDateBetween(owner.getId(), TODAY.withDayOfMonth(1), TODAY)).isEqualTo(3);
+        assertThat(weights.findByMemberIdAndDateBetweenOrderByDateAsc(owner.getId(), TODAY.withDayOfMonth(1).minusDays(1), TODAY)).hasSize(4);
+    }
+
+    @Test void selectedPeriodWeightAloneIsNotMisclassifiedAsNoObservations() throws Exception {
+        Member owner = member(); long room = create(owner);
+        weights.save(new WeightRecord(owner, TODAY.minusDays(6), new BigDecimal("72")));
+        weights.saveAndFlush(new WeightRecord(owner, TODAY, new BigDecimal("71")));
+        doThrow(new AiChatProviderUnavailableException()).when(conversation)
+                .generateRecordAnalysis(anyString(), anyList(), any(), any());
+        JsonNode sent = send(owner, room, RecordAnalysisPlanner.prompt(TODAY.minusDays(6), TODAY), UUID.randomUUID().toString(), 201);
+        verify(conversation, times(1)).generateRecordAnalysis(anyString(), anyList(), any(), any());
+        JsonNode insight = block(sent, "RECORD_INSIGHT").path("insight");
+        assertThat(insight.path("evidence").toString()).contains("72", "71", "65");
+        assertThat(insight.path("headline").asText()).contains("체중");
+        assertThat(weights.findByMemberIdAndDateBetweenOrderByDateAsc(owner.getId(), TODAY.minusDays(6), TODAY)).hasSize(2);
     }
 
     @Test void invalidNarrativeUsesOneFallbackRatherThanPublishingUnknownEvidenceOrRetrying() throws Exception {
