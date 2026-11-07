@@ -4,6 +4,7 @@ import static org.junit.Assert.*;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
+import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.hamcrest.Matchers.is;
 
 import android.app.Dialog;
@@ -257,6 +258,36 @@ public final class CommunityExperienceJourneyTest {
         assertEquals(0, fixture.retiredSocialRequests.get());
     }
 
+    @Test public void compactToolbarStillOpensWritingAndManagementWithoutChangingTheFeed() throws Exception {
+        launchFeed(true); selectFeed("SAVED");
+        await(() -> has("community-feed-empty-all"), "The view dropdown still selects saved posts");
+        selectFeed("ALL"); await(() -> has("community-post-301"), "The view dropdown returns to all posts");
+        tap("community-compose"); awaitDialogTag("community-compose-text");
+        editDialog("community-compose-text", "전송하지 않는 합성 글 초안");
+        tapDialog("community-modal-close");
+        tap("community-manage");
+        await(() -> dialogHasText("숨김·차단 관리"), "The management menu waits for the account-scoped response");
+        onView(withText("숨김·차단 관리")).inRoot(isDialog()).check((view, error) -> {
+            if (error != null) throw error; assertTrue(view.performClick());
+        });
+        await(() -> fixture.hiddenReads.get() == 1 && dialogHasText("숨기거나 차단한 항목이 없어요."), "The management icon must still open the private management list");
+        tapDialog("community-modal-close");
+        await(() -> has("community-post-301"), "Closing management leaves the selected feed available");
+        assertEquals("ALL", currentFeedView()); assertEquals(0, fixture.postWrites.get());
+        shot("02-feed-toolbar");
+    }
+
+    private boolean dialogHasText(String value) {
+        AtomicReference<Boolean> found = new AtomicReference<>(false);
+        main(() -> { for (View root : dialogRoots()) if (exactText(root, value) != null) found.set(true); });
+        return found.get();
+    }
+    private String currentFeedView() {
+        AtomicReference<String> value = new AtomicReference<>();
+        main(() -> { try { value.set((String) field(field(pane, "state"), "view")); } catch (Exception failure) { throw new AssertionError(failure); } });
+        return value.get();
+    }
+
     private void assertFeedOnly() {
         assertFalse(has("community-sections")); assertFalse(has("community-group-51"));
         assertFalse(has("community-post-group-301"));
@@ -340,7 +371,7 @@ public final class CommunityExperienceJourneyTest {
         final LocalDate today = LocalDate.now(SEOUL);
         final AtomicInteger unexpected = new AtomicInteger(), healthWrites = new AtomicInteger(), postWrites = new AtomicInteger(), dailyReads = new AtomicInteger(),
                 commentReads = new AtomicInteger(), commentWrites = new AtomicInteger(), imageReads = new AtomicInteger(),
-                retiredSocialRequests = new AtomicInteger(), feedReads = new AtomicInteger(), authorReads = new AtomicInteger(), followWrites = new AtomicInteger();
+                retiredSocialRequests = new AtomicInteger(), feedReads = new AtomicInteger(), authorReads = new AtomicInteger(), followWrites = new AtomicInteger(), hiddenReads = new AtomicInteger();
         final byte[] jpeg = syntheticJpeg();
         volatile boolean failFeed, failDetail, missingDetail, photoAvailable, failImage, legacyGroupMetadata, followed;
         @Override public MockResponse dispatch(RecordedRequest request) {
@@ -358,6 +389,7 @@ public final class CommunityExperienceJourneyTest {
             }
             if ("GET".equals(method) && "me".equals(route)) return ok(obj("{author:{id:7,nickname:'합성 사용자'},moderator:false,canModerate:false}"));
             if ("GET".equals(method) && "blocks".equals(route)) return ok(obj("{authors:[]}"));
+            if ("GET".equals(method) && "hidden".equals(route)) { hiddenReads.incrementAndGet(); return ok(obj("{entries:[]}")); }
             if ("GET".equals(method) && ("posts".equals(route) || "following".equals(route))) {
                 feedReads.incrementAndGet();
                 if (failFeed) return unavailable(); JsonObject page = obj("{posts:[],hasMore:false,nextBeforeId:null}");

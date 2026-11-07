@@ -109,12 +109,9 @@ public final class CommunityScreen extends LinearLayout {
         this.recordsChanged=recordsChanged;this.plansChanged=plansChanged;
         this.postOpener=id->activity.startActivity(com.daniel.health.morrow.CommunityPostActivity.intent(activity,id));
         setOrientation(VERTICAL);setBackgroundColor(BG);setTag("community-screen");
-        LinearLayout filters=column(activity);filters.setPadding(d(20),d(10),d(20),d(4));
-        LinearLayout tools=row(activity);feedViewLabel=new CommunityFeedFilter(activity,this::alive,this::selectFeedView);tools.addView(feedViewLabel,weight());
-        categoryControl=CommunityFeedFilter.categories(activity,this::alive,this::selectCategory);categoryControl.setPadding(d(8),0,d(8),0);tools.addView(categoryControl,new LayoutParams(d(88),-2));
-        FrameLayout compose=icon("plus","글 작성","community-compose",this::compose);compose.removeAllViews();compose.addView(new IconView(activity,"plus",WHITE),new FrameLayout.LayoutParams(d(21),d(21),Gravity.CENTER));compose.setBackground(round(activity,BLUE,22,0));LayoutParams composePosition=new LayoutParams(d(44),d(44));composePosition.leftMargin=d(8);tools.addView(compose,composePosition);
-        FrameLayout manage=icon("more","커뮤니티 관리","community-manage",this::openManagement);LayoutParams managementPosition=new LayoutParams(d(48),d(48));managementPosition.leftMargin=d(4);tools.addView(manage,managementPosition);
-        filters.addView(tools);addView(filters);
+        feedViewLabel=new CommunityFeedFilter(activity,this::alive,this::selectFeedView);
+        categoryControl=CommunityFeedFilter.categories(activity,this::alive,this::selectCategory);
+        addView(new CommunityFeedToolbar(activity,feedViewLabel,categoryControl,this::compose,this::openManagement),new LayoutParams(-1,-2));
         feedPane=new CommunityScrollPane(activity,"community-feed",()->alive()&&visible&&!detailMode,this::refresh);
         feedScroll=feedPane.scroll();
         feedItems=column(activity);feedItems.setPadding(d(20),d(2),d(20),d(80));feedScroll.addView(feedItems);addView(feedPane,new LayoutParams(-1,0,1));
