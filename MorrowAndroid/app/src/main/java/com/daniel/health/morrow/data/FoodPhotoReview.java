@@ -57,8 +57,11 @@ public final class FoodPhotoReview {
             item.resolution = CatalogResolution.parse(detection, item.candidates);
             // No catalog nutrition means no recordable food. Keep the exclusion visible without requiring a search.
             if (item.candidates.isEmpty()) review.excludedNames.add(name);
-            // Image confidence identifies a label, not a matching catalog food. Retained items start unconfirmed.
-            else review.items.add(item);
+            else {
+                // The first usable server result is an editable default, never a database write or an AI nutrition estimate.
+                item.choose(item.candidates.get(0), true);
+                review.items.add(item);
+            }
         }
         return review;
     }
@@ -68,7 +71,7 @@ public final class FoodPhotoReview {
         Item item = new Item("직접 추가", "LOW", false); items.add(item); return item;
     }
 
-    /** Count safe exact-name proposals without confirming foods or calculating their nutrients. */
+    /** Legacy UI compatibility only; parsed defaults are already selected independently of reference approval. */
     public int quickConfirmCount() {
         if (items.size() > MAX_ITEMS) return 0;
         int count = 0;
@@ -76,7 +79,7 @@ public final class FoodPhotoReview {
         return count;
     }
 
-    /** Called only by the user's explicit shared-card confirmation action; ambiguous items remain unconfirmed. */
+    /** Legacy explicit action, not the first-candidate default policy or a save operation. */
     public int confirmQuickCandidates() {
         if (items.size() > MAX_ITEMS) return 0;
         int count = 0;
@@ -93,7 +96,7 @@ public final class FoodPhotoReview {
         return true;
     }
 
-    /** Batch request contains only date/meal and user-reviewed catalog ID/quantity pairs. */
+    /** Batch request contains only date/meal and selected catalog ID/quantity pairs; the UI still confirms saving. */
     public JsonObject buildPayload(LocalDate date, String meal) {
         if (items.isEmpty() || items.size() > MAX_ITEMS) throw new Invalid("items", "기록할 음식을 1~10개 선택해주세요.");
         JsonArray selected = new JsonArray();
@@ -136,13 +139,14 @@ public final class FoodPhotoReview {
         public JsonObject selected;
         public String amount = "";
         private boolean confirmed;
+        private boolean defaultSelection;
         private JsonObject confirmedCatalog;
         private CatalogResolution resolution = CatalogResolution.legacy();
         private Item(String name, String confidence, boolean preparationRequired) {
             detectedName = name; this.confidence = confidence; this.preparationRequired = preparationRequired;
         }
 
-        /** A reviewed server reference or a conservative legacy exact match is a proposal, never confirmation. */
+        /** Legacy proposal helper; neither confidence nor reference metadata controls the parsed default. */
         public JsonObject quickCandidate() {
             if (isConfirmed() || !Set.of("HIGH", "MEDIUM").contains(confidence) || preparationRequired
                     || candidates.isEmpty() || candidates.size() > MAX_CANDIDATES) return null;
@@ -174,7 +178,7 @@ public final class FoodPhotoReview {
         public boolean noCatalogMatch() { return "NO_CATALOG_MATCH".equals(resolution.status); }
         public List<CatalogChoice> catalogChoices() { return resolution.choices; }
 
-        /** Grouping only narrows the editor. Opening a group never confirms a food or estimates nutrition. */
+        /** Grouping only narrows the editor; reading groups never changes the current selection or quantity. */
         public List<JsonObject> candidatesFor(CatalogChoice choice) {
             List<JsonObject> values = new ArrayList<>();
             if (choice == null || !resolution.choices.contains(choice)) return values;
@@ -220,33 +224,40 @@ public final class FoodPhotoReview {
             return null;
         }
 
-        /** Explicitly choosing a LOW/unmatched search result does not promote its image confidence. */
+        /** Explicitly changing a result retains its image confidence and the server's original candidate order. */
         public void select(JsonObject catalog) {
             JsonObject clean = validatedCandidate(catalog);
             if (clean == null) throw new Invalid("foodMasterId", "영양정보가 확인된 음식 항목을 선택해주세요.");
-            if (requiresPreparationSelection(clean))
-                throw new Invalid("foodMasterId", "계란의 조리 방법까지 확인해주세요. 삶은 계란이나 계란 프라이처럼 실제 먹은 항목을 선택해주세요.");
+            if (isConfirmed() && selected.equals(clean)) {
+                defaultSelection = false;
+                return; // Explicitly accepting the same food must not discard an edited quantity.
+            }
+            choose(clean, false);
+        }
+
+        private void choose(JsonObject catalog, boolean asDefault) {
+            JsonObject clean = validatedCandidate(catalog);
+            if (clean == null) throw new Invalid("foodMasterId", "영양정보가 확인된 음식 항목을 선택해주세요.");
             selected = clean.deepCopy();
             confirmedCatalog = clean.deepCopy();
             confirmed = true;
+            defaultSelection = asDefault;
             amount = FoodCatalogSelection.defaultAmount(clean);
-            candidates.removeIf(value -> value == null || safeId(value) == masterId(clean));
-            candidates.add(0, clean);
-            while (candidates.size() > MAX_CANDIDATES) candidates.remove(candidates.size() - 1);
+            for (int index = 0; index < candidates.size(); index++) {
+                if (safeId(candidates.get(index)) == masterId(clean)) { candidates.set(index, clean); return; }
+            }
+            if (candidates.size() >= MAX_CANDIDATES) candidates.remove(candidates.size() - 1);
+            candidates.add(clean);
         }
 
-        /** Public draft fields cannot turn an unreviewed/replaced catalog object into a confirmed food. */
+        /** Indicates a still-valid automatic choice, not a user confirmation or a save. */
+        public boolean isDefaultSelection() { return defaultSelection && isConfirmed(); }
+
+        /** Compatibility name: a validated selection snapshot, whether automatic or explicitly chosen by the user. */
         public boolean isConfirmed() {
             JsonObject clean = validatedCandidate(selected);
-            return confirmed && clean != null && !requiresPreparationSelection(clean)
+            return confirmed && clean != null
                     && confirmedCatalog != null && confirmedCatalog.equals(clean);
-        }
-
-        private boolean requiresPreparationSelection(JsonObject catalog) {
-            if (!preparationRequired) return false;
-            String name = Normalizer.normalize(catalog.get("name").getAsString(), Normalizer.Form.NFC)
-                    .replaceAll("[\\s\\p{Z}]+", "");
-            return "계란".equals(name) || "달걀".equals(name);
         }
 
         public boolean ready() {
