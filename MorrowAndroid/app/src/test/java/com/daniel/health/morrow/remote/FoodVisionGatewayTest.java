@@ -203,7 +203,11 @@ public final class FoodVisionGatewayTest {
         return new MockResponse().setHeader("Content-Type", "application/json")
                 .setBody("{\"detections\":[{\"detectedName\":\"합성 음식\",\"confidence\":\"HIGH\",\"candidates\":[]}]}");
     }
-    private HealthGateway gateway(Executor callbacks) { return new HealthGateway(server.url("/").toString(), true, store, callbacks); }
+    private HealthGateway gateway(Executor callbacks) {
+        HealthGateway fixture = new HealthGateway(server.url("/").toString(), true, store, callbacks);
+        assertTrue("Every upload fixture explicitly agrees to this independent photo purpose", fixture.grantFoodPhotoConsent());
+        return fixture;
+    }
     private RecordedRequest take() throws Exception { RecordedRequest value = server.takeRequest(5, TimeUnit.SECONDS); assertNotNull(value); return value; }
     private void seed(long id) { store.replace(SessionSnapshot.validate(authentication(id), null)); }
     private static JsonObject authentication(long id) {

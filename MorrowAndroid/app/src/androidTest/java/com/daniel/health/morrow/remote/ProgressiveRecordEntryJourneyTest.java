@@ -296,7 +296,12 @@ public final class ProgressiveRecordEntryJourneyTest {
             return enabled("photo-analyze") && current != null && !current.equals(oldPrepared);
         }, "A newly prepared synthetic image should reveal analysis without uploading"); return source;
     }
-    private void analyze() { clickTag("photo-analyze"); onView(withId(android.R.id.button1)).perform(click()); }
+    private void analyze() {
+        boolean needsAgreement = !HealthGateway.get(context).hasFoodPhotoConsent();
+        boolean resetsReview = present("photo-review-card");
+        clickTag("photo-analyze");
+        if (needsAgreement || resetsReview) onView(withId(android.R.id.button1)).perform(click());
+    }
     private void attemptDraftSave() { host.onActivity(activity -> { try {
         Object state = draft(activity); Method save = state.getClass().getDeclaredMethod("save", HealthGateway.class); save.setAccessible(true); save.invoke(state, fixture);
     } catch (Exception failure) { throw new AssertionError(failure); } }); }

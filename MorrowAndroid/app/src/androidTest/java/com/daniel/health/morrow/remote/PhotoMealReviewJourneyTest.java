@@ -624,7 +624,7 @@ public final class PhotoMealReviewJourneyTest {
         setAmount("photo-review-amount-0", "60"); File prepared = preparedFile();
         assertEquals("120 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
         clickTag("photo-analyze");
-        onView(withText(containsString("다시 분석하면 선택한 음식과 먹은 양이 초기화됩니다."))).check(matches(isDisplayed()));
+        onView(withText(containsString("선택한 음식과 먹은 양이 초기화됩니다."))).check(matches(isDisplayed()));
         onView(withId(android.R.id.button2)).perform(click());
         assertEquals(1, analyses.get()); assertEquals(0, searches.get()); assertEquals(0, writes.get());
         assertEquals(prepared, preparedFile()); assertTrue(prepared.exists());
@@ -672,7 +672,12 @@ public final class PhotoMealReviewJourneyTest {
             } catch (Exception failure) { throw new AssertionError(failure); }
         }); await(() -> enabled("photo-analyze"), "Synthetic image preparation should finish without HTTP"); return source;
     }
-    private void analyzeWithConsent() { clickTag("photo-analyze"); onView(withId(android.R.id.button1)).perform(click()); }
+    private void analyzeWithConsent() {
+        boolean needsAgreement = !HealthGateway.get(context).hasFoodPhotoConsent();
+        boolean resetsReview = hasTag("photo-review-card");
+        clickTag("photo-analyze");
+        if (needsAgreement || resetsReview) onView(withId(android.R.id.button1)).perform(click());
+    }
     private void clickTag(String tag) { onView(withTagValue(is((Object) tag))).perform(scrollTo(), click()); }
     private void chooseCandidate(int item, int candidate) {
         expandItem(item);

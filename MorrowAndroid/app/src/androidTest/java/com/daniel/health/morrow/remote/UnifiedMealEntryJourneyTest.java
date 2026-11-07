@@ -376,7 +376,12 @@ public final class UnifiedMealEntryJourneyTest {
         });
         assertTrue(enabled("record-entry-mode")); assertFixedDate("2026-10-01"); assertTrue(enabled("record-meal"));
     }
-    private void analyze() { clickTag("photo-analyze"); onView(withId(android.R.id.button1)).perform(click()); }
+    private void analyze() {
+        boolean needsAgreement = !HealthGateway.get(context).hasFoodPhotoConsent();
+        boolean resetsReview = shown("photo-review-card");
+        clickTag("photo-analyze");
+        if (needsAgreement || resetsReview) onView(withId(android.R.id.button1)).perform(click());
+    }
     private void saveWithConfirmation() { clickTag("photo-save"); onView(withId(android.R.id.button1)).perform(click()); }
     private void mode(int index) { option("record-entry-mode", index); }
     private void meal(int index) { option("record-meal", index); }
