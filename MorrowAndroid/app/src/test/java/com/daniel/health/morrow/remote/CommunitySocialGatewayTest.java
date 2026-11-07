@@ -6,8 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.net.InetAddress;
 import java.time.Instant;
-import java.time.LocalDate;
-import java.util.UUID;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
@@ -22,7 +21,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
-/** Only a loopback fixture and invented sessions. No app store, Google, AI, or database. */
+/** Feed-only relationships use loopback fixtures and invented sessions, never a database. */
 public final class CommunitySocialGatewayTest {
     private MockWebServer server; private MemoryStore store; private CommunityGateway gateway;
     @Before public void setup() throws Exception {
@@ -33,16 +32,13 @@ public final class CommunitySocialGatewayTest {
     private void bind(Executor executor) {
         gateway = new HealthGateway(server.url("/").newBuilder().host("127.0.0.1").build().toString(), true, store, executor).community();
     }
-    @Test public void topicsDiscoveryFollowingAndPublicAuthorsUseOnlyFixedAuthenticatedRoutes() throws Exception {
-        request("GET", "topics", cb -> gateway.topics(cb));
-        JsonObject topics = json("{topics:['CARDIO','FLEXIBILITY']}");
-        RecordedRequest selected = request("PUT", "topics", cb -> gateway.updateTopics(topics, cb));
-        assertEquals(topics, JsonParser.parseString(selected.getBody().readUtf8()));
-        request("GET", "discover?beforeId=90&size=20", cb -> gateway.discover(90L, 20, cb));
+    @Test public void followingAndPublicAuthorsUseOnlyFixedAuthenticatedRoutes() throws Exception {
         request("GET", "following?size=20", cb -> gateway.following(null, 20, cb));
         request("GET", "authors/8", cb -> gateway.author(8, cb));
         RecordedRequest following = request("PUT", "authors/8/follow", cb -> gateway.follow(8, true, cb));
         assertEquals(json("{active:true}"), JsonParser.parseString(following.getBody().readUtf8()));
+        RecordedRequest unfollowing = request("PUT", "authors/8/follow", cb -> gateway.follow(8, false, cb));
+        assertEquals(json("{active:false}"), JsonParser.parseString(unfollowing.getBody().readUtf8()));
     }
     @Test public void followingSupportsAllFourCategoriesAndPreservesTheLegacyWireContract() throws Exception {
         for (String category : new String[]{"ALL", "MEAL", "EXERCISE", "QUESTION"}) {
@@ -51,99 +47,46 @@ public final class CommunitySocialGatewayTest {
             assertEquals("ALL".equals(category) ? null : category, sent.getRequestUrl().queryParameter("category"));
         }
         RecordedRequest legacy = request("GET", "following?beforeId=90&size=20", cb -> gateway.following(90L, 20, cb));
-        assertNull("The existing overload must never add a category parameter", legacy.getRequestUrl().queryParameter("category"));
+        assertNull("The existing overload must not add a category parameter", legacy.getRequestUrl().queryParameter("category"));
     }
-    @Test public void unsupportedFollowingCategoriesFailWithoutMakingAnyHttpRequest() throws Exception {
+    @Test public void invalidCategoriesCursorsLimitsAndAuthorIdsAreRejectedBeforeNetwork() throws Exception {
         for (String category : new String[]{null, "", "CARDIO", "INTERESTS", "../posts", "meal"})
             invalid(cb -> gateway.following(category, null, 20, cb));
-        assertEquals(0, server.getRequestCount());
-    }
-    @Test public void challengeParticipationSendsAnExplicitCodeMondayAndDesiredState() throws Exception {
-        request("GET", "challenges", cb -> gateway.challenges(cb));
-        RecordedRequest participation = request("PUT", "challenges/ACTIVE_THREE_DAYS/participation",
-                cb -> gateway.participate("ACTIVE_THREE_DAYS", LocalDate.of(2026, 10, 19), true, cb));
-        assertEquals(json("{active:true,weekStart:'2026-10-19'}"), JsonParser.parseString(participation.getBody().readUtf8()));
-        request("PUT", "challenges/STRENGTH_TWO_DAYS/participation",
-                cb -> gateway.participate("STRENGTH_TWO_DAYS", LocalDate.of(2026, 10, 19), false, cb));
-    }
-    @Test public void groupReadMembershipEditAndCloseHaveFixedGroupScopedBoundaries() throws Exception {
-        request("GET", "groups?view=RECOMMENDED&topic=STRENGTH&beforeId=40&size=20",
-                cb -> gateway.groups("RECOMMENDED", "STRENGTH", 40L, 20, cb));
-        request("GET", "groups?view=MINE&size=20", cb -> gateway.groups("MINE", null, null, 20, cb));
-        request("GET", "groups/4", cb -> gateway.group(4, cb));
-        JsonObject body = json("{name:'함께 걷기',description:'공개 모임이에요.',topic:'CARDIO'}");
-        RecordedRequest edited = request("PATCH", "groups/4", cb -> gateway.editGroup(4, body, cb));
-        assertEquals(body, JsonParser.parseString(edited.getBody().readUtf8()));
-        RecordedRequest membership = request("PUT", "groups/4/membership", cb -> gateway.groupMembership(4, false, cb));
-        assertEquals(json("{active:false}"), JsonParser.parseString(membership.getBody().readUtf8()));
-        RecordedRequest closed = request("POST", "groups/4/close", cb -> gateway.closeGroup(4, cb));
-        assertEquals(new JsonObject(), JsonParser.parseString(closed.getBody().readUtf8()));
-        request("GET", "groups/4/posts?beforeId=100&size=20", cb -> gateway.groupPosts(4, 100L, 20, cb));
-    }
-    @Test public void groupAndGroupPostCreationRetainTheCallersDurableRequestId() throws Exception {
-        JsonObject group = groupBody();
-        RecordedRequest created = request("POST", "groups", cb -> gateway.createGroup(group, cb));
-        assertEquals(group, JsonParser.parseString(created.getBody().readUtf8()));
-        JsonObject post = postBody();
-        RecordedRequest published = request("POST", "groups/8/posts", cb -> gateway.createGroupPost(8, post, null, cb));
-        assertEquals(post, JsonParser.parseString(published.getBody().readUtf8()));
-        RecordedRequest photo = request("POST", "groups/8/posts", cb -> gateway.createGroupPost(8, post, PhotoBytesConverterTest.fixture("image/jpeg"), cb));
-        assertTrue(photo.getHeader("Content-Type").startsWith("multipart/form-data;"));
-        String multipart = photo.getBody().readUtf8(); assertTrue(multipart.contains(post.toString()));
-        assertTrue(multipart.contains("name=\"data\"")); assertTrue(multipart.contains("filename=\"community.jpg\""));
-        assertFalse(multipart.contains("social-access")); assertFalse(multipart.contains("social-refresh"));
-        assertFalse(multipart.contains("weight")); assertFalse(multipart.contains("email"));
-    }
-    @Test public void unsupportedCodesLimitsIdsAndCreationKeysAreRejectedBeforeNetwork() throws Exception {
-        for (String body : new String[]{"{}", "{topics:null}", "{topics:['UNKNOWN']}", "{topics:['MEAL','MEAL']}",
-                "{topics:['MEAL','CARDIO','STRENGTH','RECOVERY']}", "{topics:[true]}"}) {
-            Result result = new Result(); gateway.updateTopics(json(body), result); assertEquals(400, result.error().status);
-        }
-        invalid(cb -> gateway.discover(0L, 20, cb)); invalid(cb -> gateway.following(null, 51, cb));
+        invalid(cb -> gateway.following(0L, 20, cb)); invalid(cb -> gateway.following(null, 51, cb));
         invalid(cb -> gateway.author(0, cb)); invalid(cb -> gateway.follow(-1, true, cb));
-        invalid(cb -> gateway.participate("../posts", LocalDate.of(2026, 10, 19), true, cb));
-        invalid(cb -> gateway.participate("ACTIVE_THREE_DAYS", LocalDate.of(2026, 10, 20), true, cb));
-        invalid(cb -> gateway.participate("STRENGTH_TWO_DAYS", null, true, cb));
-        invalid(cb -> gateway.groups("SAVED", null, null, 20, cb));
-        invalid(cb -> gateway.groups("ALL", "ALL", null, 20, cb));
-        invalid(cb -> gateway.groupPosts(0, null, 20, cb)); invalid(cb -> gateway.closeGroup(0, cb));
-        invalid(cb -> gateway.createGroup(json("{name:'모임',topic:'CARDIO'}"), cb));
-        JsonObject tooLong = groupBody(); tooLong.addProperty("name", "가".repeat(41)); invalid(cb -> gateway.createGroup(tooLong, cb));
-        JsonObject invalidTopic = groupBody(); invalidTopic.addProperty("topic", "GPS"); invalid(cb -> gateway.createGroup(invalidTopic, cb));
-        JsonObject badDescription = groupBody(); badDescription.addProperty("description", "가".repeat(301)); invalid(cb -> gateway.editGroup(4, badDescription, cb));
-        invalid(cb -> gateway.createGroupPost(8, new JsonObject(), null, cb));
-        invalid(cb -> gateway.createGroupPost(8, postBody(), new byte[CommunityGateway.MAX_PHOTO_BYTES + 1], cb));
         assertEquals(0, server.getRequestCount());
     }
-    @Test public void clearingAllTopicsIsExplicitAndDoesNotInferHealthInterests() throws Exception {
-        RecordedRequest sent = request("PUT", "topics", cb -> gateway.updateTopics(json("{topics:[]}"), cb));
-        assertEquals(json("{topics:[]}"), JsonParser.parseString(sent.getBody().readUtf8()));
-        assertNull(sent.getRequestUrl().query());
-    }
-    @Test public void latePersonalTopicsAndGroupErrorsCannotReachAReplacementAccount() throws Exception {
+    @Test public void lateFollowingAndAuthorErrorsCannotReachAReplacementAccount() throws Exception {
         Queued executor = new Queued(); bind(executor); AtomicInteger deliveries = new AtomicInteger();
-        server.enqueue(response("{selectedTopics:['CARDIO']}")); gateway.topics(count(deliveries)); take();
-        Runnable topics = executor.take(); seed(18); topics.run(); assertEquals(0, deliveries.get());
-        server.enqueue(new MockResponse().setResponseCode(403)); gateway.group(8, count(deliveries)); take();
+        server.enqueue(response("{posts:[],hasMore:false,nextBeforeId:null}")); gateway.following(null, 20, count(deliveries)); take();
+        Runnable following = executor.take(); seed(18); following.run(); assertEquals(0, deliveries.get());
+        server.enqueue(new MockResponse().setResponseCode(403)); gateway.author(8, count(deliveries)); take();
         Runnable denied = executor.take(); seed(19); denied.run(); assertEquals(0, deliveries.get());
     }
-    @Test public void aFailedGroupCreationIsNotRetriedAndCancelDoesNotBecomeAParticipationWrite() throws Exception {
+    @Test public void failedFollowIsNotRetriedAndCancelCannotBecomeARelationshipWrite() throws Exception {
         server.enqueue(new MockResponse().setResponseCode(503)); Result result = new Result();
-        gateway.createGroup(groupBody(), result); assertEquals(503, result.error().status); assertEquals(1, server.getRequestCount()); take();
+        gateway.follow(8, true, result); assertEquals(503, result.error().status); assertEquals(1, server.getRequestCount()); take();
         Queued executor = new Queued(); bind(executor); AtomicInteger deliveries = new AtomicInteger();
-        server.enqueue(response("{challenges:[]}")); retrofit2.Call<?> read = gateway.challenges(count(deliveries)); take();
+        server.enqueue(response("{}")); retrofit2.Call<?> read = gateway.author(8, count(deliveries)); take();
         Runnable callback = executor.take(); read.cancel(); callback.run(); assertEquals(0, deliveries.get());
-        assertEquals("Only explicit create/read requests are allowed", 2, server.getRequestCount());
+        assertEquals("Only explicit follow/read requests are allowed", 2, server.getRequestCount());
     }
-    @Test public void communityStateKeepsLegacyInterestNormalizationButSendsTheFollowingCategory() throws Exception {
-        AtomicReference<CommunityState> state = new AtomicReference<>(); AtomicReference<CountDownLatch> completed = new AtomicReference<>(new CountDownLatch(1));
-        state.set(new CommunityState(gateway, () -> { if (!state.get().loading) completed.get().countDown(); }));
-        server.enqueue(response("{posts:[],hasMore:false,nextBeforeId:null}"));
-        state.get().setFilter("MEAL", "INTERESTS"); assertTrue(completed.get().await(6, TimeUnit.SECONDS));
-        assertEquals("/api/members/17/community/discover?size=20", take().getPath()); assertEquals("ALL", state.get().category);
-        completed.set(new CountDownLatch(1)); server.enqueue(response("{posts:[],hasMore:false,nextBeforeId:null}"));
-        state.get().setFilter("EXERCISE", "FOLLOWING"); assertTrue(completed.get().await(6, TimeUnit.SECONDS));
-        assertEquals("/api/members/17/community/following?category=EXERCISE&size=20", take().getPath()); assertEquals("EXERCISE", state.get().category);
+    @Test public void communityStateSendsTheFollowingCategoryAndRejectsRetiredInterestDiscovery() throws Exception {
+        AtomicReference<CommunityState> state = new AtomicReference<>(); CountDownLatch completed = new CountDownLatch(1);
+        state.set(new CommunityState(gateway, () -> { if (!state.get().loading) completed.countDown(); }));
+        assertThrows(IllegalArgumentException.class, () -> state.get().setFilter("MEAL", "INTERESTS"));
+        assertEquals(0, server.getRequestCount()); server.enqueue(response("{posts:[],hasMore:false,nextBeforeId:null}"));
+        state.get().setFilter("EXERCISE", "FOLLOWING"); assertTrue(completed.await(6, TimeUnit.SECONDS));
+        assertEquals("/api/members/17/community/following?category=EXERCISE&size=20", take().getPath());
+        assertEquals("EXERCISE", state.get().category); state.get().dispose();
+    }
+    @Test public void removedFeatureMethodsCannotBeInvokedByTheAndroidClient() {
+        Set<String> retired = Set.of("topics", "updateTopics", "discover", "challenges", "participate", "groups", "group",
+                "createGroup", "editGroup", "groupMembership", "closeGroup", "groupPosts", "createGroupPost");
+        for (Class<?> boundary : new Class<?>[]{CommunityGateway.class, CommunityApi.class})
+            for (java.lang.reflect.Method method : boundary.getDeclaredMethods())
+                assertFalse(boundary.getSimpleName() + " still exposes " + method.getName(), retired.contains(method.getName()));
+        assertEquals(0, server.getRequestCount());
     }
     private RecordedRequest request(String method, String path, Operation operation) throws Exception {
         server.enqueue(response("{}")); Result result = new Result(); operation.run(result); result.success();
@@ -158,8 +101,6 @@ public final class CommunitySocialGatewayTest {
         auth.addProperty("accessTokenExpiresAt", Instant.now().plusSeconds(600).toString()); auth.addProperty("refreshTokenExpiresAt", Instant.now().plusSeconds(3600).toString());
         store.replace(SessionSnapshot.validate(auth, null));
     }
-    private static JsonObject groupBody() { JsonObject body = json("{name:'함께 걷기',description:'일주일에 세 번 같이 걸어요.',topic:'CARDIO'}"); body.addProperty("clientRequestId", UUID.randomUUID().toString()); return body; }
-    private static JsonObject postBody() { JsonObject body = json("{category:'EXERCISE',text:'공개 운동 기록입니다.',recordType:'EXERCISE',recordIds:[21,22],shareDuration:false}"); body.addProperty("clientRequestId", UUID.randomUUID().toString()); return body; }
     private static JsonObject json(String body) { return JsonParser.parseString(body).getAsJsonObject(); }
     private static MockResponse response(String body) { return new MockResponse().setHeader("Content-Type", "application/json").setBody(JsonParser.parseString(body).toString()); }
     private static HealthGateway.Callback<JsonObject> count(AtomicInteger counter) { return new HealthGateway.Callback<JsonObject>() {

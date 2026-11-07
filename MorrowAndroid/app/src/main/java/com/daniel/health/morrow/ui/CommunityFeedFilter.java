@@ -38,12 +38,6 @@ public final class CommunityFeedFilter extends LinearLayout {
     public static CommunityFeedFilter categories(Context context,BooleanSupplier allowed,Consumer<String> selected){
         return new CommunityFeedFilter(context,allowed,selected,CATEGORIES,CATEGORY_LABELS,"community-category","게시글 분류",Gravity.END);
     }
-    public static CommunityFeedFilter groupTopics(Context context,BooleanSupplier allowed,Consumer<String> selected){
-        return new CommunityFeedFilter(context,allowed,selected,
-                new String[]{"ALL","MEAL","CARDIO","STRENGTH","FLEXIBILITY","RECOVERY"},
-                new String[]{"전체 주제","식사","유산소","근력","스트레칭","휴식"},
-                "community-group-topic","모임 주제",Gravity.END);
-    }
     private CommunityFeedFilter(Context context,BooleanSupplier allowed,Consumer<String> selected,
             String[] values,String[] labels,String prefix,String description,int dropdownGravity){
         super(context);this.allowed=Objects.requireNonNull(allowed);this.selected=Objects.requireNonNull(selected);

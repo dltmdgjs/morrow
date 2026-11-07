@@ -177,13 +177,10 @@ class CommunityAnonymousIntegrationTest {
         expect(reader,"DELETE","/hidden/"+entry.path("id").asLong(),null,204);anonymous(read(reader,"/posts/"+p.path("id").asLong()).path("author"),"익명");
     }
 
-    @Test void nestedReportsAndAnonymousGroupOwnersAreMaskedEvenWhenActorHasNamedPosts()throws Exception{
+    @Test void nestedReportsRemainAnonymousEvenWhenActorHasNamedPosts()throws Exception{
         Member a=member("공개 전환 이름"),reader=member("신고자 이름");JsonNode p=create(a,true);long pid=p.path("id").asLong();JsonNode c=comment(a,pid,true);
         create(a,false);JsonNode report=write(reader,"POST","/reports",Map.of("postId",pid,"commentId",c.path("id").asLong(),"reason","OTHER"),201);
         anonymous(report.path("post").path("author"),"익명");anonymous(report.path("comment").path("author"),"익명1");anonymous(report.path("reporter"),"익명");
-        Member groupOwner=member("비공개 운영자");JsonNode group=write(groupOwner,"POST","/groups",Map.of("clientRequestId",key(),"name","익명 운영 모임","description","모임","topic","MEAL"),201);
-        anonymous(group.path("owner"),"익명 운영자");assertThat(read(reader,"/groups/"+group.path("id").asLong()).toString()).doesNotContain(groupOwner.getName());
-        create(groupOwner,false);JsonNode now=read(reader,"/groups/"+group.path("id").asLong());assertThat(now.path("owner").path("nickname").asText()).isEqualTo(groupOwner.getName());
     }
 
     @Test void newHideManagementEndpointsRequireAuthenticationAndPathOwnership()throws Exception{
