@@ -24,6 +24,7 @@ import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -99,6 +100,10 @@ public final class CommunityScreen extends LinearLayout {
     private boolean visible,loaded,released,expired;
     private boolean detailMode;private long detailPostId;private Runnable detailBack=()->{},postChanged=()->{};private LongConsumer postOpener;
     private int imageEpoch,imagesRunning,photoEpoch,postRefreshGeneration;
+    private boolean lastFeedRequestAppend;
+    private Consumer<LocalDate> journalOpener;
+    private final Set<String> recentPlanImports=new HashSet<>();
+    private LocalDate recentImportDate=today();
 
     public CommunityScreen(AppCompatActivity activity,HealthGateway health,Runnable choosePhoto,
             Runnable unauthorized,Runnable recordsChanged,Runnable plansChanged){
@@ -106,8 +111,9 @@ public final class CommunityScreen extends LinearLayout {
         this.session=gateway.sessionValidity();this.choosePhoto=choosePhoto;this.unauthorized=unauthorized;
         this.recordsChanged=recordsChanged;this.plansChanged=plansChanged;
         this.postOpener=id->activity.startActivity(com.daniel.health.morrow.CommunityPostActivity.intent(activity,id));
+        this.journalOpener=date->toast("홈에서 기록을 확인해 주세요.");
         setOrientation(VERTICAL);setBackgroundColor(BG);setTag("community-screen");
-        LinearLayout sections=column(activity);sections.setPadding(d(20),d(14),d(20),d(8));SegmentControl tabs=segmented(activity,new String[]{"피드","챌린지","모임"},0,this::selectSection);tabs.setTag("community-sections");sections.addView(tabs);addView(sections);
+        LinearLayout sections=column(activity);sections.setPadding(d(20),d(14),d(20),d(8));LinearLayout sectionTools=row(activity);SegmentControl tabs=segmented(activity,new String[]{"피드","챌린지","모임"},0,this::selectSection);tabs.setTag("community-sections");sectionTools.addView(tabs,weight());FrameLayout manage=icon("more","커뮤니티 관리","community-manage",this::openManagement);LayoutParams managementPosition=new LayoutParams(d(44),d(48));managementPosition.leftMargin=d(6);sectionTools.addView(manage,managementPosition);sections.addView(sectionTools);addView(sections);
         LinearLayout filters=column(activity);feedFilters=filters;filters.setPadding(d(20),d(4),d(20),d(4));
         LinearLayout tools=row(activity);feedViewLabel=new CommunityFeedFilter(activity,this::alive,this::selectFeedView);tools.addView(feedViewLabel,weight());
         categoryControl=CommunityFeedFilter.categories(activity,this::alive,this::selectCategory);categoryControl.setPadding(d(8),0,d(8),0);tools.addView(categoryControl,new LayoutParams(d(88),-2));
@@ -123,8 +129,9 @@ public final class CommunityScreen extends LinearLayout {
             public void compose(long groupId,String name){composeGroup(groupId,name);}
             public void authorChanged(){if("FOLLOWING".equals(state.view))state.refresh();}
             public void blockAuthor(JsonObject author){block(author);}
+            public void openRecords(LocalDate date){if(alive()&&date!=null)journalOpener.accept(date);}
         });social.setVisibility(GONE);addView(social,new LayoutParams(-1,0,1));
-        feedScroll.setOnScrollChangeListener((v,x,y,oldX,oldY)->{if(visible&&!detailMode&&section==0&&feedItems.getHeight()-y-feedScroll.getHeight()<d(240))state.loadMore();});
+        feedScroll.setOnScrollChangeListener((v,x,y,oldX,oldY)->{if(visible&&!detailMode&&section==0&&state.error.isEmpty()&&feedItems.getHeight()-y-feedScroll.getHeight()<d(240))state.loadMore();});
     }
 
     public void onVisible(boolean value){
@@ -145,6 +152,7 @@ public final class CommunityScreen extends LinearLayout {
         },failure->{if(revision==postRefreshGeneration)error(failure);})));
     }
     public void setPostOpener(LongConsumer opener){if(opener!=null)postOpener=opener;}
+    public void setJournalOpener(Consumer<LocalDate> opener){if(opener!=null)journalOpener=opener;}
     public static CommunityScreen postDetail(AppCompatActivity activity,HealthGateway health,Runnable choosePhoto,Runnable unauthorized,Runnable postChanged,Runnable plansChanged,long postId,Runnable back){
         CommunityScreen screen=new CommunityScreen(activity,health,choosePhoto,unauthorized,()->{},plansChanged);screen.detailMode=true;screen.detailPostId=postId;screen.detailBack=back;screen.postChanged=postChanged;screen.removeAllViews();screen.setTag("community-post-detail");return screen;
     }
@@ -155,7 +163,7 @@ public final class CommunityScreen extends LinearLayout {
         feedViewLabel.dismiss();categoryControl.dismiss();feedPane.release();state.dispose();social.release();for(Call<?> call:calls)if(call!=null)call.cancel();calls.clear();
         for(Modal modal:new ArrayList<>(dialogs))modal.dismiss();dialogs.clear();
         photos.shutdownNow();main.removeCallbacksAndMessages(null);imageCache.clear();imageWaiters.clear();imageQueue.clear();imageLoading.clear();
-        draft=new Draft();feedItems.removeAllViews();
+        draft=new Draft();recentPlanImports.clear();feedItems.removeAllViews();
     }
     private boolean alive(){
         if(released)return false;if(session.getAsBoolean()&&gateway.hasSession())return true;
@@ -173,24 +181,28 @@ public final class CommunityScreen extends LinearLayout {
     private void toast(String value){if(!released)Toast.makeText(activity,value,Toast.LENGTH_LONG).show();}
 
     private void renderFeed(){
-        if(!alive()||detailMode)return;feedPane.setBusy(state.loading||state.loadingMore);int y=feedScroll.getScrollY();feedItems.removeAllViews();
+        if(!alive())return;updateComposerDisplayName();if(detailMode)return;feedPane.setBusy(state.loading||state.loadingMore);if(state.loading||state.loadingMore)lastFeedRequestAppend=state.loadingMore;int y=feedScroll.getScrollY();feedItems.removeAllViews();
         if("INTERESTS".equals(state.view)){state.setFilter(state.category,"ALL");return;}
-        boolean derived="FOLLOWING".equals(state.view);
         feedViewLabel.setValue(state.view);categoryControl.setValue(state.category);
-        if(!state.error.isEmpty()){
-            LinearLayout box=card();box.addView(t(state.error,13,MUTED,false));add(box,button(activity,"다시 불러오기",false,state::refresh),8);add(feedItems,box,0);
-        }
         if(state.posts.isEmpty()){
-            LinearLayout box=card();
-            box.addView(t(state.loading?"게시글을 불러오고 있어요":"SAVED".equals(state.view)?"저장한 글이 없어요":"MINE".equals(state.view)?"아직 작성한 글이 없어요":"FOLLOWING".equals(state.view)?"팔로우한 사람의 글이 없어요":"아직 게시글이 없어요",17,INK,true));
-            if(!state.loading){add(box,t("FOLLOWING".equals(state.view)?"게시글의 사용자명을 눌러 관심 있는 사람을 팔로우해 보세요.":"식사나 운동 기록을 골라 첫 글을 나눠보세요. 선택한 내용만 공개돼요.",13,MUTED,false),9);if(!derived)add(box,button(activity,"글 작성",true,this::compose),16);}add(feedItems,box,12);
+            if(!state.error.isEmpty())addFeedError();
+            else if(state.loading||state.loadingMore){LinearLayout box=card();box.setTag("community-feed-loading");box.addView(t("게시글을 불러오고 있어요",15,MUTED,false));add(feedItems,box,12);}
+            else{
+                LinearLayout box=card();box.setTag("community-feed-empty");boolean filtered=!"ALL".equals(state.category);String kind=filtered?CommunitySharePreview.category(state.category)+" 글":"글";
+                box.addView(t("SAVED".equals(state.view)?"저장한 "+kind+"이 없어요":"MINE".equals(state.view)?"아직 작성한 "+kind+"이 없어요":"FOLLOWING".equals(state.view)?"팔로잉한 사람의 "+kind+"이 없어요":filtered?"아직 "+kind+"이 없어요":"아직 게시글이 없어요",17,INK,true));
+                if("SAVED".equals(state.view)||"FOLLOWING".equals(state.view)||filtered){add(box,t("SAVED".equals(state.view)?"다시 보고 싶은 글의 저장 버튼을 눌러 모아보세요.":"전체 글에서 식사와 운동 이야기를 둘러보세요.",13,MUTED,false),9);ActionButton all=button(activity,"전체 글 보기",true,this::showAllPosts);all.setTag("community-feed-empty-all");add(box,all,16);}
+                else{add(box,t("식사나 운동 기록을 골라 첫 글을 나눠보세요. 선택한 내용만 공개돼요.",13,MUTED,false),9);add(box,button(activity,"글 작성",true,this::compose),16);}add(feedItems,box,12);
+            }
         }
         for(JsonObject post:state.posts)add(feedItems,postCard(post,false),12);
-        if(state.loadingMore)add(feedItems,t("더 불러오고 있어요",12,MUTED,false),14);
-        else if(state.hasMore){ActionButton more=button(activity,"글 더 보기",false,state::loadMore);more.setTag("community-feed-more");add(feedItems,more,14);}
-        else if(!state.posts.isEmpty()){TextView end=t("마지막 게시글이에요",11,MUTED,false);end.setGravity(Gravity.CENTER);add(feedItems,end,20);}
+        if(!state.posts.isEmpty()&&!state.error.isEmpty())addFeedError();
+        else if(!state.posts.isEmpty()&&state.loadingMore)add(feedItems,t("더 불러오고 있어요",12,MUTED,false),14);
+        else if(state.error.isEmpty()&&!state.loadingMore&&state.hasMore){ActionButton more=button(activity,"글 더 보기",false,state::loadMore);more.setTag("community-feed-more");add(feedItems,more,14);}
+        else if(state.error.isEmpty()&&!state.posts.isEmpty()){TextView end=t("마지막 게시글이에요",11,MUTED,false);end.setGravity(Gravity.CENTER);add(feedItems,end,20);}
         feedScroll.post(()->{if(!released)feedScroll.scrollTo(0,y);});pumpImages();
     }
+    private void showAllPosts(){if(!alive())return;feedScroll.scrollTo(0,0);state.setFilter("ALL","ALL");}
+    private void addFeedError(){LinearLayout box=card();box.setTag("community-feed-error");box.addView(t(state.error,13,MUTED,false));add(box,button(activity,"다시 불러오기",false,lastFeedRequestAppend?state::loadMore:this::refresh),8);add(feedItems,box,12);}
     private LinearLayout postCard(JsonObject post,boolean full){
         return postCard(post,full,true);
     }
@@ -206,16 +218,17 @@ public final class CommunityScreen extends LinearLayout {
         LinearLayout labels=row(activity);labels.addView(pill(CommunitySharePreview.category(str(post,"category"))));
         if(object(post,"record")!=null){TextView linked=t("앱 기록 연결",10,MUTED,false);linked.setPadding(d(8),0,0,0);labels.addView(linked);}add(box,labels,2);
         if(bool(post,"imageAvailable")){
-            ImageView image=new ImageView(activity);image.setTag(postId);image.setScaleType(ImageView.ScaleType.CENTER_CROP);image.setBackground(round(activity,SOFT,14,0));image.setClipToOutline(true);image.setContentDescription("게시글 사진, 눌러 크게 보기");
-            image.setOnClickListener(v->{if(full)openPhoto(postId);else openDetail(postId);});add(box,image,12);image.getLayoutParams().height=d(full?220:184);loadImage(postId,image);
+            PostImage image=new PostImage(postId,full);add(box,image,12);image.getLayoutParams().height=d(full?220:184);loadImage(postId,image.image);
         }
         TextView text=t(str(post,"text"),14,INK,false);if(!full){text.setMaxLines(4);text.setEllipsize(TextUtils.TruncateAt.END);click(text,"게시글과 댓글 보기",()->openDetail(postId));}text.setTag("community-post-text-"+postId);add(box,text,12);
         List<JsonObject> records=CommunityRecords.list(post);
-        for(int i=0;i<records.size();i++){
+        int previewCount=full?records.size():Math.min(2,records.size());
+        for(int i=0;i<previewCount;i++){
             JsonObject record=records.get(i);LinearLayout preview;
             if("EXERCISE".equals(str(record,"kind"))){
                 JsonObject source=post.deepCopy();source.add("record",record.deepCopy());
                 String duration=known(record,"durationMinutes")?CommunitySharePreview.value(record,"durationMinutes","분"):"시간 비공개";
+                if(recentlyImported(postId,record))duration+=" · 방금 담음";
                 CommunityExerciseRow exercise=new CommunityExerciseRow(activity,str(record,"name"),duration,()->new ImportUi(source).show());
                 exercise.setTag("community-exercise-"+postId+"-"+i);
                 exercise.addButton().setTag("community-import-"+postId+"-"+i);preview=exercise;
@@ -223,6 +236,7 @@ public final class CommunityScreen extends LinearLayout {
             if(!full)click(preview,"게시글 보기",()->openDetail(postId));
             add(box,preview,8);
         }
+        if(!full&&records.size()>previewCount){TextView more=smallLink("운동 "+(records.size()-previewCount)+"개 더 보기",()->openDetail(postId));more.setTag("community-preview-more-"+postId);add(box,more,0);}
         LinearLayout actions=row(activity);
         actions.addView(reaction("heart",bool(post,"cheered"),"응원 "+(long)num(post,"cheerCount"),"community-cheer-"+postId,
                 pending.contains("cheer:"+postId),()->react(post,true)),weight());
@@ -268,12 +282,17 @@ public final class CommunityScreen extends LinearLayout {
         Modal modal=composeModal;if(modal==null)return;int y=modal.scroll.getScrollY();modal.body.removeAllViews();modal.footer.removeAllViews();Draft value=draft;
         if(value.groupId>0){TextView context=t(value.groupName+" · 공개 모임",13,BLUE,true);context.setTag("community-compose-group");modal.body.addView(context);add(modal.body,t("모임 글은 전체 커뮤니티에도 공개됩니다.",12,MUTED,false),7);}
         int selected="MEAL".equals(value.category)?0:"EXERCISE".equals(value.category)?1:2;
-        SegmentControl category=segmented(activity,new String[]{"식사","운동","질문"},selected,index->{if(value.busy)return;String next=new String[]{"MEAL","EXERCISE","QUESTION"}[index];if(next.equals(value.category))return;value.category=next;value.records.clear();value.keptRecords.clear();value.recordAction="REMOVE";value.shareNutrition=value.shareDuration=false;value.changed();renderCompose();});category.setTag("community-compose-category");category.setEnabled(!value.busy);modal.body.addView(category);
+        SegmentControl category=segmented(activity,new String[]{"식사","운동","질문"},selected,index->{if(value.busy)return;String next=new String[]{"MEAL","EXERCISE","QUESTION"}[index];if(next.equals(value.category))return;value.selectCategory(next);value.changed();renderCompose();});category.setTag("community-compose-category");category.setEnabled(!value.busy);modal.body.addView(category);
         Field text=field(activity,"내용","무엇을 나누고 싶나요?",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);text.input.setSingleLine(false);text.input.setMinLines(3);text.input.setMaxLines(7);text.input.setGravity(Gravity.TOP);text.input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});text.input.setText(value.text);text.input.setEnabled(!value.busy);text.input.setTag("community-compose-text");watch(text.input,copy->{value.text=copy;value.changed();});add(modal.body,text.layout,14);
         boolean hasPhoto=value.photo!=null||value.existingImage;LinearLayout attach=row(activity);ActionButton image=button(activity,hasPhoto?"사진 바꾸기":"사진 추가",false,()->{if(!value.busy&&!value.photoProcessing)choosePhoto.run();});image.setTag("community-compose-photo");image.setEnabled(!value.busy&&!value.photoProcessing);attach.addView(image,weight());
         if(!"QUESTION".equals(value.category)){ActionButton record=button(activity,value.records.isEmpty()&&value.keptRecords.isEmpty()?"내 기록 연결":"기록 바꾸기",false,()->pickRecord(value));record.setTag("community-compose-record");record.setEnabled(!value.busy);LayoutParams p=weight();p.leftMargin=d(8);attach.addView(record,p);}add(modal.body,attach,10);
         if(value.photoProcessing)add(modal.body,t("사진을 준비하고 있어요",12,MUTED,false),8);
-        if(hasPhoto){FrameLayout imageFrame=new FrameLayout(activity);imageFrame.setTag("community-compose-image-preview");ImageView preview=new ImageView(activity);if(value.photo!=null)preview.setImageBitmap(BitmapFactory.decodeByteArray(value.photo,0,value.photo.length));else{preview.setTag(value.editingPostId);loadImage(value.editingPostId,preview);}preview.setScaleType(ImageView.ScaleType.CENTER_CROP);preview.setBackground(round(activity,SOFT,12,0));preview.setClipToOutline(true);imageFrame.addView(preview,new FrameLayout.LayoutParams(-1,d(150)));add(modal.body,imageFrame,10);TextView remove=smallLink("사진 삭제",()->{if(!value.busy){value.photo=null;value.existingImage=false;value.imageAction="REMOVE";value.changed();renderCompose();}});remove.setTag("community-edit-image-remove");add(modal.body,remove,0);}
+        if(hasPhoto){
+            FrameLayout imageFrame;
+            if(value.photo!=null){imageFrame=new FrameLayout(activity);ImageView preview=new ImageView(activity);preview.setImageBitmap(BitmapFactory.decodeByteArray(value.photo,0,value.photo.length));preview.setScaleType(ImageView.ScaleType.CENTER_CROP);preview.setBackground(round(activity,SOFT,12,0));preview.setClipToOutline(true);imageFrame.addView(preview,new FrameLayout.LayoutParams(-1,-1));}
+            else{PostImage remote=new PostImage(value.editingPostId,true);imageFrame=remote;loadImage(value.editingPostId,remote.image);}
+            imageFrame.setTag("community-compose-image-preview");add(modal.body,imageFrame,10);imageFrame.getLayoutParams().height=d(150);TextView remove=smallLink("사진 삭제",()->{if(!value.busy){value.photo=null;value.existingImage=false;value.imageAction="REMOVE";value.changed();renderCompose();}});remove.setTag("community-edit-image-remove");add(modal.body,remove,0);
+        }
         if(!value.records.isEmpty()||!value.keptRecords.isEmpty()){
             add(modal.body,t("공개할 항목",13,INK,true),14);
             if("KEEP".equals(value.recordAction))add(modal.body,t("기존 글에 공개한 기록 항목을 그대로 유지해요. 다른 기록을 연결하려면 ‘기록 바꾸기’를 눌러주세요.",11,MUTED,false),6);
@@ -282,11 +301,13 @@ public final class CommunityScreen extends LinearLayout {
             LinearLayout previews=column(activity);previews.setTag("community-public-preview");List<JsonObject> publicRows="KEEP".equals(value.recordAction)?value.keptRecords:CommunitySharePreview.buildAll("MEAL".equals(value.category)?"FOOD":"EXERCISE",value.records,value.shareNutrition,value.shareDuration);for(int i=0;i<publicRows.size();i++){LinearLayout preview=snapshot(publicRows.get(i));preview.setTag("community-preview-record-"+i);add(previews,preview,6);}add(modal.body,previews,4);
             TextView unlink=smallLink("기록 연결 해제",()->{if(!value.busy){value.records.clear();value.keptRecords.clear();value.recordAction="REMOVE";value.shareNutrition=value.shareDuration=false;value.changed();renderCompose();}});unlink.setTag("community-edit-record-remove");add(modal.body,unlink,0);
         }
-        add(modal.body,t("이 글의 내용·사진과 선택한 기록 항목만 커뮤니티 회원에게 공개돼요. 체중·위치·원본 기록 날짜는 포함하지 않아요.",11,MUTED,false),12);
+        add(modal.body,t("선택한 기록 항목만 회원에게 공개돼요. 체중·위치·원본 기록 날짜는 자동으로 연결하지 않아요. 본문과 사진에 직접 넣은 정보는 공개됩니다.",11,MUTED,false),12);
         if(!value.error.isEmpty())add(modal.body,t(value.error,12,BLUE,false),10);
-        ToggleRow anonymous=toggle(activity,"익명",value.anonymous,flag->{value.anonymous=flag;value.changed();});anonymous.setTag("community-compose-anonymous");anonymous.setEnabled(!value.busy&&value.editingPostId==0);if(value.editingPostId>0)add(modal.body,t("게시 후에는 익명 여부를 바꿀 수 없어요.",11,MUTED,false),8);else add(modal.body,t("익명을 선택하지 않으면 사용자명이 표시돼요.",11,MUTED,false),8);
-        LinearLayout publishing=row(activity);publishing.addView(anonymous,weight());ActionButton publish=button(activity,value.busy?"저장 중":value.editingPostId>0?"저장":"게시",true,()->publish(value));publish.setTag("community-publish");publish.setEnabled(!value.busy&&!value.photoProcessing);publishing.addView(publish,new LayoutParams(d(112),-2));modal.footer.addView(publishing);modal.lock(value.busy);modal.scroll.post(()->modal.scroll.scrollTo(0,y));
+        ToggleRow anonymous=toggle(activity,"익명",value.anonymous,flag->{value.anonymous=flag;value.changed();updateComposerDisplayName();});anonymous.setTag("community-compose-anonymous");anonymous.setEnabled(!value.busy&&value.editingPostId==0);if(value.editingPostId>0)add(modal.body,t("게시 후에는 익명 여부를 바꿀 수 없어요.",11,MUTED,false),8);
+        LinearLayout publishing=row(activity),identity=column(activity);identity.addView(anonymous);TextView display=t(composeDisplayName(),11,MUTED,false);display.setTag("community-compose-display-name");display.setMaxLines(2);display.setEllipsize(TextUtils.TruncateAt.END);add(identity,display,0);publishing.addView(identity,weight());ActionButton publish=button(activity,value.busy?"저장 중":value.editingPostId>0?"저장":"게시",true,()->publish(value));publish.setTag("community-publish");publish.setEnabled(!value.busy&&!value.photoProcessing);publishing.addView(publish,new LayoutParams(d(112),-2));modal.footer.addView(publishing);modal.lock(value.busy);modal.scroll.post(()->modal.scroll.scrollTo(0,y));
     }
+    private String composeDisplayName(){if(draft.anonymous)return "표시 이름: 익명";String username=str(state.me,"username",str(health.currentMember(),"name"));return username.trim().isEmpty()?"표시 이름: 사용자명 확인 중":"표시 이름: "+username;}
+    private void updateComposerDisplayName(){if(composeModal==null)return;View display=composeModal.footer.findViewWithTag("community-compose-display-name");if(display instanceof TextView)((TextView)display).setText(composeDisplayName());}
     private void publish(Draft value){
         if(!alive()||value!=draft||value.busy||value.photoProcessing)return;
         if(value.text.trim().isEmpty()){value.error="내용을 입력해 주세요.";renderCompose();return;}
@@ -300,11 +321,24 @@ public final class CommunityScreen extends LinearLayout {
         if(!alive()||value.busy)return;Modal modal=new Modal("공유할 내 기록");
         boolean food="MEAL".equals(value.category);Map<Long,JsonObject> selected=new LinkedHashMap<>();for(JsonObject row:value.records)selected.put(id(row),row.deepCopy());final LocalDate[] dateValue={value.sourceDate};
         TextView count=t("",12,BLUE,true);count.setTag("community-source-selected-count");Runnable updateCount=()->count.setText("선택 "+selected.size()+" / "+(food?1:10));updateCount.run();
-        LinearLayout list=column(activity);final ActionButton[] date={null};final Runnable[] load={null},render={null};final JsonArray[] sourceRows={new JsonArray()};
-        render[0]=()->{list.removeAllViews();if(sourceRows[0].isEmpty())list.addView(t("선택한 날짜의 기록이 없어요.",13,MUTED,false));for(JsonElement item:sourceRows[0]){if(!item.isJsonObject())continue;JsonObject record=item.getAsJsonObject();String name=str(record,food?"foodName":"exerciseName",str(record,"name"));LinearLayout row=row(activity);row.setMinimumHeight(d(52));TextView label=t(name,14,INK,false);row.addView(label,weight());CompletionCheck check=new CompletionCheck(activity,selected.containsKey(id(record)));row.addView(check,new LayoutParams(d(48),d(48)));row.setTag("community-source-"+(food?"food-":"exercise-")+id(record));Runnable toggle=()->{if(selected.containsKey(id(record)))selected.remove(id(record));else if(food){selected.clear();selected.put(id(record),record.deepCopy());}else if(selected.size()<10)selected.put(id(record),record.deepCopy());else{modal.message("운동은 최대 10개까지 선택할 수 있어요.");return;}updateCount.run();render[0].run();};click(row,name,toggle);click(check,name,toggle);add(list,row,4);}};
-        load[0]=()->{list.removeAllViews();list.addView(t("기록을 불러오고 있어요",12,MUTED,false));LocalDate requested=dateValue[0];track(health.daily(requested,callback(day->{if(!modal.showing()||!requested.equals(dateValue[0]))return;sourceRows[0]=array(day,food?"foods":"exercises");render[0].run();},failure->{if(modal.showing()&&requested.equals(dateValue[0])){list.removeAllViews();list.addView(t(failure.message,13,MUTED,false));}})));};
-        date[0]=button(activity,dateValue[0]+" · 날짜 선택",false,()->CalendarSheet.show(activity,dateValue[0],today(),null,chosen->{dateValue[0]=chosen;date[0].setText(chosen+" · 날짜 선택");load[0].run();}));date[0].setTag("community-source-date");modal.body.addView(date[0]);add(modal.body,count,8);add(modal.body,list,10);
-        ActionButton done=button(activity,"선택 완료",true,()->{value.records.clear();value.records.addAll(selected.values());value.keptRecords.clear();value.sourceDate=dateValue[0];value.recordAction=value.records.isEmpty()?"REMOVE":"REPLACE";value.shareNutrition=value.shareDuration=false;value.changed();modal.dismiss();renderCompose();});done.setTag("community-source-selection-done");modal.footer.addView(done);modal.show();load[0].run();
+        LinearLayout list=column(activity),selection=column(activity);selection.setTag("community-source-selected-summary");final ActionButton[] date={null};final Runnable[] load={null},render={null};final JsonArray[] sourceRows={new JsonArray()};final Call<?>[] read={null};final int[] revision={0};final boolean[] reading={false};final String[] failureMessage={""};
+        render[0]=()->{
+            updateCount.run();selection.removeAllViews();selection.setVisibility(selected.isEmpty()?GONE:VISIBLE);
+            if(!selected.isEmpty()){
+                HorizontalScrollView chips=new HorizontalScrollView(activity);chips.setHorizontalScrollBarEnabled(false);LinearLayout chipsRow=row(activity);chips.addView(chipsRow);selection.addView(chips);
+                for(JsonObject record:new ArrayList<>(selected.values())){String name=str(record,food?"foodName":"exerciseName",str(record,"name"));LinearLayout chip=row(activity),words=column(activity);chip.setBackground(round(activity,SOFT,12,0));chip.setPadding(d(10),d(4),d(2),d(4));TextView title=t(name,12,INK,true);title.setMaxLines(1);title.setEllipsize(TextUtils.TruncateAt.END);words.addView(title);TextView info=t(sourceRecordInfo(record,food,true),10,MUTED,false);info.setMaxLines(1);info.setEllipsize(TextUtils.TruncateAt.END);add(words,info,2);chip.addView(words,new LayoutParams(d(150),-2));FrameLayout remove=icon("close",name+" 선택 해제","community-source-selected-remove-"+id(record),()->{selected.remove(id(record));render[0].run();});chip.addView(remove,new LayoutParams(d(48),d(48)));LayoutParams spacing=new LayoutParams(-2,-2);spacing.rightMargin=d(6);chipsRow.addView(chip,spacing);}
+            }
+            list.removeAllViews();if(reading[0]){list.addView(t("기록을 불러오고 있어요",12,MUTED,false));return;}if(!failureMessage[0].isEmpty()){list.addView(t(failureMessage[0],13,MUTED,false));add(list,button(activity,"다시 불러오기",false,load[0]),6);return;}if(sourceRows[0].isEmpty())list.addView(t("선택한 날짜의 기록이 없어요.",13,MUTED,false));
+            for(JsonElement item:sourceRows[0]){if(!item.isJsonObject())continue;JsonObject record=item.getAsJsonObject();String name=str(record,food?"foodName":"exerciseName",str(record,"name")),info=sourceRecordInfo(record,food,false);LinearLayout row=row(activity),words=column(activity);row.setMinimumHeight(d(60));words.addView(t(name,14,INK,false));TextView details=t(info,11,MUTED,false);details.setTag("community-source-info-"+id(record));add(words,details,3);row.addView(words,weight());CompletionCheck check=new CompletionCheck(activity,selected.containsKey(id(record)));row.addView(check,new LayoutParams(d(48),d(48)));row.setTag("community-source-"+(food?"food-":"exercise-")+id(record));Runnable toggle=()->{if(selected.containsKey(id(record)))selected.remove(id(record));else if(food){selected.clear();selected.put(id(record),record.deepCopy());}else if(selected.size()<10)selected.put(id(record),record.deepCopy());else{modal.message("운동은 최대 10개까지 선택할 수 있어요.");return;}modal.message("");render[0].run();};click(row,name+", "+info,toggle);click(check,name+", "+info,toggle);add(list,row,4);}
+        };
+        load[0]=()->{if(!modal.showing()||value!=draft)return;if(read[0]!=null)read[0].cancel();int epoch=++revision[0];reading[0]=true;failureMessage[0]="";sourceRows[0]=new JsonArray();render[0].run();LocalDate requested=dateValue[0];read[0]=health.daily(requested,callback(day->{if(!modal.showing()||epoch!=revision[0]||!requested.equals(dateValue[0]))return;reading[0]=false;sourceRows[0]=array(day,food?"foods":"exercises");render[0].run();},failure->{if(modal.showing()&&epoch==revision[0]&&requested.equals(dateValue[0])){reading[0]=false;failureMessage[0]=failure.message;render[0].run();}}));track(read[0]);};
+        date[0]=button(activity,dateValue[0]+" · 날짜 선택",false,()->CalendarSheet.show(activity,dateValue[0],today(),null,chosen->{dateValue[0]=chosen;date[0].setText(chosen+" · 날짜 선택");load[0].run();}));date[0].setTag("community-source-date");modal.body.addView(date[0]);add(modal.body,count,8);add(modal.body,selection,6);add(modal.body,list,10);
+        ActionButton done=button(activity,"선택 완료",true,()->{if(!modal.showing()||value!=draft)return;value.records.clear();value.records.addAll(selected.values());value.keptRecords.clear();value.sourceDate=dateValue[0];value.recordAction=value.records.isEmpty()?"REMOVE":"REPLACE";value.shareNutrition=value.shareDuration=false;value.changed();modal.dismiss();renderCompose();});done.setTag("community-source-selection-done");modal.footer.addView(done);modal.onDismiss=()->{revision[0]++;if(read[0]!=null)read[0].cancel();};modal.show();load[0].run();
+    }
+    private String sourceRecordInfo(JsonObject record,boolean food,boolean includeDate){
+        List<String> parts=new ArrayList<>();if(includeDate&&!str(record,"date").isEmpty())parts.add(str(record,"date"));
+        if(food){String meal=str(record,"mealType");if("BREAKFAST".equals(meal))parts.add("아침");else if("LUNCH".equals(meal))parts.add("점심");else if("DINNER".equals(meal))parts.add("저녁");else if("SNACK".equals(meal))parts.add("간식");String unit=str(record,"amountUnit");if(known(record,"amount")&&("g".equalsIgnoreCase(unit)||"ml".equalsIgnoreCase(unit)))parts.add(CommunitySharePreview.value(record,"amount"," "+unit.toLowerCase(Locale.ROOT)));if(known(record,"calories"))parts.add(CommunitySharePreview.value(record,"calories"," kcal"));}
+        else{if(known(record,"duration"))parts.add(CommunitySharePreview.value(record,"duration","분"));if(known(record,"caloriesBurned"))parts.add(CommunitySharePreview.value(record,"caloriesBurned"," kcal"));}return parts.isEmpty()?"추가 정보 없음":String.join(" · ",parts);
     }
     public void setPhoto(Uri uri){
         if(uri==null||!alive()||draft.busy)return;Draft value=draft;int epoch=++photoEpoch;value.photoProcessing=true;value.error="";renderCompose();
@@ -334,24 +368,35 @@ public final class CommunityScreen extends LinearLayout {
         if(!alive())return;if(!detailMode){postOpener.accept(postId);return;}if(detail!=null)detail.modal.dismiss();DetailUi next=new DetailUi(postId);detail=next;next.show();
     }
     private final class DetailUi{
-        final long postId;final Modal modal=new Modal("게시글",true);final LinearLayout header=column(activity),comments=column(activity);final Field composer=field(activity,"댓글","댓글을 남겨보세요",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        final List<JsonObject> rows=new ArrayList<>();final ActionButton send;final ToggleRow anonymous;Long before;boolean more,loading,sending;String requestId=UUID.randomUUID().toString();JsonObject post;int epoch;Call<?> commentRead;
-        DetailUi(long postId){this.postId=postId;modal.body.addView(header);add(modal.body,t("댓글",16,INK,true),20);add(modal.body,comments,10);composer.input.setSingleLine(false);composer.input.setMaxLines(3);composer.input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1000)});composer.input.setTag("community-comment-input");watch(composer.input,value->{if(!sending)requestId=UUID.randomUUID().toString();});modal.footer.addView(composer.layout);anonymous=toggle(activity,"익명",false,flag->{if(!sending)requestId=UUID.randomUUID().toString();});anonymous.setTag("community-comment-anonymous");LinearLayout controls=row(activity);controls.addView(anonymous,weight());send=button(activity,"댓글 남기기",true,this::send);send.setTag("community-comment-send");controls.addView(send,new LayoutParams(d(152),-2));add(modal.footer,controls,6);modal.onDismiss=()->{epoch++;if(commentRead!=null)commentRead.cancel();if(detail==this)detail=null;};}
-        boolean current(){return alive()&&detail==this&&modal.showing();}
-        void show(){header.addView(t("글을 불러오고 있어요",13,MUTED,false));modal.show();track(gateway.detail(postId,callback(value->{if(current()){update(value);load(false);}},failure->{if(current()){modal.dismiss();error(failure);}})));}
-        void update(JsonObject value){if(!current())return;post=value.deepCopy();header.removeAllViews();header.addView(postCard(post,true));}
+        final long postId;final Modal modal=new Modal("게시글",true);final LinearLayout header=column(activity),comments=column(activity);final TextView commentsHeading=t("댓글",16,INK,true);final Field composer=field(activity,"댓글","댓글을 남겨보세요",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        final List<JsonObject> rows=new ArrayList<>();final Set<Long> locallyPosted=new HashSet<>();final ActionButton send;final ToggleRow anonymous;Long before;boolean more,loading,sending,lastCommentAppend,commentsLoaded,canComment,unavailable;String requestId=UUID.randomUUID().toString(),commentError="";JsonObject post;int epoch,postEpoch;Call<?> commentRead,postRead;
+        DetailUi(long postId){this.postId=postId;modal.body.addView(header);add(modal.body,commentsHeading,20);add(modal.body,comments,10);composer.input.setSingleLine(false);composer.input.setMaxLines(3);composer.input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1000)});composer.input.setTag("community-comment-input");watch(composer.input,value->{if(!sending)requestId=UUID.randomUUID().toString();});modal.footer.addView(composer.layout);anonymous=toggle(activity,"익명",false,flag->{if(!sending)requestId=UUID.randomUUID().toString();});anonymous.setTag("community-comment-anonymous");LinearLayout controls=row(activity);controls.addView(anonymous,weight());send=button(activity,"댓글 남기기",true,this::send);send.setTag("community-comment-send");controls.addView(send,new LayoutParams(d(152),-2));add(modal.footer,controls,6);modal.onDismiss=()->{epoch++;postEpoch++;if(commentRead!=null)commentRead.cancel();if(postRead!=null)postRead.cancel();if(detail==this)detail=null;};}
+        boolean current(){return alive()&&detail==this&&modal.showing()&&!unavailable;}
+        void show(){modal.show();fetchPost(true);}
+        void fetchPost(boolean withComments){
+            if(!current())return;if(postRead!=null)postRead.cancel();int revision=++postEpoch;
+            if(post==null){setCommentAvailability(false);header.removeAllViews();TextView progress=t("글을 불러오고 있어요",13,MUTED,false);progress.setTag("community-detail-loading");header.addView(progress);}
+            postRead=gateway.detail(postId,callback(value->{if(!current()||revision!=postEpoch)return;postRead=null;unavailable=false;update(value);if(withComments)load(false);},failure->{if(!current()||revision!=postEpoch)return;postRead=null;if(failure.status==404)hideUnavailablePost();else if(post==null)setCommentAvailability(false);header.removeAllViews();if(post!=null)header.addView(postCard(post,true));LinearLayout problem=card();problem.setTag("community-detail-error");problem.addView(t(failure.status==404?"이 게시글을 볼 수 없어요":"글을 불러오지 못했어요",16,INK,true));add(problem,t(failure.message,13,MUTED,false),8);if(failure.status!=404){ActionButton retry=button(activity,"다시 불러오기",true,()->fetchPost(withComments));retry.setTag("community-detail-retry");add(problem,retry,12);}else add(problem,button(activity,"이전으로",false,modal::dismiss),12);header.addView(problem);}));track(postRead);
+        }
+        void update(JsonObject value){if(!current()||unavailable)return;post=value.deepCopy();commentsHeading.setVisibility(VISIBLE);comments.setVisibility(VISIBLE);modal.footer.setVisibility(VISIBLE);setCommentAvailability(true);header.removeAllViews();header.addView(postCard(post,true));}
+        void hideUnavailablePost(){unavailable=true;post=null;epoch++;if(commentRead!=null)commentRead.cancel();commentRead=null;loading=more=commentsLoaded=false;before=null;rows.clear();locallyPosted.clear();commentError="";comments.removeAllViews();comments.setVisibility(GONE);commentsHeading.setVisibility(GONE);modal.footer.setVisibility(GONE);setCommentAvailability(false);hideCommentKeyboard();invalidateImages();}
+        void setCommentAvailability(boolean allowed){canComment=allowed;send.setEnabled(allowed&&!sending);anonymous.setEnabled(allowed&&!sending);composer.input.setEnabled(allowed&&!sending);}
         void focus(){composer.input.requestFocus();composer.input.post(()->{android.view.inputmethod.InputMethodManager ime=(android.view.inputmethod.InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE);if(ime!=null)ime.showSoftInput(composer.input,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);});}
-        void load(boolean append){if(!current()||(append&&loading))return;if(!append&&commentRead!=null)commentRead.cancel();loading=true;int revision=++epoch;Long cursor=append?before:null;renderComments();commentRead=gateway.comments(postId,cursor,20,callback(value->{if(!current()||revision!=epoch)return;loading=false;if(!append)rows.clear();Set<Long> known=new HashSet<>();for(JsonObject row:rows)known.add(id(row));for(JsonElement item:array(value,"comments"))if(item.isJsonObject()&&known.add(id(item.getAsJsonObject())))rows.add(item.getAsJsonObject().deepCopy());more=bool(value,"hasMore");before=known(value,"nextBeforeId")?(long)num(value,"nextBeforeId"):null;renderComments();},failure->{if(current()&&revision==epoch){loading=false;renderComments();add(comments,t(failure.message,12,MUTED,false),8);add(comments,button(activity,"댓글 다시 보기",false,()->load(false)),6);}}));track(commentRead);}
-        void renderComments(){comments.removeAllViews();if(rows.isEmpty()&&!loading)comments.addView(t("첫 댓글을 남겨보세요.",13,MUTED,false));for(JsonObject comment:rows){LinearLayout item=column(activity);item.setPadding(0,d(10),0,d(10));LinearLayout top=row(activity);JsonObject author=object(comment,"author");TextView name=t(str(author,"nickname","사용자"),12,INK,true);if(bool(author,"anonymous"))name.setTag("community-anonymous-comment-author-"+id(comment));else{name.setTag("community-author-"+id(author));if(id(author)>0)click(name,"작성자 프로필",()->social.showAuthor(id(author)));}top.addView(name,weight());top.addView(t(time(str(comment,"createdAt")),10,MUTED,false));top.addView(icon("more","댓글 메뉴","community-comment-menu-"+id(comment),()->commentMenu(this,comment)),new LayoutParams(d(48),d(48)));item.addView(top);TextView text=t(str(comment,"text"),13,INK,false);text.setTag("community-comment-"+id(comment));add(item,text,4);add(comments,item,0);View line=new View(activity);line.setBackgroundColor(LINE);comments.addView(line,new LayoutParams(-1,d(1)));}if(loading)add(comments,t("댓글을 불러오고 있어요",12,MUTED,false),8);else if(more)add(comments,button(activity,"이전 댓글 더 보기",false,()->load(true)),8);}
-        void send(){if(!current()||sending)return;String text=composer.value();if(text.isEmpty()){composer.error("댓글을 입력해 주세요.");return;}sending=true;send.setEnabled(false);composer.input.setEnabled(false);anonymous.setEnabled(false);JsonObject body=new JsonObject();body.addProperty("clientRequestId",requestId);body.addProperty("text",text);body.addProperty("anonymous",anonymous.isChecked());track(gateway.addComment(postId,body,callback(comment->{sending=false;if(!detailMode)state.refresh();postChanged.run();if(current()){composer.input.setText("");composer.input.setEnabled(true);anonymous.setEnabled(true);send.setEnabled(true);load(false);reloadPost();}},failure->{sending=false;if(current()){send.setEnabled(true);anonymous.setEnabled(true);composer.input.setEnabled(true);composer.error(failure.message);}})));}
-        void reloadPost(){track(gateway.detail(postId,callback(value->{state.upsert(value);if(current())update(value);})));}
+        void load(boolean append){if(!current()||(append&&loading))return;if(commentRead!=null)commentRead.cancel();locallyPosted.clear();loading=true;lastCommentAppend=append;commentError="";int revision=++epoch;Long cursor=append?before:null;renderComments();commentRead=gateway.comments(postId,cursor,20,callback(value->{if(!current()||revision!=epoch)return;loading=false;commentRead=null;commentsLoaded=true;List<JsonObject> retained=new ArrayList<>();if(!append)for(JsonObject row:rows)if(locallyPosted.contains(id(row)))retained.add(row.deepCopy());if(!append)rows.clear();for(JsonElement item:array(value,"comments"))if(item.isJsonObject())mergeComment(item.getAsJsonObject());for(JsonObject row:retained)mergeComment(row);locallyPosted.clear();more=bool(value,"hasMore");before=known(value,"nextBeforeId")?(long)num(value,"nextBeforeId"):null;renderComments();},failure->{if(current()&&revision==epoch){loading=false;commentRead=null;locallyPosted.clear();commentError=failure.message;renderComments();}}));track(commentRead);}
+        void mergeComment(JsonObject value){long target=id(value);if(target<=0)return;for(int i=0;i<rows.size();i++)if(id(rows.get(i))==target){rows.set(i,value.deepCopy());return;}rows.add(value.deepCopy());rows.sort((first,second)->Long.compare(id(second),id(first)));}
+        void removeComment(long target){locallyPosted.remove(target);rows.removeIf(row->id(row)==target);}
+        void renderComments(){comments.removeAllViews();if(rows.isEmpty()&&!loading&&commentError.isEmpty()){TextView empty=t("첫 댓글을 남겨보세요.",13,MUTED,false);empty.setTag("community-comments-empty");comments.addView(empty);}for(JsonObject comment:rows){LinearLayout item=column(activity);item.setPadding(0,d(10),0,d(10));LinearLayout top=row(activity);JsonObject author=object(comment,"author");TextView name=t(str(author,"nickname","사용자"),12,INK,true);if(bool(author,"anonymous"))name.setTag("community-anonymous-comment-author-"+id(comment));else{name.setTag("community-author-"+id(author));if(id(author)>0)click(name,"작성자 프로필",()->social.showAuthor(id(author)));}top.addView(name,weight());top.addView(t(time(str(comment,"createdAt")),10,MUTED,false));top.addView(icon("more","댓글 메뉴","community-comment-menu-"+id(comment),()->commentMenu(this,comment)),new LayoutParams(d(48),d(48)));item.addView(top);TextView text=t(str(comment,"text"),13,INK,false);text.setTag("community-comment-"+id(comment));add(item,text,4);add(comments,item,0);View line=new View(activity);line.setBackgroundColor(LINE);comments.addView(line,new LayoutParams(-1,d(1)));}if(loading){TextView progress=t("댓글을 불러오고 있어요",12,MUTED,false);progress.setTag("community-comments-loading");add(comments,progress,8);}else if(!commentError.isEmpty()){LinearLayout problem=column(activity);problem.setTag("community-comments-error");problem.addView(t(commentError,12,MUTED,false));ActionButton retry=button(activity,"댓글 다시 보기",false,()->load(lastCommentAppend));retry.setTag("community-comments-retry");add(problem,retry,6);add(comments,problem,8);}else if(more){ActionButton previous=button(activity,"이전 댓글 더 보기",false,()->load(true));previous.setTag("community-comments-more");add(comments,previous,8);}}
+        void send(){if(!current()||sending||!canComment)return;String text=composer.value();if(text.isEmpty()){composer.error("댓글을 입력해 주세요.");return;}sending=true;setCommentAvailability(canComment);JsonObject body=new JsonObject();body.addProperty("clientRequestId",requestId);body.addProperty("text",text);body.addProperty("anonymous",anonymous.isChecked());track(gateway.addComment(postId,body,callback(comment->{sending=false;if(!detailMode)state.refresh();postChanged.run();if(current()){composer.input.setText("");setCommentAvailability(canComment);if(loading)locallyPosted.add(id(comment));mergeComment(comment);commentError="";renderComments();hideCommentKeyboard();if(!commentsLoaded&&!loading)load(false);reloadPost();revealComment(id(comment));}},failure->{sending=false;if(current()){setCommentAvailability(canComment);composer.error(failure.message);}})));}
+        void hideCommentKeyboard(){composer.input.clearFocus();modal.shell.setFocusableInTouchMode(true);modal.shell.requestFocus();android.view.inputmethod.InputMethodManager ime=(android.view.inputmethod.InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE);if(ime!=null)ime.hideSoftInputFromWindow(composer.input.getWindowToken(),0);}
+        void revealComment(long commentId){modal.scroll.post(()->{if(!current())return;View target=comments.findViewWithTag("community-comment-"+commentId);if(target!=null){int y=0;View node=target;while(node!=modal.body&&node.getParent() instanceof View){y+=node.getTop();node=(View)node.getParent();}modal.scroll.scrollTo(0,Math.max(0,y-d(12)));target.announceForAccessibility("댓글을 남겼어요");}});}
+        void reloadPost(){fetchPost(false);}
     }
     private void postMenu(JsonObject post){
         if(bool(post,"mine"))choose("내 게시글",new String[]{"글 수정","삭제"},index->{if(index==0)editPost(post);else confirm("글을 삭제할까요?","공개된 글과 사진이 더 이상 보이지 않아요. 원본 건강 기록은 삭제하지 않아요.","삭제",true,()->track(gateway.deletePost(id(post),callback(value->{invalidateImages();state.removePost(id(post));social.removedPost(id(post));postChanged.run();if(detail!=null&&detail.postId==id(post))detail.modal.dismiss();toast("글을 삭제했어요");}))));});
         else {boolean anonymous=bool(object(post,"author"),"anonymous");choose("게시글 메뉴",new String[]{"신고",anonymous?"이 글 숨기기":"사용자 차단"},index->{if(index==0)report(id(post),null);else if(anonymous)hidePost(post);else block(object(post,"author"));});}
     }
     private void commentMenu(DetailUi owner,JsonObject comment){
-        if(bool(comment,"mine"))choose("내 댓글",new String[]{"수정","삭제"},index->{if(index==0)editText("댓글 수정",str(comment,"text"),1000,(text,modal)->{JsonObject body=new JsonObject();body.addProperty("text",text);modal.lock(true);track(gateway.editComment(id(comment),body,callback(value->{modal.dismiss();postChanged.run();if(owner.current())owner.load(false);},failure->{modal.lock(false);modal.message(failure.message);})));});else confirm("댓글을 삭제할까요?","삭제한 댓글은 다시 표시되지 않아요.","삭제",true,()->track(gateway.deleteComment(id(comment),callback(value->{if(!detailMode)state.refresh();postChanged.run();if(owner.current()){owner.load(false);owner.reloadPost();}}))));});
+        if(bool(comment,"mine"))choose("내 댓글",new String[]{"수정","삭제"},index->{if(index==0)editText("댓글 수정",str(comment,"text"),1000,(text,modal)->{JsonObject body=new JsonObject();body.addProperty("text",text);modal.lock(true);track(gateway.editComment(id(comment),body,callback(value->{modal.dismiss();postChanged.run();if(owner.current()){if(owner.loading)owner.locallyPosted.add(id(value));owner.mergeComment(value);owner.renderComments();}},failure->{modal.lock(false);modal.message(failure.message);})));});else confirm("댓글을 삭제할까요?","삭제한 댓글은 다시 표시되지 않아요.","삭제",true,()->track(gateway.deleteComment(id(comment),callback(value->{if(!detailMode)state.refresh();postChanged.run();if(owner.current()){owner.removeComment(id(comment));owner.load(false);owner.reloadPost();}}))));});
         else {JsonObject author=object(comment,"author");boolean anonymous=bool(author,"anonymous");choose("댓글 메뉴",new String[]{"신고",anonymous?"이 글의 "+str(author,"nickname","익명")+" 숨기기":"사용자 차단"},index->{if(index==0)report(owner.postId,id(comment));else if(anonymous)hideComments(owner,comment);else block(author);});}
     }
     private void report(long postId,Long commentId){
@@ -388,12 +433,12 @@ public final class CommunityScreen extends LinearLayout {
 
     private final class ImportUi{
         final JsonObject post,record;final Modal modal;final Field amount;final ActionButton save;final LinearLayout status=column(activity);
-        LocalDate date=today();String requestId=UUID.randomUUID().toString();long masterId;int revision;Call<?> lookupCall;boolean writing,checking;
+        LocalDate date=today();String requestId=UUID.randomUUID().toString();long masterId;int revision;Call<?> lookupCall;boolean writing,checking,repeatConfirmed;
         ImportUi(JsonObject post){this.post=post.deepCopy();record=object(this.post,"record");modal=new Modal("내 운동 계획에 담기");
             TextView name=t(str(record,"name","운동"),18,INK,true);name.setTag("community-import-name");modal.body.addView(name);
             amount=field(activity,"내가 할 시간 (분)","1~180분",InputType.TYPE_CLASS_NUMBER);amount.input.setTag("community-import-amount");amount.input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(3)});amount.input.setText(CommunityExercisePlanSelection.initialMinutes(record));add(modal.body,amount.layout,14);add(modal.body,status,8);
             LinearLayout controls=row(activity);ActionButton cancel=button(activity,"취소",false,modal::dismiss);cancel.setTag("community-import-cancel");controls.addView(cancel,new LayoutParams(0,-2,1));save=button(activity,"담기",true,this::save);save.setTag("community-import-confirm");save.setEnabled(false);LayoutParams right=new LayoutParams(0,-2,1);right.leftMargin=d(8);controls.addView(save,right);modal.footer.addView(controls);
-            watch(amount.input,value->{requestId=UUID.randomUUID().toString();updateSave();});modal.onDismiss=()->{revision++;if(lookupCall!=null)lookupCall.cancel();};
+            watch(amount.input,value->{requestId=UUID.randomUUID().toString();repeatConfirmed=false;updateSave();});modal.onDismiss=()->{revision++;if(lookupCall!=null)lookupCall.cancel();};
         }
         void show(){modal.show();masterId=CommunityExercisePlanSelection.linkedMasterId(record);if(masterId>0)updateSave();else resolve();}
         void updateSave(){save.setEnabled(!writing&&!checking&&masterId>0&&minutes()!=null);}
@@ -403,10 +448,14 @@ public final class CommunityScreen extends LinearLayout {
         }
         void unavailable(){masterId=0;status.removeAllViews();status.addView(t("연결된 운동 정보가 없어 아직 계획에 담을 수 없어요.",12,MUTED,false));updateSave();}
         void save(){if(!modal.showing()||!alive()||writing||checking||masterId<=0)return;BigDecimal quantity=minutes();if(quantity==null){amount.error("1~180분의 정수를 입력해 주세요.");return;}if(!date.equals(today())){date=today();requestId=UUID.randomUUID().toString();modal.message("날짜가 바뀌었어요. 오늘 계획으로 다시 확인해 주세요.");return;}
+            if(recentlyImported(id(post),record)&&!repeatConfirmed){confirm("같은 운동을 한 번 더 담을까요?",str(record,"name","운동")+"은 방금 오늘 계획에 담았어요. "+quantity.toPlainString()+"분을 추가로 담습니다.","한 번 더 담기",false,()->{repeatConfirmed=true;save();});return;}
             writing=true;modal.lock(true);updateSave();JsonObject body=new JsonObject();body.addProperty("clientRequestId",requestId);body.addProperty("date",date.toString());body.addProperty("exerciseMasterId",masterId);body.addProperty("durationMinutes",quantity.intValueExact());
-            track(gateway.importPlan(id(post),body,callback(value->{writing=false;modal.dismiss();plansChanged.run();toast("오늘의 운동 계획에 담았어요. 코치에서 확인할 수 있어요.");},failure->{writing=false;modal.lock(false);updateSave();modal.message(failure.message);})));
+            track(gateway.importPlan(id(post),body,callback(value->{writing=false;rememberImport(id(post),record);modal.dismiss();plansChanged.run();renderFeed();social.updatedPost(post);if(detail!=null&&detail.post!=null)detail.update(detail.post);toast("오늘의 운동 계획에 담았어요. 코치에서 확인할 수 있어요.");},failure->{writing=false;modal.lock(false);updateSave();modal.message(failure.message);})));
         }
     }
+    private String recentImportKey(long postId,JsonObject record){long master=CommunityExercisePlanSelection.linkedMasterId(record);return postId+"|"+(master>0?"id:"+master:"name:"+CommunityExercisePlanSelection.lookupName(record).trim().toLowerCase(Locale.ROOT).replaceAll("\\s+",""));}
+    private boolean recentlyImported(long postId,JsonObject record){if(!recentImportDate.equals(today())){recentPlanImports.clear();recentImportDate=today();}return recentPlanImports.contains(recentImportKey(postId,record));}
+    private void rememberImport(long postId,JsonObject record){recentlyImported(postId,record);recentPlanImports.add(recentImportKey(postId,record));}
 
     private void reports(){
         Modal modal=new Modal("신고 관리");LinearLayout list=column(activity);modal.body.addView(list);loadReports(modal,list,null,false);modal.show();
@@ -418,7 +467,8 @@ public final class CommunityScreen extends LinearLayout {
     private void resolve(Modal parent,LinearLayout list,JsonObject report,String action){confirm("신고를 처리할까요?","선택한 공개 콘텐츠에만 적용돼요. 건강 기록은 변경하지 않아요.","처리",!"DISMISS".equals(action),()->track(gateway.resolveReport(id(report),action,callback(value->{invalidateImages();if(parent.showing())loadReports(parent,list,null,false);state.refresh();}))));}
 
     private void loadImage(long postId,ImageView view){
-        Bitmap cached=imageCache.get(postId);if(cached!=null){view.setImageBitmap(cached);return;}
+        Bitmap cached=imageCache.get(postId);if(cached!=null){imageReady(view,cached);return;}
+        if(view.getParent() instanceof PostImage)((PostImage)view.getParent()).loading();
         List<ImageView> waiting=imageWaiters.computeIfAbsent(postId,ignored->new ArrayList<>());if(waiting.size()>6)waiting.remove(0);waiting.add(view);
         if(imageLoading.add(postId))imageQueue.add(postId);pumpImages();
     }
@@ -426,12 +476,22 @@ public final class CommunityScreen extends LinearLayout {
         if(!visible||!alive())return;while(imagesRunning<2&&!imageQueue.isEmpty()){
             long postId=imageQueue.remove();int epoch=imageEpoch;imagesRunning++;
             track(gateway.image(postId,callback(bytes->{imagesRunning=Math.max(0,imagesRunning-1);if(epoch!=imageEpoch){pumpImages();return;}BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(bytes,0,bytes.length,bounds);BitmapFactory.Options sample=new BitmapFactory.Options();sample.inSampleSize=Math.max(1,Math.max(bounds.outWidth,bounds.outHeight)/900);Bitmap bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length,sample);
-                if(bitmap!=null){imageCache.put(postId,bitmap);while(imageCache.size()>8)imageCache.remove(imageCache.keySet().iterator().next());List<ImageView> waiting=imageWaiters.remove(postId);if(waiting!=null)for(ImageView view:waiting)if(Long.valueOf(postId).equals(view.getTag()))view.setImageBitmap(bitmap);}imageLoading.remove(postId);pumpImages();},failure->{imagesRunning=Math.max(0,imagesRunning-1);if(epoch==imageEpoch){imageLoading.remove(postId);List<ImageView> waiting=imageWaiters.remove(postId);if(waiting!=null)for(ImageView view:waiting){view.setContentDescription("사진을 불러오지 못했어요. 눌러 다시 확인");view.setOnClickListener(v->{loadImage(postId,view);});}}pumpImages();})));
+                if(bitmap!=null){imageCache.put(postId,bitmap);while(imageCache.size()>8)imageCache.remove(imageCache.keySet().iterator().next());List<ImageView> waiting=imageWaiters.remove(postId);if(waiting!=null)for(ImageView view:waiting)if(Long.valueOf(postId).equals(view.getTag()))imageReady(view,bitmap);}else imageFailed(postId);imageLoading.remove(postId);pumpImages();},failure->{imagesRunning=Math.max(0,imagesRunning-1);if(epoch==imageEpoch){imageLoading.remove(postId);imageFailed(postId);}pumpImages();})));
         }
+    }
+    private void imageReady(ImageView view,Bitmap bitmap){view.setImageBitmap(bitmap);if(view.getParent() instanceof PostImage)((PostImage)view.getParent()).ready();}
+    private void imageFailed(long postId){List<ImageView> waiting=imageWaiters.remove(postId);if(waiting==null)return;for(ImageView view:waiting){if(view.getParent() instanceof PostImage)((PostImage)view.getParent()).failed();else{view.setContentDescription("사진을 불러오지 못했어요. 눌러 다시 확인");view.setOnClickListener(v->loadImage(postId,view));}}}
+    /** A visible loading/error state is separate from the photo's permanent open action. */
+    private final class PostImage extends FrameLayout{
+        final long postId;final boolean full;final ImageView image=new ImageView(activity);final LinearLayout status=column(activity);final TextView message=t("사진을 불러오고 있어요",12,MUTED,false);final ActionButton retry;
+        PostImage(long postId,boolean full){super(activity);this.postId=postId;this.full=full;setBackground(round(activity,SOFT,14,0));setClipToOutline(true);image.setTag(postId);image.setScaleType(ImageView.ScaleType.CENTER_CROP);addView(image,new FrameLayout.LayoutParams(-1,-1));status.setGravity(Gravity.CENTER);status.setPadding(d(12),d(12),d(12),d(12));message.setGravity(Gravity.CENTER);status.addView(message);retry=button(activity,"다시 불러오기",false,()->loadImage(postId,image));retry.setTag("community-image-retry-"+postId);add(status,retry,6);addView(status,new FrameLayout.LayoutParams(-1,-1));loading();}
+        void loading(){status.setTag("community-image-loading-"+postId);status.setVisibility(VISIBLE);message.setText("사진을 불러오고 있어요");retry.setVisibility(GONE);image.setOnClickListener(null);image.setContentDescription("게시글 사진을 불러오는 중");}
+        void failed(){status.setTag("community-image-error-"+postId);status.setVisibility(VISIBLE);message.setText("사진을 불러오지 못했어요");retry.setVisibility(VISIBLE);image.setOnClickListener(null);image.setContentDescription("게시글 사진을 불러오지 못했어요");}
+        void ready(){status.setVisibility(GONE);image.setContentDescription(full?"게시글 사진, 눌러 크게 보기":"게시글 사진, 눌러 게시글 보기");image.setOnClickListener(v->{if(full)openPhoto(postId);else openDetail(postId);});}
     }
     private void invalidateImages(){imageEpoch++;imageCache.clear();imageWaiters.clear();imageQueue.clear();imageLoading.clear();}
     private void openPhoto(long postId){
-        Modal modal=new Modal("사진");ImageView image=new ImageView(activity);image.setScaleType(ImageView.ScaleType.FIT_CENTER);modal.body.addView(image,new LayoutParams(-1,d(360)));TextView status=t("사진을 불러오고 있어요",12,MUTED,false);add(modal.body,status,8);track(gateway.image(postId,callback(bytes->{if(modal.showing()){image.setImageBitmap(BitmapFactory.decodeByteArray(bytes,0,bytes.length));status.setVisibility(GONE);}},failure->{if(modal.showing())status.setText(failure.message);})));modal.show();
+        CommunityPhotoViewer.show(activity,gateway,postId,()->alive()&&(!detailMode||detail!=null&&detail.current()&&detail.post!=null&&id(detail.post)==postId));
     }
 
     private final class Modal{
@@ -453,7 +513,13 @@ public final class CommunityScreen extends LinearLayout {
     }
     private static final class Draft{
         String category="MEAL",text="",requestId=UUID.randomUUID().toString(),error="",expectedUpdatedAt="",recordAction="REPLACE",imageAction="KEEP",groupName="";final List<JsonObject> records=new ArrayList<>(),keptRecords=new ArrayList<>();long editingPostId,groupId;byte[] photo;boolean anonymous,shareNutrition,shareDuration,busy,photoProcessing,existingImage;LocalDate sourceDate=today();
+        final Map<String,CategoryDraft> categories=new HashMap<>();
+        void selectCategory(String next){categories.put(category,new CategoryDraft(this));category=next;records.clear();keptRecords.clear();CategoryDraft saved=categories.get(next);if(saved==null){recordAction="REMOVE";shareNutrition=shareDuration=false;sourceDate=today();}else{for(JsonObject row:saved.records)records.add(row.deepCopy());for(JsonObject row:saved.keptRecords)keptRecords.add(row.deepCopy());recordAction=saved.action;shareNutrition=saved.nutrition;shareDuration=saved.duration;sourceDate=saved.sourceDate;}}
         void changed(){if(!busy){requestId=UUID.randomUUID().toString();error="";}}
+    }
+    private static final class CategoryDraft{
+        final List<JsonObject> records=new ArrayList<>(),keptRecords=new ArrayList<>();final String action;final boolean nutrition,duration;final LocalDate sourceDate;
+        CategoryDraft(Draft value){for(JsonObject row:value.records)records.add(row.deepCopy());for(JsonObject row:value.keptRecords)keptRecords.add(row.deepCopy());action=value.recordAction;nutrition=value.shareNutrition;duration=value.shareDuration;sourceDate=value.sourceDate;}
     }
     private interface TextAction{void run(String text,Modal modal);}
     private void editText(String title,String value,int maximum,TextAction action){Modal modal=new Modal(title);Field field=field(activity,"내용","내용",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);field.input.setSingleLine(false);field.input.setMinLines(3);field.input.setMaxLines(7);field.input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(maximum)});field.input.setText(value);modal.body.addView(field.layout);modal.action("저장",()->{if(field.value().isEmpty()){field.error("내용을 입력해 주세요.");return;}action.run(field.value(),modal);});modal.show();}

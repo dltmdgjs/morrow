@@ -563,6 +563,12 @@ public final class LiveActivity extends AppCompatActivity {
         if(communityScreen==null){communityScreen=new CommunityScreen(this,api,()->communityPhoto.launch("image/*"),this::auth,
                 ()->{state.recordChanged();},()->communityPlans().invalidate());
             communityScreen.setPostOpener(id->communityPost.launch(CommunityPostActivity.intent(this,id)));
+            communityScreen.setJournalOpener(day->{
+                if(state==null||day==null)return;
+                LocalDate now=LocalDate.now(java.time.ZoneId.of("Asia/Seoul"));
+                state.tab=0;state.scroll[0]=0;renderedTab=-1;
+                state.select(day.isAfter(now)?now:day);
+            });
         }
         return communityScreen;
     }
