@@ -94,18 +94,20 @@ class FoodVisionCatalogMatchingIntegrationTest {
     void genericEggOffersOnlyExplicitEggPreparationsNeverRiceBowlsOrOtherCompoundDishes()
             throws Exception {
         List<Long> unrelated = new ArrayList<>();
-        for (String name : List.of("계란 덮밥", "달걀 덮밥", "계란말이", "달걀찜",
+        for (String name : List.of("계란 덮밥", "달걀 덮밥", "계란말이", "날계란",
                 "계란 샌드위치", "계란", "달걀", "달걀_삶은것_노른자", "계란 프라이 햄")) {
             unrelated.add(save(name).getId());
         }
         List<Long> expected = List.of(save("달걀_삶은것").getId(),
                 save("달걀부침(달걀후라이)").getId(), save("달걀후라이").getId(),
-                save("날계란").getId());
+                save("달걀찜").getId(), save("달걀말이").getId());
 
         JsonNode detection = analyze("계란");
         assertThat(detection.path("detectedName").asText()).isEqualTo("계란");
         assertThat(detection.path("confidence").asText()).isEqualTo("HIGH");
         assertThat(detection.path("preparationRequired").asBoolean()).isTrue();
+        assertThat(detection.path("selectionStatus").asText()).isEqualTo("TYPE_REQUIRED");
+        assertThat(detection.path("suggestedFoodMasterId").isNull()).isTrue();
         assertThat(candidateIds(detection)).containsExactlyInAnyOrderElementsOf(expected)
                 .doesNotContainAnyElementsOf(unrelated);
         assertThat(detection.path("candidates").get(0).path("nutritionComplete").asBoolean()).isTrue();
@@ -115,7 +117,9 @@ class FoodVisionCatalogMatchingIntegrationTest {
     @Test
     void explicitlyBoiledEggConnectsReviewedEggSynonymsButNeverFriedRawOrPartialIngredient()
             throws Exception {
-        List<Long> expected = List.of(save("삶은 달걀").getId(), save("달걀_삶은것").getId());
+        // Query aliases resolve to the reviewed catalog name; aliases are not
+        // invented source rows or permission to accept a compound dish.
+        List<Long> expected = List.of(save("달걀_삶은것").getId());
         List<Long> unrelated = List.of(save("달걀후라이").getId(), save("날계란").getId(),
                 save("달걀_삶은것_흰자").getId(), save("삶은 계란 덮밥").getId());
 
@@ -140,7 +144,7 @@ class FoodVisionCatalogMatchingIntegrationTest {
     }
 
     @Test
-    void wholeNameFilterRunsBeforeFiveCandidateLimitAndGeneralSearchStillFindsCompoundDishes()
+    void photoWholeNameFilterStaysStrictWhileManualSearchKeepsCompoundsAfterReviewedKinds()
             throws Exception {
         List<Long> compound = new ArrayList<>();
         for (int i = 0; i < 8; i++) compound.add(save("계란 덮밥 검사 " + i).getId());
@@ -148,8 +152,10 @@ class FoodVisionCatalogMatchingIntegrationTest {
 
         JsonNode detection = analyze("계란");
         assertThat(candidateIds(detection)).containsExactly(boiled.getId());
-        assertThat(foodMasters.search("계란", 20)).extracting(value -> value.id())
-                .containsAll(compound);
+        var manual = foodMasters.search("계란", 20);
+        assertThat(manual).extracting(value -> value.id()).startsWith(boiled.getId()).containsAll(compound);
+        // Partial, noncanonical manual searches retain ordinary discovery.
+        assertThat(foodMasters.search("덮밥", 20)).extracting(value -> value.id()).containsAll(compound);
         assertExistingRecordUnchanged();
     }
 
@@ -169,9 +175,9 @@ class FoodVisionCatalogMatchingIntegrationTest {
     @Test
     void onlyCompleteAndAtMostFiveSemanticMatchesAreReturned() throws Exception {
         List<Long> complete = new ArrayList<>();
-        for (int i = 0; i < 8; i++) complete.add(save("삶은 달걀").getId());
+        for (int i = 0; i < 8; i++) complete.add(save("달걀_삶은것").getId());
         FoodMaster incomplete = masters.save(new FoodMaster("vision-match-fixture", ++row,
-                "삶은 계란", "삶은계란", new BigDecimal("100"), FoodUnit.G,
+                "달걀_삶은것", "달걀_삶은것", new BigDecimal("100"), FoodUnit.G,
                 new BigDecimal("60"), new BigDecimal("180"), null,
                 new BigDecimal("12"), new BigDecimal("10"), null, null, null));
 

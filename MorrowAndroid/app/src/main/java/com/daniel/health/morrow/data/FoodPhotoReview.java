@@ -8,6 +8,7 @@ import java.math.BigDecimal;
 import java.text.Normalizer;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -53,6 +54,7 @@ public final class FoodPhotoReview {
                 JsonObject clean = validatedCandidate(candidate.getAsJsonObject());
                 if (clean != null && seen.add(masterId(clean))) item.candidates.add(clean);
             }
+            item.resolution = CatalogResolution.parse(detection, item.candidates);
             // No catalog nutrition means no recordable food. Keep the exclusion visible without requiring a search.
             if (item.candidates.isEmpty()) review.excludedNames.add(name);
             // Image confidence identifies a label, not a matching catalog food. Retained items start unconfirmed.
@@ -135,17 +137,28 @@ public final class FoodPhotoReview {
         public String amount = "";
         private boolean confirmed;
         private JsonObject confirmedCatalog;
+        private CatalogResolution resolution = CatalogResolution.legacy();
         private Item(String name, String confidence, boolean preparationRequired) {
             detectedName = name; this.confidence = confidence; this.preparationRequired = preparationRequired;
         }
 
-        /** Exact-name proposal only, not automatic food selection. Alias, cooking and nutrition ambiguity require choice. */
+        /** A reviewed server reference or a conservative legacy exact match is a proposal, never confirmation. */
         public JsonObject quickCandidate() {
             if (isConfirmed() || !Set.of("HIGH", "MEDIUM").contains(confidence) || preparationRequired
                     || candidates.isEmpty() || candidates.size() > MAX_CANDIDATES) return null;
             String detected = normalizedName(detectedName);
             // Older/malformed preparation metadata must not make a generic egg safe for shared-card confirmation.
             if ("계란".equals(detected) || "달걀".equals(detected)) return null;
+            if (!resolution.legacy) {
+                if (!resolution.referenceReady()) return null;
+                Set<Long> present = new HashSet<>();
+                for (JsonObject value : candidates) {
+                    JsonObject clean = validatedCandidate(value);
+                    if (clean == null || !present.add(masterId(clean))) return null;
+                }
+                if (!present.equals(new HashSet<>(resolution.choices.get(0).candidateIds))) return null;
+                return referenceFor(resolution.choices.get(0));
+            }
             JsonObject first = validatedCandidate(candidates.get(0));
             if (first == null || !detected.equals(normalizedName(first.get("name").getAsString())))
                 return null;
@@ -154,6 +167,57 @@ public final class FoodPhotoReview {
                 if (next == null || !sameNutritionProfile(first, next)) return null;
             }
             return first.deepCopy();
+        }
+
+        public boolean typeRequired() { return "TYPE_REQUIRED".equals(resolution.status); }
+        public boolean profileRequired() { return "PROFILE_REQUIRED".equals(resolution.status); }
+        public boolean noCatalogMatch() { return "NO_CATALOG_MATCH".equals(resolution.status); }
+        public List<CatalogChoice> catalogChoices() { return resolution.choices; }
+
+        /** Grouping only narrows the editor. Opening a group never confirms a food or estimates nutrition. */
+        public List<JsonObject> candidatesFor(CatalogChoice choice) {
+            List<JsonObject> values = new ArrayList<>();
+            if (choice == null || !resolution.choices.contains(choice)) return values;
+            for (long id : choice.candidateIds) {
+                JsonObject value = candidate(id); if (value != null) values.add(value);
+            }
+            return values;
+        }
+
+        /** This reference remains safe to select only while its validated candidate still exists. */
+        public JsonObject referenceFor(CatalogChoice choice) {
+            if (choice == null || !resolution.choices.contains(choice) || choice.suggestedFoodMasterId == null
+                    || !choice.candidateIds.contains(choice.suggestedFoodMasterId) || candidates.size() > MAX_CANDIDATES) return null;
+            JsonObject reference = candidate(choice.suggestedFoodMasterId);
+            if (reference == null) return null;
+            Set<Long> present = new HashSet<>();
+            for (JsonObject value : candidates) {
+                if (!choice.candidateIds.contains(safeId(value))) continue;
+                JsonObject clean = validatedCandidate(value);
+                if (clean == null || !present.add(masterId(clean)) || !sameQuantityNutritionProfile(reference, clean)) return null;
+            }
+            return present.equals(new HashSet<>(choice.candidateIds)) ? reference : null;
+        }
+
+        public String displayName(JsonObject catalog) {
+            long id = safeId(catalog);
+            for (CatalogChoice choice : resolution.choices)
+                if (choice.candidateIds.contains(id)) return choice.label;
+            return catalog == null ? detectedName : catalog.get("name").getAsString();
+        }
+
+        public String referenceBasis(JsonObject catalog) {
+            if (!resolution.referenceReady() || safeId(catalog) != resolution.suggestedFoodMasterId
+                    || referenceFor(resolution.choices.get(0)) == null) return "";
+            return resolution.referenceBasis;
+        }
+
+        private JsonObject candidate(long id) {
+            for (JsonObject value : candidates) {
+                JsonObject clean = validatedCandidate(value);
+                if (clean != null && masterId(clean) == id) return clean.deepCopy();
+            }
+            return null;
         }
 
         /** Explicitly choosing a LOW/unmatched search result does not promote its image confidence. */
@@ -200,14 +264,125 @@ public final class FoodPhotoReview {
         }
     }
 
+    /** Server-reviewed kind groups. IDs refer only to complete candidates from the same response. */
+    public static final class CatalogChoice {
+        public final String canonicalFoodId, label;
+        public final List<Long> candidateIds;
+        public final Long suggestedFoodMasterId;
+        private CatalogChoice(String canonicalFoodId, String label, List<Long> ids, Long suggested) {
+            this.canonicalFoodId = canonicalFoodId; this.label = label;
+            candidateIds = Collections.unmodifiableList(new ArrayList<>(ids)); suggestedFoodMasterId = suggested;
+        }
+    }
+
+    private static final class CatalogResolution {
+        private static final String[] FIELDS = {"selectionStatus", "canonicalFoodId", "suggestedFoodMasterId",
+                "referenceBasis", "catalogPolicyVersion", "selectionRequired", "choices"};
+        final boolean legacy, selectionRequired;
+        final String status, canonicalFoodId, referenceBasis, policyVersion;
+        final Long suggestedFoodMasterId;
+        final List<CatalogChoice> choices;
+        private CatalogResolution(boolean legacy, String status, String canonical, Long suggested, String basis,
+                String version, boolean required, List<CatalogChoice> choices) {
+            this.legacy = legacy; this.status = status; canonicalFoodId = canonical; suggestedFoodMasterId = suggested;
+            referenceBasis = basis; policyVersion = version; selectionRequired = required;
+            this.choices = Collections.unmodifiableList(new ArrayList<>(choices));
+        }
+        static CatalogResolution legacy() { return new CatalogResolution(true, "LEGACY", null, null, null, null, true, List.of()); }
+        static CatalogResolution invalid() { return new CatalogResolution(false, "INVALID", null, null, null, null, true, List.of()); }
+        boolean referenceReady() {
+            return "REFERENCE_READY".equals(status) && !selectionRequired && canonicalFoodId != null
+                    && suggestedFoodMasterId != null && referenceBasis != null && supportedPolicyVersion(policyVersion)
+                    && choices.size() == 1 && canonicalFoodId.equals(choices.get(0).canonicalFoodId)
+                    && suggestedFoodMasterId.equals(choices.get(0).suggestedFoodMasterId)
+                    && choices.get(0).candidateIds.contains(suggestedFoodMasterId);
+        }
+        static CatalogResolution parse(JsonObject detection, List<JsonObject> candidates) {
+            boolean present = false;
+            for (String field : FIELDS) if (detection.has(field)) present = true;
+            if (!present) return legacy();
+            try {
+                for (String field : FIELDS) if (!detection.has(field)) return invalid();
+                String status = text(detection, "selectionStatus", 20);
+                if (!Set.of("LEGACY", "REFERENCE_READY", "TYPE_REQUIRED", "PROFILE_REQUIRED", "NO_CATALOG_MATCH").contains(status)) return invalid();
+                if (!detection.get("selectionRequired").isJsonPrimitive()
+                        || !detection.getAsJsonPrimitive("selectionRequired").isBoolean()) return invalid();
+                boolean required = detection.get("selectionRequired").getAsBoolean();
+                String canonical = nullableText(detection, "canonicalFoodId", 80);
+                if (canonical != null && !canonical.matches("[a-z][a-z0-9-]{0,79}")) return invalid();
+                Long suggested = nullableId(detection.get("suggestedFoodMasterId"));
+                String basis = nullableText(detection, "referenceBasis", 80), version = nullableText(detection, "catalogPolicyVersion", 100);
+                if (!detection.get("choices").isJsonArray() || detection.getAsJsonArray("choices").size() > MAX_CANDIDATES) return invalid();
+                Set<Long> available = new HashSet<>(); for (JsonObject candidate : candidates) available.add(masterId(candidate));
+                Set<String> canonicalIds = new HashSet<>(); Set<Long> groupedIds = new HashSet<>(); List<CatalogChoice> choices = new ArrayList<>();
+                for (JsonElement element : detection.getAsJsonArray("choices")) {
+                    if (!element.isJsonObject()) return invalid();
+                    JsonObject object = element.getAsJsonObject();
+                    String id = text(object, "canonicalFoodId", 80), label = text(object, "label", 40);
+                    if (!id.matches("[a-z][a-z0-9-]{0,79}") || !canonicalIds.add(id)
+                            || !object.has("candidateIds") || !object.get("candidateIds").isJsonArray()
+                            || !object.has("suggestedFoodMasterId")) return invalid();
+                    JsonArray array = object.getAsJsonArray("candidateIds"); if (array.size() > MAX_CANDIDATES) return invalid();
+                    List<Long> ids = new ArrayList<>();
+                    for (JsonElement value : array) {
+                        Long candidateId = nullableId(value);
+                        if (candidateId == null || !available.contains(candidateId) || !groupedIds.add(candidateId)) return invalid();
+                        ids.add(candidateId);
+                    }
+                    Long reference = nullableId(object.get("suggestedFoodMasterId"));
+                    if (reference != null && !ids.contains(reference)) return invalid();
+                    choices.add(new CatalogChoice(id, label, ids, reference));
+                }
+                if ("LEGACY".equals(status)) {
+                    // Disabled catalogs deliberately retain the old, exact-name compatibility path only.
+                    if (canonical != null || suggested != null || basis != null || version != null
+                            || !choices.isEmpty() || !required) return invalid();
+                    return legacy();
+                }
+                if (!supportedPolicyVersion(version)) return invalid();
+                if ("NO_CATALOG_MATCH".equals(status)) {
+                    if (canonical != null || !required || suggested != null || !choices.isEmpty()) return invalid();
+                    return new CatalogResolution(false, status, null, null, basis, version, true, List.of());
+                }
+                if (canonical == null) return invalid();
+                if ("REFERENCE_READY".equals(status)) {
+                    CatalogResolution value = new CatalogResolution(false, status, canonical, suggested, basis, version, required, choices);
+                    return value.referenceReady() && available.contains(suggested) && groupedIds.equals(available) ? value : invalid();
+                }
+                if (!required || suggested != null) return invalid();
+                if ("PROFILE_REQUIRED".equals(status) && (choices.size() != 1 || !canonical.equals(choices.get(0).canonicalFoodId)
+                        || choices.get(0).suggestedFoodMasterId != null)) return invalid();
+                return new CatalogResolution(false, status, canonical, null, basis, version, true, choices);
+            } catch (RuntimeException ignored) { return invalid(); }
+        }
+        private static String nullableText(JsonObject object, String key, int max) {
+            return object.get(key).isJsonNull() ? null : text(object, key, max);
+        }
+        private static Long nullableId(JsonElement element) {
+            if (element == null) throw invalidResponse();
+            if (element.isJsonNull()) return null;
+            JsonObject wrapper = new JsonObject(); wrapper.add("id", element); return masterId(wrapper);
+        }
+        private static boolean supportedPolicyVersion(String version) {
+            if (version == null || !version.matches("reviewed-food-identities-[0-9]{4}-[0-9]{2}-[0-9]{2}-v1")) return false;
+            try { LocalDate.parse(version.substring("reviewed-food-identities-".length(), version.length() - 3)); return true; }
+            catch (RuntimeException invalid) { return false; }
+        }
+    }
+
     private static String normalizedName(String name) {
         return Normalizer.normalize(name, Normalizer.Form.NFC).replaceAll("[\\s\\p{Z}]+", "").toLowerCase(Locale.ROOT);
     }
 
     /** ID-only catalog duplicates are interchangeable only when their full nutrition and quantity basis agree. */
     private static boolean sameNutritionProfile(JsonObject first, JsonObject next) {
-        if (!normalizedName(first.get("name").getAsString()).equals(normalizedName(next.get("name").getAsString()))
-                || !first.get("baseUnit").getAsString().equals(next.get("baseUnit").getAsString())) return false;
+        return normalizedName(first.get("name").getAsString()).equals(normalizedName(next.get("name").getAsString()))
+                && sameQuantityNutritionProfile(first, next);
+    }
+
+    /** Reviewed aliases may have different display names, never a different quantity or nutrition profile. */
+    private static boolean sameQuantityNutritionProfile(JsonObject first, JsonObject next) {
+        if (!first.get("baseUnit").getAsString().equals(next.get("baseUnit").getAsString())) return false;
         for (String key : new String[]{"baseAmount", "calories", "carbohydrate", "protein", "fat"})
             if (first.get(key).getAsBigDecimal().compareTo(next.get(key).getAsBigDecimal()) != 0) return false;
         return new BigDecimal(FoodCatalogSelection.defaultAmount(first))

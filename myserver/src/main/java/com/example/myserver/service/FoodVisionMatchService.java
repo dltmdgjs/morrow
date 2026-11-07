@@ -20,11 +20,18 @@ public class FoodVisionMatchService {
     @Transactional(readOnly = true)
     public FoodVisionAnalyzeResponse match(FoodVisionAnalysis analysis) {
         List<FoodVisionDetectionResponse> detections = analysis.foods().stream()
-                .map(detection -> new FoodVisionDetectionResponse(
-                        detection.detectedName(),
-                        detection.confidence(),
-                        foodMasters.searchForPhoto(detection.detectedName(), MAX_CANDIDATES),
-                        FoodVisionCatalogMatchPolicy.resolve(detection.detectedName()).preparationRequired()))
+                .map(detection -> {
+                    var resolution = foodMasters.resolveForPhoto(detection.detectedName(), MAX_CANDIDATES);
+                    boolean preparationRequired = FoodVisionCatalogMatchPolicy.resolve(detection.detectedName()).preparationRequired();
+                    // Retains compatibility with isolated clients/mocks of the pre-identity service.
+                    if (resolution == null) return new FoodVisionDetectionResponse(detection.detectedName(),
+                            detection.confidence(), foodMasters.searchForPhoto(detection.detectedName(), MAX_CANDIDATES),
+                            preparationRequired);
+                    return new FoodVisionDetectionResponse(detection.detectedName(), detection.confidence(),
+                            resolution.candidates(), preparationRequired, resolution.selectionStatus(),
+                            resolution.canonicalFoodId(), resolution.suggestedFoodMasterId(), resolution.referenceBasis(),
+                            resolution.catalogPolicyVersion(), resolution.selectionRequired(), resolution.choices());
+                })
                 .toList();
         return new FoodVisionAnalyzeResponse(detections);
     }

@@ -1,0 +1,943 @@
+{
+  "schemaVersion": 1,
+  "policyVersion": "reviewed-food-identities-2026-11-07-v1",
+  "sourceDataset": "food-db-v1",
+  "sourceSha256": "6a5b89650e914b87a0ffb837f3750fb952ac6f5ae29f15f7f062219fa9340f02",
+  "reviewedOn": "2026-11-07",
+  "reviewBasis": "APPLICATION_REVIEWED_NOT_OFFICIAL",
+  "scope": "60 reviewed food identity nodes across rice, noodles, soups/stews, meat, kimchi, namul, tofu, eggs and coffee. This is a bounded seed, not an ontology of all 19,495 CSV rows.",
+  "frozenCriteria": [
+    "Whole-name normalized equivalence only; whitespace and spelling synonyms may alias, but recipe ingredients, animal species, preparation, temperature and dish components are not removed.",
+    "Parent labels are food-type choices, never synonyms for a selected child; generic parents have no representative even when their direct exact-name rows exist.",
+    "A reference is permitted only for a leaf with a single complete nutrition/amount/unit/serving profile across all of its exact-name CSV candidates after identical duplication. It is not a photo-derived recipe or quantity.",
+    "The reference row is either the sole source row or the already-reviewed direct duplicate representative in food-catalog-review-v1.json. No average, minimum-calorie, latest-date, highest-quality, or arbitrary ID ranking is used.",
+    "Representative fingerprints cover every importer-stored value with FoodCatalogPolicy.fingerprint. The independent Java data test reparses the bundled CSV, recomputes fingerprints, and rejects a stale or changed policy.",
+    "Two deliberately unavailable leaves retain empty catalogNames: plain uncooked tofu and raw egg. Generic tofu never aliases tofu kimchi; generic egg never aliases egg rice bowl.",
+    "Plain apple, banana, onion, garlic and unflavoured milk have no supported plain exact-name row in this seed; no fruit/raw ingredient or branded size substitute is fabricated. Unsupported names must retain safe search/no-match behavior.",
+    "Temperature is preserved for iced/hot americano. Existing same-name coffee profile differences remain unresolved and have no reference."
+  ],
+  "benchmarkUse": "Frozen pre-existing candidate pools and gold from the 12-photo Korean-food diagnostic informed common food families and boundary cases only. No accuracy, nutrition, quantity, or full-catalog coverage is claimed by this data review.",
+  "summary": {
+    "canonicalNodeCount": 60,
+    "familyNodeCount": 15,
+    "leafNodeCount": 45,
+    "distinctCatalogNameCount": 56,
+    "coveredSourceRowCount": 220,
+    "reviewedReferenceCount": 8,
+    "unavailableLeafCount": 2,
+    "unresolvedNutritionVariationNodeCount": 41
+  },
+  "unresolvedVariationCounts": [
+    {
+      "id": "rice-white",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-mixed",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-brown",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 5,
+      "distinctStoredFingerprintCount": 5,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-fried",
+      "catalogNameCount": 1,
+      "sourceRowCount": 2,
+      "distinctNutritionProfileCount": 2,
+      "distinctStoredFingerprintCount": 2,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-fried-kimchi",
+      "catalogNameCount": 1,
+      "sourceRowCount": 2,
+      "distinctNutritionProfileCount": 2,
+      "distinctStoredFingerprintCount": 2,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-fried-egg",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-fried-shrimp",
+      "catalogNameCount": 1,
+      "sourceRowCount": 6,
+      "distinctNutritionProfileCount": 5,
+      "distinctStoredFingerprintCount": 5,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-fried-vegetable",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 2,
+      "distinctStoredFingerprintCount": 2,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-bibimbap",
+      "catalogNameCount": 1,
+      "sourceRowCount": 6,
+      "distinctNutritionProfileCount": 6,
+      "distinctStoredFingerprintCount": 6,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-kimbap",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "noodle-naengmyeon-water",
+      "catalogNameCount": 2,
+      "sourceRowCount": 7,
+      "distinctNutritionProfileCount": 6,
+      "distinctStoredFingerprintCount": 6,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "noodle-naengmyeon-spicy",
+      "catalogNameCount": 2,
+      "sourceRowCount": 4,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "noodle-guksu",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "noodle-guksu-janchi",
+      "catalogNameCount": 2,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 5,
+      "distinctStoredFingerprintCount": 5,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "noodle-guksu-spicy",
+      "catalogNameCount": 2,
+      "sourceRowCount": 6,
+      "distinctNutritionProfileCount": 6,
+      "distinctStoredFingerprintCount": 6,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "stew-kimchi",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 2,
+      "distinctStoredFingerprintCount": 2,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "stew-kimchi-pork",
+      "catalogNameCount": 1,
+      "sourceRowCount": 4,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "stew-kimchi-tuna",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 5,
+      "distinctStoredFingerprintCount": 5,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "stew-doenjang",
+      "catalogNameCount": 1,
+      "sourceRowCount": 2,
+      "distinctNutritionProfileCount": 2,
+      "distinctStoredFingerprintCount": 2,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "stew-doenjang-clam",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 2,
+      "distinctStoredFingerprintCount": 2,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "soup-seaweed",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 5,
+      "distinctStoredFingerprintCount": 5,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "soup-seaweed-beef",
+      "catalogNameCount": 2,
+      "sourceRowCount": 7,
+      "distinctNutritionProfileCount": 7,
+      "distinctStoredFingerprintCount": 7,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "soup-beansprout",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "meat-beef-bulgogi",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "meat-pork-bulgogi-soy",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "meat-pork-bulgogi-spicy",
+      "catalogNameCount": 1,
+      "sourceRowCount": 4,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "meat-duck-bulgogi",
+      "catalogNameCount": 1,
+      "sourceRowCount": 4,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "kimchi-radish-cube",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "kimchi-cucumber",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "namul-spinach",
+      "catalogNameCount": 1,
+      "sourceRowCount": 4,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "namul-soybean-sprout",
+      "catalogNameCount": 1,
+      "sourceRowCount": 2,
+      "distinctNutritionProfileCount": 2,
+      "distinctStoredFingerprintCount": 2,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "namul-mungbean-sprout",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "namul-bracken",
+      "catalogNameCount": 2,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "tofu-pan-fried",
+      "catalogNameCount": 1,
+      "sourceRowCount": 6,
+      "distinctNutritionProfileCount": 6,
+      "distinctStoredFingerprintCount": 6,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "tofu-braised",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 5,
+      "distinctStoredFingerprintCount": 5,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "tofu-kimchi",
+      "catalogNameCount": 1,
+      "sourceRowCount": 4,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "egg-fried",
+      "catalogNameCount": 2,
+      "sourceRowCount": 6,
+      "distinctNutritionProfileCount": 6,
+      "distinctStoredFingerprintCount": 6,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "egg-rolled",
+      "catalogNameCount": 1,
+      "sourceRowCount": 4,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "drink-americano",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 5,
+      "distinctStoredFingerprintCount": 5,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "drink-americano-iced",
+      "catalogNameCount": 1,
+      "sourceRowCount": 20,
+      "distinctNutritionProfileCount": 20,
+      "distinctStoredFingerprintCount": 20,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "drink-americano-hot",
+      "catalogNameCount": 1,
+      "sourceRowCount": 20,
+      "distinctNutritionProfileCount": 19,
+      "distinctStoredFingerprintCount": 19,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    }
+  ],
+  "nodeReview": [
+    {
+      "id": "rice-cooked",
+      "catalogNameCount": 0,
+      "sourceRowCount": 0,
+      "distinctNutritionProfileCount": 0,
+      "distinctStoredFingerprintCount": 0,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-white",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-mixed",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-brown",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 5,
+      "distinctStoredFingerprintCount": 5,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-fried",
+      "catalogNameCount": 1,
+      "sourceRowCount": 2,
+      "distinctNutritionProfileCount": 2,
+      "distinctStoredFingerprintCount": 2,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-fried-kimchi",
+      "catalogNameCount": 1,
+      "sourceRowCount": 2,
+      "distinctNutritionProfileCount": 2,
+      "distinctStoredFingerprintCount": 2,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-fried-egg",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-fried-shrimp",
+      "catalogNameCount": 1,
+      "sourceRowCount": 6,
+      "distinctNutritionProfileCount": 5,
+      "distinctStoredFingerprintCount": 5,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-fried-vegetable",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 2,
+      "distinctStoredFingerprintCount": 2,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-bibimbap",
+      "catalogNameCount": 1,
+      "sourceRowCount": 6,
+      "distinctNutritionProfileCount": 6,
+      "distinctStoredFingerprintCount": 6,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "rice-kimbap",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "noodle-naengmyeon",
+      "catalogNameCount": 0,
+      "sourceRowCount": 0,
+      "distinctNutritionProfileCount": 0,
+      "distinctStoredFingerprintCount": 0,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "noodle-naengmyeon-water",
+      "catalogNameCount": 2,
+      "sourceRowCount": 7,
+      "distinctNutritionProfileCount": 6,
+      "distinctStoredFingerprintCount": 6,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "noodle-naengmyeon-spicy",
+      "catalogNameCount": 2,
+      "sourceRowCount": 4,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "noodle-guksu",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "noodle-guksu-janchi",
+      "catalogNameCount": 2,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 5,
+      "distinctStoredFingerprintCount": 5,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "noodle-guksu-spicy",
+      "catalogNameCount": 2,
+      "sourceRowCount": 6,
+      "distinctNutritionProfileCount": 6,
+      "distinctStoredFingerprintCount": 6,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "noodle-japchae",
+      "catalogNameCount": 1,
+      "sourceRowCount": 1,
+      "distinctNutritionProfileCount": 1,
+      "distinctStoredFingerprintCount": 1,
+      "representativeSourceRowNumber": 337,
+      "decision": "REVIEWED_REFERENCE_ONLY"
+    },
+    {
+      "id": "stew-kimchi",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 2,
+      "distinctStoredFingerprintCount": 2,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "stew-kimchi-pork",
+      "catalogNameCount": 1,
+      "sourceRowCount": 4,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "stew-kimchi-tuna",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 5,
+      "distinctStoredFingerprintCount": 5,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "stew-doenjang",
+      "catalogNameCount": 1,
+      "sourceRowCount": 2,
+      "distinctNutritionProfileCount": 2,
+      "distinctStoredFingerprintCount": 2,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "stew-doenjang-tofu",
+      "catalogNameCount": 1,
+      "sourceRowCount": 1,
+      "distinctNutritionProfileCount": 1,
+      "distinctStoredFingerprintCount": 1,
+      "representativeSourceRowNumber": 198,
+      "decision": "REVIEWED_REFERENCE_ONLY"
+    },
+    {
+      "id": "stew-doenjang-clam",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 2,
+      "distinctStoredFingerprintCount": 2,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "soup-seaweed",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 5,
+      "distinctStoredFingerprintCount": 5,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "soup-seaweed-beef",
+      "catalogNameCount": 2,
+      "sourceRowCount": 7,
+      "distinctNutritionProfileCount": 7,
+      "distinctStoredFingerprintCount": 7,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "soup-beansprout",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "meat-bulgogi",
+      "catalogNameCount": 0,
+      "sourceRowCount": 0,
+      "distinctNutritionProfileCount": 0,
+      "distinctStoredFingerprintCount": 0,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "meat-beef-bulgogi",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "meat-pork-bulgogi",
+      "catalogNameCount": 0,
+      "sourceRowCount": 0,
+      "distinctNutritionProfileCount": 0,
+      "distinctStoredFingerprintCount": 0,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "meat-pork-bulgogi-soy",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "meat-pork-bulgogi-spicy",
+      "catalogNameCount": 1,
+      "sourceRowCount": 4,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "meat-duck-bulgogi",
+      "catalogNameCount": 1,
+      "sourceRowCount": 4,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "meat-pork-belly",
+      "catalogNameCount": 0,
+      "sourceRowCount": 0,
+      "distinctNutritionProfileCount": 0,
+      "distinctStoredFingerprintCount": 0,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "meat-pork-belly-grilled",
+      "catalogNameCount": 1,
+      "sourceRowCount": 1,
+      "distinctNutritionProfileCount": 1,
+      "distinctStoredFingerprintCount": 1,
+      "representativeSourceRowNumber": 255,
+      "decision": "REVIEWED_REFERENCE_ONLY"
+    },
+    {
+      "id": "meat-pork-belly-grilled-spicy",
+      "catalogNameCount": 1,
+      "sourceRowCount": 1,
+      "distinctNutritionProfileCount": 1,
+      "distinctStoredFingerprintCount": 1,
+      "representativeSourceRowNumber": 256,
+      "decision": "REVIEWED_REFERENCE_ONLY"
+    },
+    {
+      "id": "kimchi",
+      "catalogNameCount": 0,
+      "sourceRowCount": 0,
+      "distinctNutritionProfileCount": 0,
+      "distinctStoredFingerprintCount": 0,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "kimchi-napa",
+      "catalogNameCount": 1,
+      "sourceRowCount": 1,
+      "distinctNutritionProfileCount": 1,
+      "distinctStoredFingerprintCount": 1,
+      "representativeSourceRowNumber": 16291,
+      "decision": "REVIEWED_REFERENCE_ONLY"
+    },
+    {
+      "id": "kimchi-radish-cube",
+      "catalogNameCount": 1,
+      "sourceRowCount": 3,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "kimchi-young-radish",
+      "catalogNameCount": 1,
+      "sourceRowCount": 1,
+      "distinctNutritionProfileCount": 1,
+      "distinctStoredFingerprintCount": 1,
+      "representativeSourceRowNumber": 16298,
+      "decision": "REVIEWED_REFERENCE_ONLY"
+    },
+    {
+      "id": "kimchi-cucumber",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "namul",
+      "catalogNameCount": 0,
+      "sourceRowCount": 0,
+      "distinctNutritionProfileCount": 0,
+      "distinctStoredFingerprintCount": 0,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "namul-spinach",
+      "catalogNameCount": 1,
+      "sourceRowCount": 4,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "namul-soybean-sprout",
+      "catalogNameCount": 1,
+      "sourceRowCount": 2,
+      "distinctNutritionProfileCount": 2,
+      "distinctStoredFingerprintCount": 2,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "namul-mungbean-sprout",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "namul-bracken",
+      "catalogNameCount": 2,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "tofu",
+      "catalogNameCount": 0,
+      "sourceRowCount": 0,
+      "distinctNutritionProfileCount": 0,
+      "distinctStoredFingerprintCount": 0,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "tofu-plain",
+      "catalogNameCount": 0,
+      "sourceRowCount": 0,
+      "distinctNutritionProfileCount": 0,
+      "distinctStoredFingerprintCount": 0,
+      "representativeSourceRowNumber": null,
+      "decision": "NO_EXACT_CATALOG_ROW"
+    },
+    {
+      "id": "tofu-pan-fried",
+      "catalogNameCount": 1,
+      "sourceRowCount": 6,
+      "distinctNutritionProfileCount": 6,
+      "distinctStoredFingerprintCount": 6,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "tofu-braised",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 5,
+      "distinctStoredFingerprintCount": 5,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "tofu-kimchi",
+      "catalogNameCount": 1,
+      "sourceRowCount": 4,
+      "distinctNutritionProfileCount": 4,
+      "distinctStoredFingerprintCount": 4,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "egg",
+      "catalogNameCount": 0,
+      "sourceRowCount": 0,
+      "distinctNutritionProfileCount": 0,
+      "distinctStoredFingerprintCount": 0,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "egg-raw",
+      "catalogNameCount": 0,
+      "sourceRowCount": 0,
+      "distinctNutritionProfileCount": 0,
+      "distinctStoredFingerprintCount": 0,
+      "representativeSourceRowNumber": null,
+      "decision": "NO_EXACT_CATALOG_ROW"
+    },
+    {
+      "id": "egg-boiled",
+      "catalogNameCount": 1,
+      "sourceRowCount": 1,
+      "distinctNutritionProfileCount": 1,
+      "distinctStoredFingerprintCount": 1,
+      "representativeSourceRowNumber": 16352,
+      "decision": "REVIEWED_REFERENCE_ONLY"
+    },
+    {
+      "id": "egg-fried",
+      "catalogNameCount": 2,
+      "sourceRowCount": 6,
+      "distinctNutritionProfileCount": 6,
+      "distinctStoredFingerprintCount": 6,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "egg-rolled",
+      "catalogNameCount": 1,
+      "sourceRowCount": 4,
+      "distinctNutritionProfileCount": 3,
+      "distinctStoredFingerprintCount": 3,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "egg-steamed",
+      "catalogNameCount": 1,
+      "sourceRowCount": 4,
+      "distinctNutritionProfileCount": 1,
+      "distinctStoredFingerprintCount": 1,
+      "representativeSourceRowNumber": 16755,
+      "decision": "REVIEWED_REFERENCE_ONLY"
+    },
+    {
+      "id": "drink-americano",
+      "catalogNameCount": 1,
+      "sourceRowCount": 5,
+      "distinctNutritionProfileCount": 5,
+      "distinctStoredFingerprintCount": 5,
+      "representativeSourceRowNumber": null,
+      "decision": "FOOD_TYPE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "drink-americano-iced",
+      "catalogNameCount": 1,
+      "sourceRowCount": 20,
+      "distinctNutritionProfileCount": 20,
+      "distinctStoredFingerprintCount": 20,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    },
+    {
+      "id": "drink-americano-hot",
+      "catalogNameCount": 1,
+      "sourceRowCount": 20,
+      "distinctNutritionProfileCount": 19,
+      "distinctStoredFingerprintCount": 19,
+      "representativeSourceRowNumber": null,
+      "decision": "NUTRITION_PROFILE_CHOICE_REQUIRED"
+    }
+  ]
+}

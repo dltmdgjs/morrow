@@ -10,6 +10,7 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class FoodPhotoReviewTest {
+    private static final String POLICY_VERSION = "reviewed-food-identities-2026-11-07-v1";
     @Test public void everyImageConfidenceRequiresExplicitFoodConfirmationBeforeCalculation() {
         for (String confidence : new String[]{"HIGH", "MEDIUM", "LOW"}) {
             JsonObject candidate = food(7); candidate.addProperty("servingWeight", "61.30");
@@ -437,6 +438,277 @@ public final class FoodPhotoReviewTest {
         assertUnavailable(review.preview(member())); expectInvalid(() -> review.buildPayload(LocalDate.now(), "LUNCH"));
         FoodPhotoReview manualReview = namedReview("김치", "HIGH"); var manual = manualReview.addManual();
         manual.candidates.add(namedFood(1, "직접 추가")); assertNull(manual.quickCandidate()); assertEquals(0, manualReview.confirmQuickCandidates());
+    }
+
+    @Test public void reviewedUnambiguousAliasesAreProposalsNotAutomaticSelectionOrNutrition() {
+        for (String[] alias : new String[][]{{"바나나", "바나나, 생것", "fruit-banana"},
+                {"오이", "오이, 생것", "vegetable-cucumber"}, {"수박", "수박, 생것", "fruit-watermelon"}}) {
+            for (String confidence : new String[]{"HIGH", "MEDIUM"}) {
+                JsonObject response = resolvedResponse(alias[0], confidence, "REFERENCE_READY", alias[2], 7L,
+                        choice(alias[2], alias[0], 7L, 7), namedFood(7, alias[1]));
+                JsonObject original = response.deepCopy(); FoodPhotoReview review = FoodPhotoReview.parse(response);
+                var item = review.items.get(0);
+                assertEquals(7, FoodPhotoReview.masterId(item.quickCandidate()));
+                assertEquals(alias[0], item.displayName(item.quickCandidate()));
+                assertEquals("기본 참고 영양", item.referenceBasis(item.quickCandidate()));
+                assertEquals(confidence, item.confidence); assertNull(item.selected); assertEquals("", item.amount);
+                assertFalse(item.isConfirmed()); assertFalse(review.ready()); assertUnavailable(review.preview(member()));
+                expectInvalid(() -> review.buildPayload(LocalDate.now(), "LUNCH"));
+                assertEquals(original, response); assertEquals(1, review.confirmQuickCandidates());
+                assertTrue(review.ready()); assertEquals(original, response);
+            }
+        }
+    }
+
+    @Test public void reviewedReferenceUsesOnlyTheExplicitSuggestedIdNotFirstOrLowestCandidate() {
+        JsonObject first = namedFood(1, "바나나, 같은 영양의 다른 DB 표기"); first.addProperty("servingWeight", "123.40");
+        JsonObject reference = namedFood(99, "바나나, 생것"); reference.addProperty("servingWeight", "123.40");
+        JsonObject response = resolvedResponse("바나나", "HIGH", "REFERENCE_READY", "fruit-banana", 99L,
+                choice("fruit-banana", "바나나", 99L, 1, 99), first, reference);
+        FoodPhotoReview review = FoodPhotoReview.parse(response); var item = review.items.get(0);
+        assertEquals(99, FoodPhotoReview.masterId(item.quickCandidate())); assertFalse(item.isConfirmed());
+        assertEquals(1, review.confirmQuickCandidates()); assertEquals(99, FoodPhotoReview.masterId(item.selected));
+        assertEquals("123.4", item.amount); assertDecimal("247", item.preview(member()).calories);
+    }
+
+    @Test public void reviewedReferenceCannotApproveMixedQuantityUnitOrNutritionProfiles() {
+        for (String field : new String[]{"baseAmount", "baseUnit", "servingWeight", "calories", "carbohydrate", "protein", "fat"}) {
+            JsonObject reference = namedFood(7, "바나나, 생것"), conflicting = namedFood(8, "바나나");
+            if ("baseUnit".equals(field)) conflicting.addProperty(field, "ml");
+            else conflicting.addProperty(field, "201");
+            JsonObject response = resolvedResponse("바나나", "HIGH", "REFERENCE_READY", "fruit-banana", 7L,
+                    choice("fruit-banana", "바나나", 7L, 7, 8), reference, conflicting);
+            FoodPhotoReview review = FoodPhotoReview.parse(response); var item = review.items.get(0);
+            assertNull("Mixed " + field, item.quickCandidate());
+            assertNull(item.referenceFor(item.catalogChoices().get(0))); assertEquals("", item.referenceBasis(reference));
+            assertEquals(0, review.confirmQuickCandidates()); assertNull(item.selected); assertEquals("", item.amount);
+            assertUnavailable(review.preview(member())); expectInvalid(() -> review.buildPayload(LocalDate.now(), "LUNCH"));
+            item.select(reference); assertTrue(review.ready()); assertEquals("", item.referenceBasis(item.selected));
+        }
+    }
+
+    @Test public void parentKindReferencesWithConflictingProfilesRequireAnExplicitProfileChoice() {
+        JsonObject reference = namedFood(7, "달걀_삶은것"), conflicting = namedFood(8, "삶은 계란");
+        conflicting.addProperty("calories", "500");
+        JsonObject response = resolvedResponse("계란", "HIGH", "TYPE_REQUIRED", "egg", null,
+                choice("egg-boiled", "삶은 달걀", 7L, 7, 8), conflicting, reference);
+        FoodPhotoReview review = FoodPhotoReview.parse(response); var item = review.items.get(0);
+        assertTrue(item.typeRequired()); assertNull(item.referenceFor(item.catalogChoices().get(0)));
+        assertEquals(2, item.candidatesFor(item.catalogChoices().get(0)).size());
+        assertNull(item.quickCandidate()); assertEquals(0, review.confirmQuickCandidates());
+        assertNull(item.selected); assertEquals("", item.amount); assertUnavailable(review.preview(member()));
+        item.select(reference); assertTrue(review.ready());
+        // Equivalent profiles may retain a reviewed kind reference despite differing display-name aliases.
+        conflicting.addProperty("calories", "200");
+        item = FoodPhotoReview.parse(response).items.get(0);
+        assertEquals(7, FoodPhotoReview.masterId(item.referenceFor(item.catalogChoices().get(0))));
+        assertNull(item.selected); assertEquals("", item.amount);
+    }
+
+    @Test public void genericParentRequiresKindChoiceEvenWithOneAvailableChildReference() {
+        JsonObject response = resolvedResponse("냉면", "HIGH", "TYPE_REQUIRED", "noodle-naengmyeon", null,
+                choice("noodle-naengmyeon-water", "물냉면", 7L, 7), namedFood(7, "물냉면, 일반"));
+        FoodPhotoReview review = FoodPhotoReview.parse(response); var item = review.items.get(0);
+        assertTrue(item.typeRequired()); assertFalse(item.profileRequired()); assertNull(item.quickCandidate());
+        assertEquals(0, review.confirmQuickCandidates()); assertNull(item.selected); assertUnavailable(review.preview(member()));
+        assertEquals("물냉면", item.catalogChoices().get(0).label);
+        JsonObject explicitChoice = item.referenceFor(item.catalogChoices().get(0)); assertNotNull(explicitChoice);
+        assertNull(item.selected); item.select(explicitChoice); assertTrue(review.ready());
+    }
+
+    @Test public void ambiguousProfilesStayUnconfirmedIncludingAGroupWithOnlyOneRemainingCandidate() {
+        for (int count : new int[]{1, 2}) {
+            JsonObject response = resolvedResponse("김치찌개", "HIGH", "PROFILE_REQUIRED", "stew-kimchi-pork", null,
+                    count == 1 ? choice("stew-kimchi-pork", "돼지고기 김치찌개", null, 7)
+                            : choice("stew-kimchi-pork", "돼지고기 김치찌개", null, 7, 8),
+                    count == 1 ? new JsonObject[]{namedFood(7, "김치찌개, 돼지고기")}
+                            : new JsonObject[]{namedFood(7, "김치찌개, 돼지고기"), namedFood(8, "김치찌개, 돼지고기")});
+            FoodPhotoReview review = FoodPhotoReview.parse(response); var item = review.items.get(0);
+            assertTrue(item.profileRequired()); assertNull(item.quickCandidate());
+            assertEquals(0, review.confirmQuickCandidates()); assertNull(item.referenceFor(item.catalogChoices().get(0)));
+            assertEquals(count, item.candidatesFor(item.catalogChoices().get(0)).size());
+            assertFalse(item.isConfirmed()); assertEquals("", item.amount); assertUnavailable(item.preview(member()));
+        }
+    }
+
+    @Test public void malformedOrUnknownResolutionNeverFallsBackToAnOtherwiseExactLegacyProposal() {
+        for (String field : new String[]{"selectionStatus", "canonicalFoodId", "suggestedFoodMasterId", "referenceBasis",
+                "catalogPolicyVersion", "selectionRequired", "choices"}) {
+            JsonObject response = referenceResponse(); detection(response).remove(field);
+            assertManualOnly(response);
+        }
+        for (String field : new String[]{"selectionStatus", "canonicalFoodId", "suggestedFoodMasterId", "referenceBasis",
+                "catalogPolicyVersion", "selectionRequired", "choices"}) {
+            JsonObject response = referenceResponse(); detection(response).add(field, JsonNull.INSTANCE);
+            assertManualOnly(response);
+        }
+        for (String version : new String[]{"", "food-identity-v1", "reviewed-food-identities-2026-11-07-v2",
+                "reviewed-food-identities-2026-02-30-v1"}) {
+            JsonObject response = referenceResponse(); detection(response).addProperty("catalogPolicyVersion", version);
+            assertManualOnly(response);
+        }
+        JsonObject response = referenceResponse(); detection(response).addProperty("selectionStatus", "AUTOMATIC"); assertManualOnly(response);
+        response = referenceResponse(); detection(response).addProperty("selectionRequired", true); assertManualOnly(response);
+        response = referenceResponse(); detection(response).addProperty("selectionRequired", "false"); assertManualOnly(response);
+        response = referenceResponse(); detection(response).addProperty("canonicalFoodId", "Fruit/Banana"); assertManualOnly(response);
+    }
+
+    @Test public void absentStaleOrOutOfGroupSuggestedIdsCannotBecomeSharedCardProposals() {
+        JsonObject response = referenceResponse(); detection(response).addProperty("suggestedFoodMasterId", 999); assertManualOnly(response);
+        response = referenceResponse(); detection(response).addProperty("suggestedFoodMasterId", "7.0"); assertManualOnly(response);
+        response = referenceResponse(); detection(response).getAsJsonArray("choices").get(0).getAsJsonObject()
+                .addProperty("suggestedFoodMasterId", 999); assertManualOnly(response);
+        response = referenceResponse(); JsonArray ids = new JsonArray(); ids.add(999);
+        detection(response).getAsJsonArray("choices").get(0).getAsJsonObject().add("candidateIds", ids); assertManualOnly(response);
+        response = referenceResponse(); detection(response).getAsJsonArray("candidates").get(0).getAsJsonObject().addProperty("id", 8);
+        assertManualOnly(response);
+        response = referenceResponse(); detection(response).getAsJsonArray("choices").get(0).getAsJsonObject()
+                .addProperty("canonicalFoodId", "fruit-apple"); assertManualOnly(response);
+    }
+
+    @Test public void referenceCannotHideOtherFoodKindsOrUngroupedCandidateAmbiguity() {
+        JsonObject response = referenceResponse(); detection(response).getAsJsonArray("choices")
+                .add(choice("fruit-apple", "사과", 8L, 8));
+        detection(response).getAsJsonArray("candidates").add(namedFood(8, "사과")); assertManualOnly(response);
+        response = referenceResponse(); detection(response).getAsJsonArray("candidates").add(namedFood(8, "사과"));
+        assertManualOnly(response);
+        response = referenceResponse(); detection(response).getAsJsonArray("choices")
+                .add(choice("fruit-banana", "바나나", 7L, 7)); assertManualOnly(response);
+    }
+
+    @Test public void supportedDatedV1PolicyRevisionsDoNotRequireClientDateReleases() {
+        for (String version : new String[]{"reviewed-food-identities-2026-11-07-v1", "reviewed-food-identities-2027-01-01-v1"}) {
+            JsonObject response = referenceResponse(); detection(response).addProperty("catalogPolicyVersion", version);
+            assertNotNull(FoodPhotoReview.parse(response).items.get(0).quickCandidate());
+        }
+    }
+
+    @Test public void newMetadataCannotOverrideLowConfidenceOrPreparationRequirements() {
+        JsonObject response = referenceResponse(); detection(response).addProperty("confidence", "LOW"); assertManualOnly(response);
+        response = referenceResponse(); detection(response).addProperty("preparationRequired", true); assertManualOnly(response);
+        for (String genericEgg : new String[]{"계란", "달걀"}) {
+            response = referenceResponse(); detection(response).addProperty("detectedName", genericEgg); assertManualOnly(response);
+        }
+    }
+
+    @Test public void reviewedReferencesRevalidateCandidateMembershipAndNutritionAtConfirmationTime() {
+        for (String changed : new String[]{"nutrition", "id", "extra", "missing"}) {
+            FoodPhotoReview review = FoodPhotoReview.parse(referenceResponse()); var item = review.items.get(0);
+            if ("nutrition".equals(changed)) item.candidates.get(0).add("protein", JsonNull.INSTANCE);
+            if ("id".equals(changed)) item.candidates.get(0).addProperty("id", 8);
+            if ("extra".equals(changed)) item.candidates.add(namedFood(8, "사과"));
+            if ("missing".equals(changed)) item.candidates.clear();
+            assertNull(item.quickCandidate()); assertEquals(0, review.confirmQuickCandidates());
+            assertNull(item.selected); assertFalse(item.isConfirmed()); assertUnavailable(review.preview(member()));
+        }
+    }
+
+    @Test public void missingAndExplicitLegacyMetadataKeepConservativeExactNameCompatibility() {
+        FoodPhotoReview missing = namedReview("바나나", "HIGH", namedFood(7, "바나나"));
+        assertEquals(1, missing.quickConfirmCount()); assertFalse(missing.ready());
+        JsonObject response = resolvedResponse("바나나", "HIGH", "LEGACY", null, null, null, namedFood(7, "바나나"));
+        detection(response).add("referenceBasis", JsonNull.INSTANCE); detection(response).add("catalogPolicyVersion", JsonNull.INSTANCE);
+        FoodPhotoReview legacy = FoodPhotoReview.parse(response); assertEquals(1, legacy.quickConfirmCount()); assertFalse(legacy.ready());
+        detection(response).getAsJsonArray("candidates").get(0).getAsJsonObject().addProperty("name", "바나나, 생것");
+        assertEquals(0, FoodPhotoReview.parse(response).quickConfirmCount());
+    }
+
+    @Test public void legacyMetadataCannotUseANonNullPolicyVersionToBypassFailClosedValidation() {
+        for (String version : new String[]{POLICY_VERSION, "reviewed-food-identities-2026-11-07-v2", "bad-version", ""}) {
+            JsonObject response = resolvedResponse("바나나", "HIGH", "LEGACY", null, null, null, namedFood(7, "바나나"));
+            detection(response).add("referenceBasis", JsonNull.INSTANCE);
+            detection(response).addProperty("catalogPolicyVersion", version);
+            assertManualOnly(response);
+        }
+    }
+
+    @Test public void noCatalogMatchAllowsNullIdentityAndEmptyCandidatesWithoutInventingASelection() {
+        JsonObject response = resolvedResponse("등록 전 음식", "HIGH", "NO_CATALOG_MATCH", null, null, null);
+        FoodPhotoReview review = FoodPhotoReview.parse(response);
+        assertTrue(review.items.isEmpty()); assertEquals(java.util.List.of("등록 전 음식"), review.excludedNames);
+        assertEquals(0, review.quickConfirmCount()); assertEquals(0, review.confirmQuickCandidates());
+        assertFalse(review.ready()); assertUnavailable(review.preview(member()));
+        expectInvalid(() -> review.buildPayload(LocalDate.now(), "LUNCH"));
+    }
+
+    @Test public void noCatalogMatchAllowsExactFallbackCandidatesButNeverLegacyQuickConfirmation() {
+        JsonObject response = resolvedResponse("등록 전 음식", "HIGH", "NO_CATALOG_MATCH", null, null, null,
+                namedFood(7, "등록 전 음식"));
+        FoodPhotoReview review = FoodPhotoReview.parse(response); var item = review.items.get(0);
+        assertTrue(item.noCatalogMatch()); assertFalse(item.typeRequired()); assertFalse(item.profileRequired());
+        assertTrue(item.catalogChoices().isEmpty()); assertNull(item.quickCandidate()); assertEquals(0, review.confirmQuickCandidates());
+        assertNull(item.selected); assertEquals("", item.amount); assertUnavailable(review.preview(member()));
+        expectInvalid(() -> review.buildPayload(LocalDate.now(), "LUNCH"));
+        item.select(item.candidates.get(0)); assertTrue(review.ready());
+        assertEquals(7, review.buildPayload(LocalDate.now(), "LUNCH").getAsJsonArray("items").get(0)
+                .getAsJsonObject().get("foodMasterId").getAsLong());
+    }
+
+    @Test public void malformedNoCatalogMatchMetadataCannotMasqueradeAsANormalMissingIdentity() {
+        for (String field : new String[]{"canonicalFoodId", "suggestedFoodMasterId", "selectionRequired", "choices", "catalogPolicyVersion"}) {
+            JsonObject response = resolvedResponse("등록 전 음식", "HIGH", "NO_CATALOG_MATCH", null, null, null,
+                    namedFood(7, "등록 전 음식"));
+            if ("canonicalFoodId".equals(field)) detection(response).addProperty(field, "unknown-food");
+            if ("suggestedFoodMasterId".equals(field)) detection(response).addProperty(field, 7);
+            if ("selectionRequired".equals(field)) detection(response).addProperty(field, false);
+            if ("choices".equals(field)) detection(response).getAsJsonArray(field).add(choice("unknown-food", "등록 전 음식", null, 7));
+            if ("catalogPolicyVersion".equals(field)) detection(response).addProperty(field, "reviewed-food-identities-2026-11-07-v2");
+            assertFalse(FoodPhotoReview.parse(response).items.get(0).noCatalogMatch()); assertManualOnly(response);
+        }
+    }
+
+    @Test public void catalogGroupsAreReadOnlySnapshotsAndDoNotConfirmOrMutateCandidates() {
+        JsonObject response = resolvedResponse("냉면", "HIGH", "TYPE_REQUIRED", "noodle-naengmyeon", null,
+                choice("noodle-naengmyeon-water", "물냉면", null, 7, 8), namedFood(7, "물냉면"), namedFood(8, "물냉면"));
+        JsonObject original = response.deepCopy(); FoodPhotoReview review = FoodPhotoReview.parse(response); var item = review.items.get(0);
+        var group = item.catalogChoices().get(0); var values = item.candidatesFor(group); values.get(0).addProperty("protein", 999);
+        assertDecimal("10", item.candidatesFor(group).get(0).get("protein").getAsBigDecimal());
+        try { group.candidateIds.add(99L); fail(); } catch (UnsupportedOperationException expected) { }
+        try { item.catalogChoices().clear(); fail(); } catch (UnsupportedOperationException expected) { }
+        assertNull(item.selected); assertEquals("", item.amount); assertUnavailable(review.preview(member())); assertEquals(original, response);
+    }
+
+    @Test public void reviewedReferencesPreserveDatabaseServingQuantityUnitsAndLegacyBatchPayload() {
+        JsonObject candidate = namedFood(7, "우유, 일반"); candidate.addProperty("baseUnit", "ml"); candidate.addProperty("servingWeight", "250.50");
+        JsonObject response = resolvedResponse("우유", "MEDIUM", "REFERENCE_READY", "milk-plain", 7L,
+                choice("milk-plain", "우유", 7L, 7), candidate);
+        FoodPhotoReview review = FoodPhotoReview.parse(response); var item = review.items.get(0);
+        assertEquals("250.5", FoodCatalogSelection.defaultAmount(item.quickCandidate())); assertEquals("", item.amount);
+        assertEquals(1, review.confirmQuickCandidates()); assertEquals("250.5", item.amount); assertEquals("ml", FoodCatalogSelection.unit(item.selected));
+        item.amount = "175.25"; assertEquals(0, review.confirmQuickCandidates()); assertEquals("175.25", item.amount);
+        JsonObject payload = review.buildPayload(LocalDate.now(), "LUNCH");
+        assertEquals(Set.of("date", "mealType", "items"), payload.keySet());
+        JsonObject entry = payload.getAsJsonArray("items").get(0).getAsJsonObject();
+        assertEquals(Set.of("foodMasterId", "amount"), entry.keySet()); assertEquals(7, entry.get("foodMasterId").getAsLong());
+        assertDecimal("175.25", entry.get("amount").getAsBigDecimal()); assertFalse(payload.toString().contains("canonicalFoodId"));
+    }
+
+    private static JsonObject referenceResponse() {
+        return resolvedResponse("바나나", "HIGH", "REFERENCE_READY", "fruit-banana", 7L,
+                choice("fruit-banana", "바나나", 7L, 7), namedFood(7, "바나나"));
+    }
+    private static JsonObject resolvedResponse(String name, String confidence, String status, String canonical,
+            Long suggested, JsonObject choice, JsonObject... candidates) {
+        JsonObject response = namedResponse(name, confidence, candidates), detection = detection(response);
+        detection.addProperty("selectionStatus", status); detection.addProperty("canonicalFoodId", canonical);
+        detection.addProperty("suggestedFoodMasterId", suggested);
+        detection.addProperty("referenceBasis", "REFERENCE_READY".equals(status) ? "기본 참고 영양" : "음식 종류나 영양 기준을 선택해주세요.");
+        detection.addProperty("catalogPolicyVersion", POLICY_VERSION);
+        detection.addProperty("selectionRequired", !"REFERENCE_READY".equals(status));
+        JsonArray groups = new JsonArray(); if (choice != null) groups.add(choice); detection.add("choices", groups); return response;
+    }
+    private static JsonObject choice(String canonical, String label, Long suggested, long... candidateIds) {
+        JsonObject value = new JsonObject(); value.addProperty("canonicalFoodId", canonical); value.addProperty("label", label);
+        value.addProperty("suggestedFoodMasterId", suggested); JsonArray ids = new JsonArray();
+        for (long id : candidateIds) ids.add(id); value.add("candidateIds", ids); return value;
+    }
+    private static JsonObject detection(JsonObject response) { return response.getAsJsonArray("detections").get(0).getAsJsonObject(); }
+    private static void assertManualOnly(JsonObject response) {
+        FoodPhotoReview review = FoodPhotoReview.parse(response); assertEquals(1, review.items.size());
+        var item = review.items.get(0); assertNull(item.quickCandidate()); assertEquals(0, review.confirmQuickCandidates());
+        assertNull(item.selected); assertFalse(item.isConfirmed()); assertEquals("", item.amount); assertUnavailable(review.preview(member()));
+        expectInvalid(() -> review.buildPayload(LocalDate.now(), "LUNCH"));
+        item.select(item.candidates.get(0)); assertTrue(item.isConfirmed());
     }
 
     private static FoodPhotoReview preparationReview() {

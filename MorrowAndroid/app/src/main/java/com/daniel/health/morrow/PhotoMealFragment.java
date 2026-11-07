@@ -351,7 +351,7 @@ public final class PhotoMealFragment extends Fragment {
         LinearLayout details = column(ctx()); details.setGravity(Gravity.CENTER_VERTICAL); details.setMinimumHeight(dp(ctx(), 48));
         details.setTag("photo-review-choose-" + index); details.setClickable(true); details.setFocusable(true);
         details.setEnabled(enabled); details.setOnClickListener(ignored -> chooseFood(item));
-        String visibleName = confirmed ? str(item.selected, "name") : proposal != null ? str(proposal, "name") : item.detectedName;
+        String visibleName = confirmed ? item.displayName(item.selected) : proposal != null ? item.displayName(proposal) : item.detectedName;
         TextView name = text(ctx(), visibleName, 15, INK, true); name.setTag("photo-review-name-" + index);
         name.setMaxLines(2); name.setEllipsize(TextUtils.TruncateAt.END); add(details, name, 0);
         TextView status = text(ctx(), itemStatus(item, proposal), 11, confirmed && item.ready() ? MUTED : BLUE, false);
@@ -388,6 +388,11 @@ public final class PhotoMealFragment extends Fragment {
             TextView preparation = text(ctx(), "삶은 계란 · 프라이 등 먹은 조리 방법을 선택해주세요.", 12, MUTED, false);
             preparation.setTag("photo-review-preparation-" + index); add(parent, preparation, 6);
         }
+        String referenceBasis = item.referenceBasis(confirmed ? item.selected : item.quickCandidate());
+        if (!referenceBasis.isEmpty()) {
+            TextView basis = text(ctx(), referenceBasis + " · 실제 음식과 먹은 양에 맞게 확인해주세요.", 11, MUTED, false);
+            basis.setTag("photo-review-reference-basis-" + index); add(parent, basis, 6);
+        }
         if (confirmed) {
             Field amount = field(ctx(), "먹은 양 (" + FoodCatalogSelection.unit(item.selected) + ")", "기본 중량을 먹은 양에 맞게 조절",
                     InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
@@ -409,34 +414,74 @@ public final class PhotoMealFragment extends Fragment {
                 public void afterTextChanged(Editable value) { }
             }); add(parent, amount.layout, 8);
         }
-        LinearLayout candidates = null;
-        for (int candidateIndex = 0; candidateIndex < item.candidates.size(); candidateIndex++) {
-            if (candidateIndex % 2 == 0) { candidates = row(ctx()); add(parent, candidates, 6); }
-            JsonObject candidate = item.candidates.get(candidateIndex).deepCopy();
-            ActionButton choice = button(ctx(), str(candidate, "name") + "\n기본 " + FoodCatalogSelection.defaultAmount(candidate)
-                    + " " + FoodCatalogSelection.unit(candidate) + "\n" + FoodCatalogSelection.basis(candidate)
-                    + "\n" + FoodCatalogSelection.nutrients(candidate), false,
-                    () -> select(item, candidate));
-            choice.setTag("photo-review-candidate-" + index + "-" + candidateIndex); choice.setTextSize(12);
-            choice.setPadding(dp(ctx(), 8), dp(ctx(), 8), dp(ctx(), 8), dp(ctx(), 8));
-            choice.setContentDescription(choice.getText());
-            boolean selected = confirmed && FoodPhotoReview.masterId(item.selected) == FoodPhotoReview.masterId(candidate);
-            choice.setTone(selected ? SOFT : BG, selected ? BLUE : INK, 0); choice.setSelected(selected); choice.setEnabled(enabled);
-            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(0, -2, 1);
-            if (candidateIndex % 2 == 1) layout.leftMargin = dp(ctx(), 6);
-            candidates.addView(choice, layout);
-            if (candidateIndex % 2 == 0 && candidateIndex == item.candidates.size() - 1)
-                candidates.addView(new View(ctx()), new LinearLayout.LayoutParams(0, 1, 1));
+        if (!confirmed && item.typeRequired() && !item.catalogChoices().isEmpty()) {
+            add(parent, text(ctx(), "음식 종류 선택", 12, BLUE, true), 8);
+            LinearLayout kinds = null;
+            FoodPhotoReview.CatalogChoice expanded = null;
+            for (int choiceIndex = 0; choiceIndex < item.catalogChoices().size(); choiceIndex++) {
+                FoodPhotoReview.CatalogChoice group = item.catalogChoices().get(choiceIndex);
+                if (group.canonicalFoodId.equals(state.expandedChoiceCanonicalId)) expanded = group;
+                if (choiceIndex % 2 == 0) { kinds = row(ctx()); add(parent, kinds, 6); }
+                JsonObject reference = item.referenceFor(group);
+                ActionButton kind = button(ctx(), group.label + (reference == null ? "" : "\n기본 참고 영양"), false, () -> {
+                    if (!interactive() || !state.contains(item) || state.busy() || state.writeUncertain) return;
+                    JsonObject currentReference = item.referenceFor(group);
+                    if (currentReference != null) select(item, currentReference);
+                    else { state.expandedChoiceCanonicalId = group.canonicalFoodId; state.emit(); }
+                });
+                kind.setTag("photo-review-kind-" + index + "-" + choiceIndex); kind.setTextSize(12);
+                kind.setEnabled(enabled); kind.setSelected(group == expanded);
+                kind.setTone(group == expanded ? SOFT : BG, group == expanded ? BLUE : INK, 0);
+                LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(0, -2, 1);
+                if (choiceIndex % 2 == 1) layout.leftMargin = dp(ctx(), 6);
+                kinds.addView(kind, layout);
+                if (choiceIndex % 2 == 0 && choiceIndex == item.catalogChoices().size() - 1)
+                    kinds.addView(new View(ctx()), new LinearLayout.LayoutParams(0, 1, 1));
+            }
+            if (expanded != null) {
+                add(parent, text(ctx(), expanded.label + " · 영양 기준 선택", 12, MUTED, false), 8);
+                renderCandidateChoices(parent, item, index, item.candidatesFor(expanded), true);
+            }
+        } else {
+            if (!confirmed && item.profileRequired()) add(parent, text(ctx(), "영양 기준 선택", 12, BLUE, true), 8);
+            renderCandidateChoices(parent, item, index, item.candidates, !confirmed && item.profileRequired());
         }
         ActionButton search = button(ctx(), "다른 음식 찾기", false, () -> showSearch(item));
         search.setTag("photo-review-search-" + index); search.setTone(WHITE, MUTED, 0); search.setTextSize(12); search.setEnabled(enabled);
         search.setPadding(dp(ctx(), 6), 0, dp(ctx(), 6), 0); add(parent, search, 4);
     }
 
+    private void renderCandidateChoices(LinearLayout parent, FoodPhotoReview.Item item, int index,
+            List<JsonObject> values, boolean compactProfiles) {
+        boolean confirmed = item.isConfirmed(), enabled = !state.busy() && !state.writeUncertain;
+        LinearLayout candidates = null;
+        for (int candidateIndex = 0; candidateIndex < values.size(); candidateIndex++) {
+            if (candidateIndex % 2 == 0) { candidates = row(ctx()); add(parent, candidates, 6); }
+            JsonObject candidate = values.get(candidateIndex).deepCopy();
+            String label = compactProfiles ? "기준 " + (candidateIndex + 1) : item.displayName(candidate);
+            ActionButton choice = button(ctx(), label + "\n기본 " + FoodCatalogSelection.defaultAmount(candidate)
+                    + " " + FoodCatalogSelection.unit(candidate) + "\n" + FoodCatalogSelection.basis(candidate)
+                    + "\n" + FoodCatalogSelection.nutrients(candidate), false,
+                    () -> select(item, candidate));
+            choice.setTag("photo-review-candidate-" + index + "-" + candidateIndex); choice.setTextSize(12);
+            choice.setPadding(dp(ctx(), 8), dp(ctx(), 8), dp(ctx(), 8), dp(ctx(), 8));
+            choice.setContentDescription(str(candidate, "name") + ", " + choice.getText());
+            boolean selected = confirmed && FoodPhotoReview.masterId(item.selected) == FoodPhotoReview.masterId(candidate);
+            choice.setTone(selected ? SOFT : BG, selected ? BLUE : INK, 0); choice.setSelected(selected); choice.setEnabled(enabled);
+            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(0, -2, 1);
+            if (candidateIndex % 2 == 1) layout.leftMargin = dp(ctx(), 6);
+            candidates.addView(choice, layout);
+            if (candidateIndex % 2 == 0 && candidateIndex == values.size() - 1)
+                candidates.addView(new View(ctx()), new LinearLayout.LayoutParams(0, 1, 1));
+        }
+    }
+
     private static String itemStatus(FoodPhotoReview.Item item, JsonObject proposal) {
         if (item.isConfirmed()) return item.ready() ? "확인됨 · 양 조절" : "먹은 양 확인";
+        if (item.typeRequired()) return "음식 종류 선택";
+        if (item.profileRequired()) return "영양 기준 선택";
         if (item.preparationRequired) return "조리 방법 선택";
-        return proposal == null ? "음식 선택" : "확인 전";
+        return proposal == null ? "음식 선택" : "확인 전" + (item.referenceBasis(proposal).isEmpty() ? "" : " · " + item.referenceBasis(proposal));
     }
     private static String itemQuantity(FoodPhotoReview.Item item, JsonObject proposal) {
         if (item.isConfirmed()) return item.amount.trim().isEmpty() ? "양 입력" : item.amount.trim() + " " + FoodCatalogSelection.unit(item.selected);
@@ -512,6 +557,7 @@ public final class PhotoMealFragment extends Fragment {
     private void chooseFood(FoodPhotoReview.Item item) {
         if (!interactive() || state.busy() || state.writeUncertain || !state.contains(item)) return;
         dismissSearch(); hideReviewKeyboard();
+        state.expandedChoiceCanonicalId = null;
         state.expandedItem = state.expandedItem == item ? null : item; state.emit();
     }
     private void select(FoodPhotoReview.Item item, JsonObject chosen) {
@@ -519,7 +565,8 @@ public final class PhotoMealFragment extends Fragment {
         try {
             // Choosing the already-confirmed candidate must not reset a user's edited portion.
             if (!item.isConfirmed() || !item.selected.equals(FoodPhotoReview.validatedCandidate(chosen))) item.select(chosen);
-            hideReviewKeyboard(); state.expandedItem = null; state.dirty = true; state.error = ""; state.emit();
+            hideReviewKeyboard(); state.expandedItem = null; state.expandedChoiceCanonicalId = null;
+            state.dirty = true; state.error = ""; state.emit();
         }
         catch (FoodPhotoReview.Invalid invalid) { state.error = invalid.getMessage(); state.emit(); }
     }
@@ -636,6 +683,7 @@ public final class PhotoMealFragment extends Fragment {
         Bitmap thumbnail;
         FoodPhotoReview review;
         FoodPhotoReview.Item expandedItem;
+        String expandedChoiceCanonicalId;
         JsonObject member, recordFeedback;
         BooleanSupplier session;
         Call<?> analyzeCall, saveCall;
