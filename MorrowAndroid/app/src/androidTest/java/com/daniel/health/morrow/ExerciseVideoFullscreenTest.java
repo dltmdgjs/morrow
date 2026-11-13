@@ -584,7 +584,7 @@ public final class ExerciseVideoFullscreenTest {
         }
     }
 
-    private static void awaitStableTouchTarget(View target, boolean requireHiddenIme) throws Exception {
+    static void awaitStableTouchTarget(View target, boolean requireHiddenIme) throws Exception {
         assertNotNull("Interaction target must exist", target);
         AtomicReference<View> root = new AtomicReference<>();
         Set<WindowInsetsAnimationCompat> running = new HashSet<>();

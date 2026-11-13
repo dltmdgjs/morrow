@@ -203,13 +203,42 @@ public final class ExerciseVideoLiveVerificationTest {
                     View preview = answer.get().findViewWithTag("exercise-guide-video-0");
                     Rect bounds = new Rect();
                     visible.set(activity.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED)
+                            && activity.hasWindowFocus() && answer.get().isAttachedToWindow()
                             && preview.isShown() && preview.getWindowVisibility() == View.VISIBLE
                             && preview.getGlobalVisibleRect(bounds) && bounds.height() >= DesignUi.dp(activity, 48));
                 });
                 return visible.get();
             }, 5_000, "Foreground playback target did not become resumed and visible");
+            // ActivityScenario RESUMED does not mean rotation/system-bar geometry has settled.
+            // Use the same focus/inset/three-stable-samples precondition as the offline journey;
+            // still issue exactly one tap and keep the real playback timeout unchanged.
+            ExerciseVideoFullscreenTest.awaitStableTouchTarget(
+                    answer.get().findViewWithTag("exercise-guide-video-0"), true);
             onView(withTagValue(is("exercise-guide-video-0"))).perform(click());
-            await(() -> playerPlaying(inlinePlayer.get()), 25_000, "Explicit resume did not restart native playback");
+            AtomicReference<String> resumeFailure = new AtomicReference<>("none");
+            host.onActivity(activity -> {
+                Player resumed = inlinePlayer.get().getPlayer();
+                assertNotNull("One tap on a focused, stable target must create the native player", resumed);
+                resumed.addListener(new Player.Listener() {
+                    @Override public void onPlayerError(androidx.media3.common.PlaybackException error) {
+                        resumeFailure.set(error.getErrorCodeName());
+                    }
+                });
+            });
+            try {
+                await(() -> playerPlaying(inlinePlayer.get()), 25_000, "Explicit resume did not restart native playback");
+            } catch (AssertionError timeout) {
+                AtomicReference<String> diagnostic = new AtomicReference<>();
+                host.onActivity(activity -> {
+                    Player resumed = inlinePlayer.get().getPlayer();
+                    diagnostic.set("player=" + (resumed != null)
+                            + ", state=" + (resumed == null ? -1 : resumed.getPlaybackState())
+                            + ", requested=" + (resumed != null && resumed.getPlayWhenReady())
+                            + ", suppression=" + (resumed == null ? -1 : resumed.getPlaybackSuppressionReason())
+                            + ", focused=" + activity.hasWindowFocus() + ", errorCode=" + resumeFailure.get());
+                });
+                throw new AssertionError("Explicit resume playback timeout: " + diagnostic.get(), timeout);
+            }
             host.onActivity(activity -> {
                 assertTrue("Explicit resume should retain the paused position", inlinePlayer.get().getPlayer().getCurrentPosition() >= paused.get());
                 assertNull(inlinePlayer.get().getPlayer().getPlayerError());
