@@ -59,7 +59,6 @@ public final class CommunityGatewayTest {
             body.addProperty("anonymous", anonymous);
             expectBody("POST", "posts", body, cb -> community.createPost(body, null, cb));
             expectBody("POST", "posts/31/comments", body, cb -> community.addComment(31, body, cb));
-            expectBody("POST", "groups/8/posts", body, cb -> community.createGroupPost(8, body, null, cb));
             assertEquals(anonymous, body.get("anonymous").getAsBoolean());
         }
     }
@@ -68,10 +67,6 @@ public final class CommunityGatewayTest {
         server.enqueue(json("{\"id\":31}")); Result<JsonObject> post = new Result<>();
         community.createPost(body, PhotoBytesConverterTest.fixture("image/jpeg"), post); post.success();
         assertTrue(take().getBody().readUtf8().contains(body.toString()));
-        server.enqueue(json("{\"id\":32}")); Result<JsonObject> group = new Result<>();
-        community.createGroupPost(8, body, PhotoBytesConverterTest.fixture("image/jpeg"), group); group.success();
-        RecordedRequest groupRequest = take(); assertEquals("/api/members/17/community/groups/8/posts", groupRequest.getPath());
-        assertTrue(groupRequest.getBody().readUtf8().contains(body.toString()));
         JsonObject edit = new JsonObject(); edit.addProperty("text", "수정한 내용"); edit.addProperty("anonymous", true);
         expectBody("PATCH", "posts/31", edit, cb -> community.editPost(31, edit, cb));
         expectBody("PATCH", "comments/32", edit, cb -> community.editComment(32, edit, cb));
@@ -83,7 +78,6 @@ public final class CommunityGatewayTest {
         for (String malformed : new String[]{"null", "\"true\"", "1", "{}", "[]"}) {
             JsonObject body = writeBody(); body.add("anonymous", JsonParser.parseString(malformed));
             Result<JsonObject> post = new Result<>(); community.createPost(body, null, post); assertEquals(400, post.failure().status);
-            Result<JsonObject> group = new Result<>(); community.createGroupPost(8, body, null, group); assertEquals(400, group.failure().status);
             Result<JsonObject> comment = new Result<>(); community.addComment(31, body, comment); assertEquals(400, comment.failure().status);
             Result<JsonObject> postEdit = new Result<>(); community.editPost(31, body, postEdit); assertEquals(400, postEdit.failure().status);
             Result<JsonObject> commentEdit = new Result<>(); community.editComment(32, body, commentEdit); assertEquals(400, commentEdit.failure().status);

@@ -30,7 +30,6 @@ public class CommunityService {
     private final CommunityCommentRepository comments;private final CommunityRelationRepository relations;
     private final CommunityImageRepository images;private final CommunityReportRepository reports;
     private final CommunityWorkoutPlanRepository plans;private final CommunityImportRepository imports;
-    private final CommunityGroupPostRepository groupPosts;
     private final CommunityPostIdentityRepository postIdentities;
     private final CommunityCommentIdentityRepository commentIdentities;
     private final CommunityAnonymousAliasRepository aliases;
@@ -42,14 +41,14 @@ public class CommunityService {
     public CommunityService(CommunityProfileRepository profiles,CommunityPostRepository posts,
             CommunityCommentRepository comments,CommunityRelationRepository relations,CommunityImageRepository images,
             CommunityReportRepository reports,CommunityWorkoutPlanRepository plans,CommunityImportRepository imports,
-            CommunityGroupPostRepository groupPosts,CommunityPostIdentityRepository postIdentities,
+            CommunityPostIdentityRepository postIdentities,
             CommunityCommentIdentityRepository commentIdentities,CommunityAnonymousAliasRepository aliases,
             FoodRecordRepository foodRows,ExerciseRecordRepository exerciseRows,MemberService members,
             GamificationService gamification,ExerciseRecordService exercises,
             ExerciseMasterService exerciseMasters,ObjectMapper json,CommunityImageSanitizer sanitizer,Clock clock,
             @Value("${app.community.moderator-member-ids:}")String moderatorIds){
         this.profiles=profiles;this.posts=posts;this.comments=comments;this.relations=relations;this.images=images;
-        this.reports=reports;this.plans=plans;this.imports=imports;this.groupPosts=groupPosts;this.foodRows=foodRows;this.exerciseRows=exerciseRows;
+        this.reports=reports;this.plans=plans;this.imports=imports;this.foodRows=foodRows;this.exerciseRows=exerciseRows;
         this.postIdentities=postIdentities;this.commentIdentities=commentIdentities;this.aliases=aliases;
         this.members=members;this.gamification=gamification;this.exercises=exercises;
         this.exerciseMasters=exerciseMasters;this.json=json;this.sanitizer=sanitizer;this.clock=clock;
@@ -308,7 +307,6 @@ public class CommunityService {
     private Author namedAuthor(CommunityProfile value){return new Author(value.getId(),value.getMember().getName(),false);}
     boolean hasNamedPublication(CommunityProfile value){return posts.countNamedPublications(value.getId())>0||comments.countNamedPublications(value.getId())>0;}
     Author publicAuthor(CommunityProfile value){return hasNamedPublication(value)?namedAuthor(value):new Author(null,"익명",true);}
-    Author groupOwner(CommunityProfile value){return hasNamedPublication(value)?namedAuthor(value):new Author(null,"익명 운영자",true);}
     private boolean anonymous(CommunityPost value){return postIdentities.findById(value.getId()).map(CommunityPostIdentity::isAnonymous).orElse(true);}
     private boolean anonymous(CommunityComment value){return commentIdentities.findById(value.getId()).map(CommunityCommentIdentity::isAnonymous).orElse(true);}
     private Author postAuthor(CommunityPost value){return anonymous(value)?new Author(null,"익명",true):namedAuthor(value.getAuthor());}
@@ -330,23 +328,13 @@ public class CommunityService {
     private static void unchangedMode(Boolean requested,boolean existing){
         if(requested!=null&&requested.booleanValue()!=existing)throw api(HttpStatus.CONFLICT,"작성 후에는 익명 여부를 바꿀 수 없어요.");
     }
-    /** Rows are already authorized by feed/socialFeed; batch optional origin metadata for this page. */
+    /** Rows are authorized by feed/followingFeed. Retain a null group field for installed older clients. */
     List<Post> postPage(Long memberId,List<CommunityPost> values){
-        Map<Long,GroupSummary> origins=groupSummaries(memberId,values.stream().map(CommunityPost::getId).toList());
-        return values.stream().map(value->post(value,memberId,origins.get(value.getId()))).toList();
-    }
-    private Map<Long,GroupSummary> groupSummaries(Long memberId,List<Long> postIds){
-        Map<Long,GroupSummary> result=new HashMap<>();
-        if(!postIds.isEmpty())for(var origin:groupPosts.findVisibleOrigins(memberId,postIds))
-            result.put(origin.getPostId(),new GroupSummary(origin.getGroupId(),origin.getGroupName()));
-        return result;
+        return values.stream().map(value->post(value,memberId)).toList();
     }
     private Post post(CommunityPost value,Long memberId){
-        return post(value,memberId,groupSummaries(memberId,List.of(value.getId())).get(value.getId()));
-    }
-    private Post post(CommunityPost value,Long memberId,GroupSummary group){
         List<RecordSnapshot> snapshots=decode(value.getRecordSnapshot());
-        return new Post(value.getId(),value.getCategory(),value.getText(),value.getCreatedAt(),value.getUpdatedAt(),postAuthor(value),value.getAuthor().getMember().getId().equals(memberId),value.isImageAvailable(),snapshots.isEmpty()?null:snapshots.get(0),relations.countByKindAndTargetId("CHEER",value.getId()),comments.visibleCount(memberId,value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"CHEER",value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"SAVE",value.getId()),snapshots,group);
+        return new Post(value.getId(),value.getCategory(),value.getText(),value.getCreatedAt(),value.getUpdatedAt(),postAuthor(value),value.getAuthor().getMember().getId().equals(memberId),value.isImageAvailable(),snapshots.isEmpty()?null:snapshots.get(0),relations.countByKindAndTargetId("CHEER",value.getId()),comments.visibleCount(memberId,value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"CHEER",value.getId()),relations.existsByMemberIdAndKindAndTargetId(memberId,"SAVE",value.getId()),snapshots,null);
     }
     private Comment comment(CommunityComment value,Long memberId){return new Comment(value.getId(),value.getText(),value.getCreatedAt(),commentAuthor(value),value.getAuthor().getMember().getId().equals(memberId));}
     private Blocks blocksResponse(Long memberId){return new Blocks(relations.findByMemberIdAndKindOrderByIdDesc(memberId,"BLOCK").stream().map(value->profiles.findById(value.getTargetId()).filter(this::hasNamedPublication).map(this::namedAuthor).orElse(null)).filter(Objects::nonNull).toList());}

@@ -122,6 +122,19 @@ public final class IconView extends View {
                 line(canvas, 12, 5, 12, 19);
                 line(canvas, 5, 12, 19, 12);
                 break;
+            case "pencil":
+                path.moveTo(4, 15.8f);
+                path.lineTo(15.9f, 3.9f);
+                path.cubicTo(16.8f, 3, 18.2f, 3, 19.1f, 3.9f);
+                path.lineTo(20.1f, 4.9f);
+                path.cubicTo(21, 5.8f, 21, 7.2f, 20.1f, 8.1f);
+                path.lineTo(8.2f, 20);
+                path.lineTo(3, 21);
+                path.close();
+                canvas.drawPath(path, paint);
+                line(canvas, 14.5f, 5.3f, 18.7f, 9.5f);
+                line(canvas, 4, 15.8f, 8.2f, 20);
+                break;
             case "list":
                 for (int y=6; y<=18; y+=6) {
                     line(canvas, 4, y, 5, y);
