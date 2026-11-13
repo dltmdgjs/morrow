@@ -58,7 +58,7 @@ https://github.com/user-attachments/assets/a3889a68-1541-4cf5-bfb8-908304befe56
 
 <div align="center">
 
-[▶ 영상 보기](docs/assets/readme/coach-workout.mp4)
+https://github.com/user-attachments/assets/6a9ad6bc-0c6a-41b1-a337-9b2005fa6d9c
 
 <sub>추천 운동을 계획에 담고, 마친 운동을 체크해 자동으로 기록합니다.</sub>
 
@@ -71,7 +71,7 @@ https://github.com/user-attachments/assets/a3889a68-1541-4cf5-bfb8-908304befe56
 
 <div align="center">
 
-[▶ 영상 보기](docs/assets/readme/coach-meal.mp4)
+https://github.com/user-attachments/assets/f63d60ec-52f6-427e-8d6e-c0eb095c027d
 
 <sub>추천 메뉴의 영양소를 비교하고, 기록 팝업으로 이어집니다.</sub>
 
@@ -84,7 +84,7 @@ https://github.com/user-attachments/assets/a3889a68-1541-4cf5-bfb8-908304befe56
 
 <div align="center">
 
-[▶ 영상 보기](docs/assets/readme/coach-analysis.mp4)
+https://github.com/user-attachments/assets/8992789f-d6b5-4cf9-b42c-4a76f936f874
 
 <sub>분석 기간을 선택하고, 기록 요약·그래프·상세 수치를 확인합니다.</sub>
 
@@ -97,7 +97,7 @@ https://github.com/user-attachments/assets/a3889a68-1541-4cf5-bfb8-908304befe56
 
 <div align="center">
 
-[▶ 영상 보기](docs/assets/readme/coach-dining.mp4)
+https://github.com/user-attachments/assets/55701596-06b5-46b5-9a10-3ab46d2d0708
 
 <sub>실제 검색 결과의 추천 이유와 메뉴를 살펴봅니다. 지도 화면은 포함하지 않습니다.</sub>
 
@@ -110,7 +110,7 @@ https://github.com/user-attachments/assets/a3889a68-1541-4cf5-bfb8-908304befe56
 
 <div align="center">
 
-[▶ 영상 보기](docs/assets/readme/coach-missions.mp4)
+https://github.com/user-attachments/assets/28e5414b-e3da-4a2d-ba13-e176df6d3638
 
 <sub>완료 확인 팝업을 거쳐 체크 상태와 진행도가 바뀌는 모습입니다.</sub>
 
