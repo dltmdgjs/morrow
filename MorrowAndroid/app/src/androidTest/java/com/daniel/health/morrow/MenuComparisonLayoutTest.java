@@ -3,6 +3,7 @@ package com.daniel.health.morrow;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -13,6 +14,8 @@ import androidx.core.view.ViewCompat;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.test.core.app.ActivityScenario;
+import androidx.test.espresso.UiController;
+import androidx.test.espresso.ViewAction;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.daniel.health.morrow.data.NearbyLocationConsent;
@@ -27,6 +30,7 @@ import java.time.ZoneId;
 import java.util.ArrayDeque;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.hamcrest.Matcher;
 import okhttp3.Request;
 import okio.Timeout;
 import org.junit.After;
@@ -255,10 +259,19 @@ public final class MenuComparisonLayoutTest {
                 assertEquals(2, state(activity).selected.menus.size());
                 View root = activity.getWindow().getDecorView();
                 assertEquals(1, countText(root, summary));
-                assertEquals(2, countTag(root, "menu-personalization-details"));
-                assertEquals(2, countTag(root, "menu-personalization-priority"));
+                assertEquals("Only the selected menu has an attached detail action", 1, countTag(root, "menu-personalization-details"));
+                assertEquals(1, countTag(root, "menu-personalization-priority"));
             });
             for (int index = 0; index < 2; index++) {
+                if (index > 0) {
+                    onView(withTagValue(is((Object) "menu-next"))).perform(scrollTo(), click());
+                    awaitMenuPosition("2 / 2");
+                    host.onActivity(activity -> {
+                        View root = activity.getWindow().getDecorView();
+                        assertEquals("A shared summary must still appear on the second selected menu", 1, countText(root, summary));
+                        assertEquals(1, countTag(root, "menu-personalization-details"));
+                    });
+                }
                 String name = places.get(0).getAsJsonObject().getAsJsonArray("recommendedMenus").get(index).getAsJsonObject().get("name").getAsString();
                 onView(withContentDescription(name + " 추천 상세 보기")).perform(scrollTo(), click());
                 openFullMenuEvidence();
@@ -824,6 +837,18 @@ public final class MenuComparisonLayoutTest {
             for (int index = 0; index < group.getChildCount(); index++) count += countText(group.getChildAt(index), text);
         }
         return count;
+    }
+    private static void awaitMenuPosition(String expected) {
+        onView(withTagValue(is((Object) "menu-card-position"))).perform(new ViewAction() {
+            @Override public Matcher<View> getConstraints() { return isAssignableFrom(TextView.class); }
+            @Override public String getDescription() { return "wait for the selected menu transition"; }
+            @Override public void perform(UiController controller, View view) {
+                long deadline = SystemClock.uptimeMillis() + 1800;
+                while (!expected.contentEquals(((TextView) view).getText()) && SystemClock.uptimeMillis() < deadline)
+                    controller.loopMainThreadForAtLeast(20);
+                assertEquals(expected, ((TextView) view).getText().toString());
+            }
+        });
     }
     private static int countTag(View root, String tag) {
         int count = tag.equals(root.getTag()) ? 1 : 0;

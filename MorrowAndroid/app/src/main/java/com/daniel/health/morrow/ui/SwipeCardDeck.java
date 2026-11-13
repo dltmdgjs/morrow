@@ -29,6 +29,7 @@ public final class SwipeCardDeck extends FrameLayout {
     private static final int UNDECIDED = 0, HORIZONTAL = 1, VERTICAL = 2;
     private final int touchSlop, minimumFling, maximumFling;
     private final float cardGap;
+    private final String cardTag, accessibilityLabel;
     private IntFunction<View> factory;
     private Consumer<View> release;
     private IntConsumer selected;
@@ -43,13 +44,20 @@ public final class SwipeCardDeck extends FrameLayout {
     private MotionEvent lastTouch;
 
     public SwipeCardDeck(Context context) {
+        this(context, "restaurant", "식당");
+    }
+
+    /** Separate identities allow a menu deck inside a restaurant without ambiguous tags or speech. */
+    public SwipeCardDeck(Context context, String tagPrefix, String accessibilityLabel) {
         super(context);
+        cardTag = Objects.requireNonNull(tagPrefix, "Tag prefix is required") + "-swipe-card";
+        this.accessibilityLabel = Objects.requireNonNull(accessibilityLabel, "Accessibility label is required");
         ViewConfiguration configuration = ViewConfiguration.get(context);
         touchSlop = configuration.getScaledTouchSlop();
         minimumFling = Math.max(configuration.getScaledMinimumFlingVelocity(), DesignUi.dp(context, 550));
         maximumFling = configuration.getScaledMaximumFlingVelocity();
         cardGap = DesignUi.dp(context, 14);
-        setTag("restaurant-swipe-deck");
+        setTag(tagPrefix + "-swipe-deck");
         setSaveEnabled(false);
         setSaveFromParentEnabled(false);
         setClipChildren(true);
@@ -108,7 +116,7 @@ public final class SwipeCardDeck extends FrameLayout {
         card.setLayoutParams(new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         card.setSaveEnabled(false);
         card.setSaveFromParentEnabled(false);
-        card.setTag(isSelected ? "restaurant-swipe-card" : "restaurant-swipe-card-preview");
+        card.setTag(isSelected ? cardTag : cardTag + "-preview");
         card.setImportantForAccessibility(isSelected ? View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                 : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         return card;
@@ -328,7 +336,7 @@ public final class SwipeCardDeck extends FrameLayout {
         neighbour = null;
         neighbourIndex = -1;
         index = target;
-        current.setTag("restaurant-swipe-card");
+        current.setTag(cardTag);
         current.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         current.bringToFront();
         resetMovement();
@@ -434,7 +442,7 @@ public final class SwipeCardDeck extends FrameLayout {
         info.setClassName("androidx.viewpager.widget.ViewPager");
         info.setScrollable(itemCount > 1 && isEnabled());
         if (itemCount > 0) {
-            info.setContentDescription("식당 " + (index + 1) + " / " + itemCount);
+            info.setContentDescription(accessibilityLabel + " " + (index + 1) + " / " + itemCount);
             info.setCollectionInfo(AccessibilityNodeInfo.CollectionInfo.obtain(1, itemCount, false));
         }
         if (isEnabled() && index > 0) {
