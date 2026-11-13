@@ -39,11 +39,84 @@
 
 ## 3. 실행
 
-### 시연 영상
+### 앱 둘러보기
+
+<div align="center">
 
 https://github.com/user-attachments/assets/a3889a68-1541-4cf5-bfb8-908304befe56
 
 <sub>가상 기록으로 홈, 기록 입력, 통계, 커뮤니티와 코치를 둘러봅니다.</sub>
+
+</div>
+
+### 코치 기능별 시연
+
+<sub>가상 기록으로 받은 실제 서버·AI 응답을 촬영용 앱에서 재생했습니다. 기존 회원의 기록은 사용하지 않았습니다.</sub>
+
+<details>
+<summary><strong>운동 추천과 계획</strong></summary>
+
+<div align="center">
+
+[▶ 영상 보기](docs/assets/readme/coach-workout.mp4)
+
+<sub>추천 운동을 계획에 담고, 마친 운동을 체크해 자동으로 기록합니다.</sub>
+
+</div>
+
+</details>
+
+<details>
+<summary><strong>식단 추천</strong></summary>
+
+<div align="center">
+
+[▶ 영상 보기](docs/assets/readme/coach-meal.mp4)
+
+<sub>추천 메뉴의 영양소를 비교하고, 기록 팝업으로 이어집니다.</sub>
+
+</div>
+
+</details>
+
+<details>
+<summary><strong>오늘·주간·월간 기록 분석</strong></summary>
+
+<div align="center">
+
+[▶ 영상 보기](docs/assets/readme/coach-analysis.mp4)
+
+<sub>분석 기간을 선택하고, 기록 요약·그래프·상세 수치를 확인합니다.</sub>
+
+</div>
+
+</details>
+
+<details>
+<summary><strong>주변 식당·메뉴 추천</strong></summary>
+
+<div align="center">
+
+[▶ 영상 보기](docs/assets/readme/coach-dining.mp4)
+
+<sub>실제 검색 결과의 추천 이유와 메뉴를 살펴봅니다. 지도 화면은 포함하지 않습니다.</sub>
+
+</div>
+
+</details>
+
+<details>
+<summary><strong>오늘의 미션 완료</strong></summary>
+
+<div align="center">
+
+[▶ 영상 보기](docs/assets/readme/coach-missions.mp4)
+
+<sub>완료 확인 팝업을 거쳐 체크 상태와 진행도가 바뀌는 모습입니다.</sub>
+
+</div>
+
+</details>
 
 ### 화면 미리보기
 
