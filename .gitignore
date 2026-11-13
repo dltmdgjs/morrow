@@ -1,4 +1,4 @@
-# Monorepo scope: the new Android client and Spring backend only.
+# Monorepo scope: Android client, Spring backend and project documentation.
 /*
 !/.gitignore
 !/AGENTS.md
@@ -6,6 +6,7 @@
 !/LICENSE
 !/MorrowAndroid/
 !/myserver/
+!/docs/
 
 # Credentials, machine configuration and local tool state.
 **/.DS_Store
