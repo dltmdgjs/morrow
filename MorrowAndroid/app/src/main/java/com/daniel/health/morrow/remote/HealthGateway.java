@@ -15,7 +15,10 @@ import java.time.LocalDate;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -43,6 +46,7 @@ import retrofit2.converter.gson.GsonConverterFactory;
 public final class HealthGateway {
     public static final int MENU_COMPARISON_CONSENT_VERSION = 1;
     public static final int MEAL_GUIDANCE_CONSENT_VERSION = 2;
+    public static final int FOOD_PHOTO_CONSENT_VERSION = 1;
     public static final int MAX_FOOD_PHOTO_BYTES = 10 * 1024 * 1024;
     public interface Callback<T> {
         void onSuccess(T value);
@@ -63,9 +67,13 @@ public final class HealthGateway {
     private final SessionTransport sessions;
     private final OkHttpClient authenticatedClient;
     private final HttpUrl baseUrl;
+    private final FoodPhotoConsentStore foodPhotoConsents;
     private final AtomicLong authenticationAttempt = new AtomicLong();
     private final AtomicLong menuComparisonGeneration = new AtomicLong();
     private final AtomicLong mealGuidanceGeneration = new AtomicLong();
+    private final AtomicLong foodPhotoGeneration = new AtomicLong();
+    private final Set<Long> blockedFoodPhotoAccounts = ConcurrentHashMap.newKeySet();
+    private final Set<Runnable> foodPhotoConsentObservers = new CopyOnWriteArraySet<>();
     private final Object authenticationLock = new Object();
     private volatile boolean menuComparisonConsentBlocked;
     private volatile boolean mealGuidanceConsentBlocked;
@@ -81,6 +89,21 @@ public final class HealthGateway {
         MealGuidanceScope(BooleanSupplier validity) { this.validity = validity; }
         boolean valid() { return validity.getAsBoolean(); }
     }
+    static final class FoodPhotoConsentScope {
+        private final BooleanSupplier validity;
+        private final BooleanSupplier streamingValidity;
+        FoodPhotoConsentScope(BooleanSupplier validity, BooleanSupplier streamingValidity) {
+            this.validity = validity; this.streamingValidity = streamingValidity;
+        }
+        boolean valid() {
+            try { return validity.getAsBoolean(); }
+            catch (RuntimeException unavailable) { return false; }
+        }
+        boolean validForStreaming() {
+            try { return streamingValidity.getAsBoolean(); }
+            catch (RuntimeException unavailable) { return false; }
+        }
+    }
 
     public static HealthGateway get(Context context) {
         if (instance == null) synchronized (HealthGateway.class) {
@@ -90,7 +113,8 @@ public final class HealthGateway {
                 Handler main = new Handler(Looper.getMainLooper());
                 instance = new HealthGateway(url.toString(), BuildConfig.DEBUG,
                         new AccountConsentSessionStore(new AndroidSessionStore(app, url.toString()),
-                                new AndroidDiningConsentStore(app, url.toString())), main::post);
+                                new AndroidDiningConsentStore(app, url.toString())), main::post,
+                        new AndroidFoodPhotoConsentStore(app));
             }
         }
         return instance;
@@ -98,9 +122,15 @@ public final class HealthGateway {
 
     /** Injection boundary for socket-level contract tests; never reads device credentials. */
     HealthGateway(String baseUrl, boolean debug, SessionStore store, Executor callbacks) {
+        this(baseUrl, debug, store, callbacks, new FoodPhotoConsentStore.Memory());
+    }
+
+    HealthGateway(String baseUrl, boolean debug, SessionStore store, Executor callbacks,
+            FoodPhotoConsentStore foodPhotoConsents) {
         this.baseUrl = Transport.baseUrl(baseUrl, debug);
         this.store = Objects.requireNonNull(store);
         this.callbacks = Objects.requireNonNull(callbacks);
+        this.foodPhotoConsents = Objects.requireNonNull(foodPhotoConsents);
         OkHttpClient publicClient = Transport.client().callTimeout(30, TimeUnit.SECONDS).build();
         auth = retrofit(publicClient).create(HealthApi.class);
         sessions = new SessionTransport(store, auth, this.baseUrl);
@@ -116,6 +146,10 @@ public final class HealthGateway {
                     MealGuidanceScope guidance = chain.request().tag(MealGuidanceScope.class);
                     if (guidance != null && !guidance.valid())
                         throw new IOException("Meal guidance consent changed before network exchange");
+                    FoodPhotoConsentScope photo = chain.request().tag(FoodPhotoConsentScope.class);
+                    if (chain.request().url().encodedPath().endsWith("/food-vision/analyze")
+                            && (photo == null || !photo.valid()))
+                        throw new IOException("Food photo consent changed before network exchange");
                     return chain.proceed(chain.request());
                 }).build();
         api = retrofit(authenticatedClient).create(HealthApi.class);
@@ -138,6 +172,78 @@ public final class HealthGateway {
     }
 
     public long memberId() { SessionSnapshot current = store.current(); return current == null ? 0 : current.memberId; }
+
+    /** Purpose-specific account consent; login, dining grants and old per-photo dialogs never seed it. */
+    public boolean hasFoodPhotoConsent() {
+        SessionSnapshot current = store.current();
+        if (current == null || current.refreshExpiresAt <= System.currentTimeMillis()
+                || blockedFoodPhotoAccounts.contains(current.memberId)) return false;
+        try { return foodPhotoConsents.read(baseUrl.toString(), current.memberId) == FOOD_PHOTO_CONSENT_VERSION
+                && current.sameSession(store.current()); }
+        catch (RuntimeException unavailable) { blockedFoodPhotoAccounts.add(current.memberId); return false; }
+    }
+
+    public boolean grantFoodPhotoConsent() { return grantFoodPhotoConsent(() -> true); }
+    public boolean revokeFoodPhotoConsent() { return revokeFoodPhotoConsent(() -> true); }
+    public boolean grantFoodPhotoConsent(BooleanSupplier expectedSession) {
+        return setFoodPhotoConsent(FOOD_PHOTO_CONSENT_VERSION, expectedSession);
+    }
+    public boolean revokeFoodPhotoConsent(BooleanSupplier expectedSession) {
+        return setFoodPhotoConsent(-1, expectedSession);
+    }
+
+    public BooleanSupplier foodPhotoConsentValidity() {
+        final long generation = foodPhotoGeneration.get();
+        final SessionSnapshot scope = store.current();
+        return () -> activeFoodPhotoScope(scope, generation) && hasFoodPhotoConsent();
+    }
+
+    private boolean activeFoodPhotoScope(SessionSnapshot scope, long generation) {
+        SessionSnapshot current = store.current();
+        return generation == foodPhotoGeneration.get() && scope != null && scope.sameSession(current)
+                && current.refreshExpiresAt > System.currentTimeMillis() && !blockedFoodPhotoAccounts.contains(scope.memberId);
+    }
+
+    /** Changes only; callbacks use the normal gateway executor and stop after unsubscribe. */
+    public Runnable observeFoodPhotoConsent(Runnable observer) {
+        Objects.requireNonNull(observer);
+        foodPhotoConsentObservers.add(observer);
+        return () -> foodPhotoConsentObservers.remove(observer);
+    }
+
+    private boolean setFoodPhotoConsent(int version, BooleanSupplier expectedSession) {
+        synchronized (authenticationLock) {
+            try { if (expectedSession == null || !expectedSession.getAsBoolean()) return false; }
+            catch (RuntimeException changed) { return false; }
+            SessionSnapshot current = store.current();
+            if (current == null || current.refreshExpiresAt <= System.currentTimeMillis()) return false;
+            if (version == FOOD_PHOTO_CONSENT_VERSION && hasFoodPhotoConsent()) return true;
+            if (version == -1 && !blockedFoodPhotoAccounts.contains(current.memberId)) {
+                try { if (foodPhotoConsents.read(baseUrl.toString(), current.memberId) == -1) return true; }
+                catch (RuntimeException unavailable) { blockedFoodPhotoAccounts.add(current.memberId); }
+            }
+            invalidateFoodPhotos();
+            boolean saved;
+            try {
+                foodPhotoConsents.write(baseUrl.toString(), current.memberId, version);
+                saved = foodPhotoConsents.read(baseUrl.toString(), current.memberId) == version;
+                if (saved) blockedFoodPhotoAccounts.remove(current.memberId);
+                else blockedFoodPhotoAccounts.add(current.memberId);
+            } catch (RuntimeException unavailable) {
+                blockedFoodPhotoAccounts.add(current.memberId);
+                saved = false;
+            }
+            notifyFoodPhotoConsentObservers();
+            return saved;
+        }
+    }
+
+    private void notifyFoodPhotoConsentObservers() {
+        for (Runnable observer : foodPhotoConsentObservers) callbacks.execute(() -> {
+            if (!foodPhotoConsentObservers.contains(observer)) return;
+            try { observer.run(); } catch (RuntimeException ignored) { /* One detached view cannot block other observers. */ }
+        });
+    }
 
     public boolean hasMenuComparisonConsent() {
         SessionSnapshot current = store.current();
@@ -360,10 +466,12 @@ public final class HealthGateway {
                         mealGuidanceConsentBlocked = false;
                         invalidateMenuComparisons();
                         invalidateMealGuidance();
+                        invalidateFoodPhotos();
                         if (previous != null) {
                             cancelScope(previous);
                             sessions.revoke(previous.refreshToken);
                         }
+                        notifyFoodPhotoConsentObservers();
                     }
                 } catch (RuntimeException invalid) {
                     if (authenticated != null) sessions.revoke(authenticated.refreshToken);
@@ -394,8 +502,10 @@ public final class HealthGateway {
             authenticationAttempt.incrementAndGet();
             invalidateMenuComparisons();
             invalidateMealGuidance();
+            invalidateFoodPhotos();
             previous = store.clear();
             persistent = store.lastClearWasPersistent();
+            notifyFoodPhotoConsentObservers();
         }
         ApiError erasureError = new ApiError(0, "SESSION_CLEAR_FAILED",
                 "기기의 로그인 정보를 완전히 지우지 못했어요. 기기 저장소를 확인하고 앱 데이터를 초기화해 주세요.");
@@ -514,7 +624,7 @@ public final class HealthGateway {
     }
 
     /**
-     * Explicit photo agreement and metadata-free JPEG preparation belong to the editor.
+     * A current account/purpose agreement is required at the facade and every transmission boundary.
      * Analysis never saves a record: the user reviews real master candidates before a separate save.
      * The filename is constant and the body is streamed within the server's 10 MiB limit.
      */
@@ -523,11 +633,47 @@ public final class HealthGateway {
             @Override public void onSuccess(JsonObject value) { callback.onSuccess(value); }
             @Override public void onError(ApiError failure) { callback.onError(foodVisionError(failure)); }
         };
-        return withSession(safe, scope -> api.analyzeFoodPhoto(scope.memberId,
-                MultipartBody.Part.createFormData("image", "meal.jpg", foodPhotoBody(jpeg)), scope));
+        synchronized (authenticationLock) {
+            SessionSnapshot scope = store.current();
+            if (scope == null || scope.refreshExpiresAt <= System.currentTimeMillis()) {
+                if (scope != null) store.clearIfCurrent(scope);
+                return reject(safe, ApiError.unauthorized());
+            }
+            // Reject before touching a file or constructing an upload, even for direct facade callers.
+            if (!hasFoodPhotoConsent()) return reject(safe, foodPhotoConsentRequired());
+            final long generation = foodPhotoGeneration.get();
+            FoodPhotoConsentScope consent = new FoodPhotoConsentScope(foodPhotoConsentValidity(),
+                    () -> activeFoodPhotoScope(scope, generation));
+            Callback<JsonObject> guarded = new Callback<JsonObject>() {
+                @Override public void onSuccess(JsonObject value) {
+                    synchronized (authenticationLock) {
+                        if (consent.valid()) safe.onSuccess(value);
+                        else if (generation == foodPhotoGeneration.get() && scope.sameSession(store.current()))
+                            safe.onError(foodPhotoConsentRequired());
+                    }
+                }
+                @Override public void onError(ApiError failure) {
+                    synchronized (authenticationLock) {
+                        if ("SESSION_CHANGED".equals(failure.code)) safe.onError(failure);
+                        else if (consent.valid()) safe.onError(failure);
+                        else if (generation == foodPhotoGeneration.get() && scope.sameSession(store.current()))
+                            safe.onError(foodPhotoConsentRequired());
+                    }
+                }
+            };
+            try {
+                return enqueue(api.analyzeFoodPhoto(scope.memberId,
+                        MultipartBody.Part.createFormData("image", "meal.jpg", foodPhotoBody(jpeg, consent)), scope, consent),
+                        scope, guarded, false, null);
+            } catch (FoodPhotoInputException invalidPhoto) { return reject(safe, invalidPhoto.error); }
+            catch (RuntimeException invalid) {
+                return reject(safe, new ApiError(400, "FOOD_PHOTO_INVALID", "사진을 읽지 못했어요. 다시 선택해 주세요."));
+            }
+        }
     }
 
-    private static RequestBody foodPhotoBody(File jpeg) {
+    private static RequestBody foodPhotoBody(File jpeg, FoodPhotoConsentScope consent) {
+        if (!consent.valid()) throw new FoodPhotoInputException(foodPhotoConsentRequired());
         if (jpeg == null || !jpeg.isFile() || !jpeg.canRead() || jpeg.length() == 0)
             throw new FoodPhotoInputException(new ApiError(400, "FOOD_PHOTO_INVALID", "사진을 읽지 못했어요. 다시 선택해 주세요."));
         final long length = jpeg.length();
@@ -543,6 +689,7 @@ public final class HealthGateway {
             @Override public MediaType contentType() { return MediaType.get("image/jpeg"); }
             @Override public long contentLength() { return length; }
             @Override public void writeTo(BufferedSink sink) throws IOException {
+                if (!consent.valid()) throw new IOException("Food photo consent changed before upload");
                 // A replaced/growing file cannot bypass the preflight bound or change Content-Length.
                 if (!jpeg.isFile() || jpeg.length() != length || length > MAX_FOOD_PHOTO_BYTES)
                     throw new IOException("Prepared photo changed before upload");
@@ -550,12 +697,17 @@ public final class HealthGateway {
                     if (input.read() != 0xff || input.read() != 0xd8 || input.read() != 0xff)
                         throw new IOException("Prepared JPEG changed before upload");
                     byte[] signature = {(byte) 0xff, (byte) 0xd8, (byte) 0xff};
+                    if (!consent.valid()) throw new IOException("Food photo consent changed before image bytes");
                     sink.write(signature);
                     byte[] buffer = new byte[8192];
                     long remaining = length - signature.length;
                     while (remaining > 0) {
+                        // Durable consent is checked at exchange/first bytes/result. Between chunks,
+                        // singleton-gateway withdrawals synchronously invalidate this cheap generation guard.
+                        if (!consent.validForStreaming()) throw new IOException("Food photo consent changed during upload");
                         int read = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
                         if (read < 0) throw new IOException("Prepared photo changed during upload");
+                        if (!consent.validForStreaming()) throw new IOException("Food photo consent changed during upload");
                         sink.write(buffer, 0, read);
                         remaining -= read;
                     }
@@ -567,6 +719,7 @@ public final class HealthGateway {
 
     /** Ignore untrusted server/provider wording for this image-upload surface. */
     private static ApiError foodVisionError(ApiError failure) {
+        if ("FOOD_PHOTO_CONSENT_REQUIRED".equals(failure.code)) return foodPhotoConsentRequired();
         if ("SESSION_CHANGED".equals(failure.code) || "AUTH_REQUIRED".equals(failure.code)
                 || "REFRESH_UNAVAILABLE".equals(failure.code)) return failure;
         if (failure.status == 401) return ApiError.unauthorized();
@@ -585,6 +738,10 @@ public final class HealthGateway {
         if (failure.status == 0)
             return new ApiError(0, "FOOD_VISION_NETWORK_ERROR", "사진을 분석하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.");
         return new ApiError(failure.status, "FOOD_VISION_FAILED", "사진을 분석하지 못했어요. 다시 시도해 주세요.");
+    }
+
+    private static ApiError foodPhotoConsentRequired() {
+        return new ApiError(403, "FOOD_PHOTO_CONSENT_REQUIRED", "사진 전송 동의가 필요해요. 동의 내용을 확인해 주세요.");
     }
 
     private static final class FoodPhotoInputException extends IllegalArgumentException {
@@ -897,6 +1054,14 @@ public final class HealthGateway {
             if (call.request().tag(MealGuidanceScope.class) != null) call.cancel();
         for (okhttp3.Call call : authenticatedClient.dispatcher().runningCalls())
             if (call.request().tag(MealGuidanceScope.class) != null) call.cancel();
+    }
+
+    private void invalidateFoodPhotos() {
+        foodPhotoGeneration.incrementAndGet();
+        for (okhttp3.Call call : authenticatedClient.dispatcher().queuedCalls())
+            if (call.request().tag(FoodPhotoConsentScope.class) != null) call.cancel();
+        for (okhttp3.Call call : authenticatedClient.dispatcher().runningCalls())
+            if (call.request().tag(FoodPhotoConsentScope.class) != null) call.cancel();
     }
 
     private void cancelScope(SessionSnapshot scope) {

@@ -53,7 +53,8 @@ interface HealthApi {
             @Path("member") long member, @Body JsonObject body, @Tag SessionSnapshot scope);
     @Multipart
     @POST("api/members/{member}/food-vision/analyze") Call<JsonObject> analyzeFoodPhoto(
-            @Path("member") long member, @Part MultipartBody.Part image, @Tag SessionSnapshot scope);
+            @Path("member") long member, @Part MultipartBody.Part image, @Tag SessionSnapshot scope,
+            @Tag HealthGateway.FoodPhotoConsentScope consentScope);
     @GET("api/{resource}/search") Call<JsonArray> search(@Path("resource") String resource,
             @Query("keyword") String keyword, @Tag SessionSnapshot scope);
     @GET("api/foods/{id}") Call<JsonObject> foodMaster(@Path("id") long id, @Tag SessionSnapshot scope);

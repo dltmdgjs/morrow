@@ -88,7 +88,8 @@ public final class PhotoMealFragment extends Fragment {
     private BottomSheetDialog closeDialog;
     private FoodNutritionCard nutrition;
     private ActionButton save;
-    private BottomSheetDialog consentDialog, searchDialog, saveDialog, replacementDialog;
+    private BottomSheetDialog consentDialog, reanalysisDialog, searchDialog, saveDialog, replacementDialog;
+    private Runnable removePhotoConsentObserver;
     private File replacementCapture;
     private CatalogSearch photoSearch;
     private FoodPhotoReview.Item searchingItem;
@@ -134,11 +135,27 @@ public final class PhotoMealFragment extends Fragment {
             notifyHostState();
         });
     }
+    @Override public void onStart() {
+        super.onStart();
+        if (removePhotoConsentObserver != null) removePhotoConsentObserver.run();
+        removePhotoConsentObserver = api.observeFoodPhotoConsent(() -> {
+            if (state == null || getView() == null || !isAdded()) return;
+            state.photoConsentChanged();
+            if (content != null) render();
+            notifyHostState();
+        });
+        if (state != null) state.photoConsentChanged();
+    }
     @Override public void onResume() {
         super.onResume();
         if (state != null && !state.validSession()) state.invalidateSession();
+        else if (state != null) state.photoConsentChanged();
     }
-    @Override public void onStop() { dismissSearch(); super.onStop(); }
+    @Override public void onStop() {
+        if (removePhotoConsentObserver != null) removePhotoConsentObserver.run();
+        removePhotoConsentObserver = null;
+        dismissSearch(); super.onStop();
+    }
     @Override public void onDestroyView() {
         closeModals();
         if (state != null) state.discardCapture(replacementCapture);
@@ -187,6 +204,7 @@ public final class PhotoMealFragment extends Fragment {
     private void closeModals() {
         dismissSearch();
         if (consentDialog != null) consentDialog.dismiss(); consentDialog = null;
+        if (reanalysisDialog != null) reanalysisDialog.dismiss(); reanalysisDialog = null;
         if (saveDialog != null) saveDialog.dismiss(); saveDialog = null;
         if (replacementDialog != null) replacementDialog.dismiss(); replacementDialog = null;
         if (state != null) state.discardCapture(replacementCapture); replacementCapture = null;
@@ -279,6 +297,12 @@ public final class PhotoMealFragment extends Fragment {
             ActionButton check = button(ctx(), "기록에서 확인하기", false, this::closeForRecordCheck);
             check.setTag("photo-check-records"); add(page, check, 8);
         }
+        TextView consentSettings = text(ctx(), "사진 분석 전송 설정", 12, MUTED, false);
+        consentSettings.setTag("photo-consent-settings"); consentSettings.setGravity(Gravity.CENTER);
+        consentSettings.setMinHeight(dp(ctx(), 48)); consentSettings.setFocusable(true);
+        consentSettings.setContentDescription("사진 분석 전송 설정, " + (api.hasFoodPhotoConsent() ? "동의함" : "동의 안 함"));
+        consentSettings.setEnabled(!state.saving && !state.writeUncertain && !state.preparing && !state.pickerPending);
+        consentSettings.setOnClickListener(ignored -> showPhotoConsentSettings()); add(page, consentSettings, 16);
         if (parent != null) content.post(() -> { if (content != null && parentScroll() == parent) parent.scrollTo(0, scroll); });
     }
 
@@ -552,11 +576,55 @@ public final class PhotoMealFragment extends Fragment {
     private void confirmAnalysis() {
         if (!interactive() || state.busy() || state.prepared == null || state.writeUncertain) return;
         if (consentDialog != null && consentDialog.isShowing()) return;
+        if (!api.hasFoodPhotoConsent()) { showPhotoConsent(true); return; }
+        if (state.review == null) { state.analyze(api); return; }
+        if (reanalysisDialog != null && reanalysisDialog.isShowing()) return;
         final int generation = state.generation;
-        String resetNotice = state.review == null ? "" : "\n\n다시 분석하면 선택한 음식과 먹은 양이 초기화됩니다.";
-        consentDialog = ConfirmSheet.show(ctx(), "이 사진을 분석할까요?",
-                "선택한 사진을 우리 서버와 OpenAI로 보내 음식 이름을 찾습니다. 건강 목표와 기존 기록은 함께 보내지 않아요.\n\n사람이나 개인정보가 보이는 사진은 다른 사진으로 바꿔주세요. 검색 결과의 첫 항목으로 영양소를 계산하며, 음식과 양을 바꿀 수 있어요. 저장 버튼을 눌러야 기록됩니다." + resetNotice,
-                "동의하고 분석", "취소", false, () -> { if (interactive() && generation == state.generation) state.analyze(api); });
+        final long memberId = api.memberId(); final BooleanSupplier session = api.sessionValidity();
+        reanalysisDialog = ConfirmSheet.show(ctx(), "다시 분석할까요?",
+                "선택한 음식과 먹은 양이 초기화됩니다. 현재 선택을 유지하려면 취소해주세요.",
+                "다시 분석", "취소", false, () -> {
+                    if (validConsentDialog(generation, memberId, session) && api.hasFoodPhotoConsent()) state.analyze(api);
+                });
+    }
+    private boolean validConsentDialog(int generation, long memberId, BooleanSupplier session) {
+        return interactive() && generation == state.generation && memberId == api.memberId()
+                && session.getAsBoolean() && !state.saving && !state.writeUncertain;
+    }
+    private void showPhotoConsent(boolean analyzeAfterGrant) {
+        if (!interactive() || state.busy() || state.writeUncertain) return;
+        if (consentDialog != null && consentDialog.isShowing()) return;
+        final int generation = state.generation;
+        final long memberId = api.memberId(); final BooleanSupplier session = api.sessionValidity();
+        boolean resetsSelection = analyzeAfterGrant && state.review != null;
+        // Photo permission is independent of location/dining consent and remembered only after durable grant.
+        String description = "음식 이름을 찾기 위해 선택한 사진을 우리 서버와 OpenAI로 보냅니다. 건강 목표와 기존 기록은 함께 보내지 않아요.\n\n사람이나 개인정보가 보이는 사진은 다른 사진으로 바꿔주세요. 동의는 이 기기의 현재 계정에 저장하며, 사진 분석 전송 설정에서 해제할 수 있어요. 사진은 분석 버튼을 눌렀을 때만 전송되고, 기록은 별도로 저장해야 합니다.";
+        if (resetsSelection) description += "\n\n다시 분석하면 선택한 음식과 먹은 양이 초기화됩니다.";
+        consentDialog = ConfirmSheet.show(ctx(), "음식 사진 분석", description,
+                analyzeAfterGrant ? "동의하고 분석" : "동의하기", "취소", false, () -> {
+                    if (!validConsentDialog(generation, memberId, session) || state.busy()) return;
+                    if (!api.grantFoodPhotoConsent(session)) {
+                        state.error = "사진 분석 동의를 저장하지 못했어요. 다시 시도해주세요."; state.emit(); return;
+                    }
+                    if (!validConsentDialog(generation, memberId, session)) return;
+                    if (analyzeAfterGrant && state.prepared != null) state.analyze(api); else state.emit();
+                });
+    }
+    private void showPhotoConsentSettings() {
+        if (!interactive() || state.saving || state.writeUncertain || state.preparing || state.pickerPending) return;
+        if (consentDialog != null && consentDialog.isShowing()) return;
+        if (!api.hasFoodPhotoConsent()) { showPhotoConsent(false); return; }
+        final int generation = state.generation;
+        final long memberId = api.memberId(); final BooleanSupplier session = api.sessionValidity();
+        consentDialog = ConfirmSheet.show(ctx(), "음식 사진 분석 전송",
+                "음식 사진의 서버·OpenAI 전송에 동의한 상태예요. 해제하면 진행 중인 사진 분석을 중단하고 다음 분석부터 다시 동의를 받습니다. 이미 전송한 사진은 되돌릴 수 없어요. 식사 기록과 다른 동의 설정은 변경하지 않습니다.",
+                "동의 해제", "유지하기", false, () -> {
+                    if (!validConsentDialog(generation, memberId, session)) return;
+                    boolean saved = api.revokeFoodPhotoConsent(session);
+                    state.photoConsentChanged();
+                    if (!saved) state.error = "사진 전송은 중단했지만 동의 설정을 저장하지 못했어요. 다시 확인해주세요.";
+                    state.emit();
+                });
     }
     private void chooseFood(FoodPhotoReview.Item item) {
         if (!interactive() || state.busy() || state.writeUncertain || !state.contains(item)) return;
@@ -691,6 +759,7 @@ public final class PhotoMealFragment extends Fragment {
         String expandedChoiceCanonicalId;
         JsonObject member, recordFeedback;
         BooleanSupplier session;
+        BooleanSupplier analysisConsent;
         Call<?> analyzeCall, saveCall;
         void initialize(HealthGateway gateway, File cache, LocalDate date, String meal) {
             this.cache = cache; this.date = date; this.meal = meal; session = gateway.sessionValidity();
@@ -712,7 +781,19 @@ public final class PhotoMealFragment extends Fragment {
             if (cleared || invalidSession) return;
             invalidSession = true; generation++; cancelCalls(); disposePhoto(); review = null; expandedItem = null; member = null;
             recordFeedback = null; savedDate = null;
+            analysisConsent = null;
             preparing = analyzing = saving = pickerPending = false; error = "로그인 상태가 바뀌었어요. 사진 입력을 다시 시작해주세요."; emit();
+        }
+        /** Withdrawal invalidates only an analysis, never a separate record save or an edited local draft. */
+        void photoConsentChanged() {
+            if (cleared || invalidSession) return;
+            if (!validSession()) { invalidateSession(); return; }
+            if (!analyzing || analysisConsent == null || analysisConsent.getAsBoolean()) return;
+            generation++;
+            if (analyzeCall != null) analyzeCall.cancel();
+            analyzeCall = null; analysisConsent = null; analyzing = false;
+            error = "사진 분석 동의가 해제되어 분석을 중단했어요. 전송 설정에서 다시 동의할 수 있어요.";
+            emit();
         }
         void discardCapture(File owned) {
             if (owned != null) FoodPhotoImage.dispose(cache, owned);
@@ -752,18 +833,26 @@ public final class PhotoMealFragment extends Fragment {
         }
         void analyze(HealthGateway gateway) {
             if (busy() || writeUncertain || prepared == null || !validSession()) return;
+            if (!gateway.hasFoodPhotoConsent()) {
+                error = "사진 분석 전송에 먼저 동의해주세요."; emit(); return;
+            }
+            final BooleanSupplier consent = gateway.foodPhotoConsentValidity();
+            analysisConsent = consent;
             int token = ++generation; analyzing = true; error = ""; emit();
             Call<?> issued = gateway.analyzeFoodPhoto(prepared.file, new HealthGateway.Callback<JsonObject>() {
                 public void onSuccess(JsonObject response) {
                     if (!active(token)) return;
-                    analyzing = false; analyzeCall = null;
+                    analyzing = false; analyzeCall = null; analysisConsent = null;
+                    if (!consent.getAsBoolean()) {
+                        error = "동의가 변경되어 사진 분석 결과를 표시하지 않았어요."; emit(); return;
+                    }
                     try { review = FoodPhotoReview.parse(response); expandedItem = null; dirty = true; }
                     catch (FoodPhotoReview.Invalid invalid) { error = invalid.getMessage(); }
                     emit();
                 }
                 public void onError(ApiError failure) {
                     if (!active(token)) return;
-                    analyzing = false; analyzeCall = null; error = failure.message; emit();
+                    analyzing = false; analyzeCall = null; analysisConsent = null; error = failure.message; emit();
                 }
             });
             if (active(token) && analyzing) analyzeCall = issued; else if (issued != null) issued.cancel();
@@ -822,6 +911,7 @@ public final class PhotoMealFragment extends Fragment {
         }
         private void cancelCalls() {
             if (analyzeCall != null) analyzeCall.cancel(); if (saveCall != null) saveCall.cancel(); analyzeCall = saveCall = null;
+            analysisConsent = null;
         }
         @Override protected void onCleared() {
             cleared = true; generation++; cancelCalls(); worker.shutdownNow(); disposePhoto(); review = null; expandedItem = null; member = null;
