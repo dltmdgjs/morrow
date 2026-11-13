@@ -2,6 +2,8 @@
 
 [서비스 소개로 돌아가기](../README.md) · [Android 빌드·테스트](../MorrowAndroid/README.md)
 
+- [기기 내 기록·운동·미션 알림](../MorrowAndroid/LOCAL_REMINDERS.md): Firebase 없는 예약, 계정별 설정, 검증 범위
+
 서버 실행 설정, 구현 시의 판단, 검증 조건과 알려진 한계를 정리한 개발 문서입니다. 서비스 기능과 시연 화면은 루트 README에서 확인할 수 있습니다.
 
 ## 주요 설계 판단

@@ -12,6 +12,7 @@ import com.daniel.health.morrow.data.ExerciseGuides;
 import com.daniel.health.morrow.data.ExerciseGuideState;
 import com.daniel.health.morrow.data.RecordSaveEvent;
 import com.daniel.health.morrow.remote.*;
+import com.daniel.health.morrow.reminders.LocalReminderManager;
 import com.google.gson.*;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -95,6 +96,7 @@ public final class LiveState extends ViewModel {
     /** Called only with proof from a successful mutation, never from a normal GET or app startup. */
     public void recordChanged(RecordSaveEvent event){
         if(event==null){recordChanged();return;}
+        if(gateway!=null)LocalReminderManager.recordSaved(gateway,event.recordDate);
         boolean keepFirst=recordFeedback!=null && recordFeedbackSession.getAsBoolean()
                 && recordFeedback.recordDate.equals(event.recordDate) && "CREATED".equals(event.operation)
                 && "FIRST_DAILY".equals(str(recordFeedback.recordFeedback,"kind"))

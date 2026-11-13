@@ -4,6 +4,7 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import com.daniel.health.morrow.BuildConfig;
+import com.daniel.health.morrow.reminders.LocalReminderManager;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.File;
@@ -12,6 +13,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -74,6 +77,7 @@ public final class HealthGateway {
     private final AtomicLong foodPhotoGeneration = new AtomicLong();
     private final Set<Long> blockedFoodPhotoAccounts = ConcurrentHashMap.newKeySet();
     private final Set<Runnable> foodPhotoConsentObservers = new CopyOnWriteArraySet<>();
+    private final Set<Runnable> sessionObservers = new CopyOnWriteArraySet<>();
     private final Object authenticationLock = new Object();
     private volatile boolean menuComparisonConsentBlocked;
     private volatile boolean mealGuidanceConsentBlocked;
@@ -117,6 +121,7 @@ public final class HealthGateway {
                         new AndroidFoodPhotoConsentStore(app));
             }
         }
+        LocalReminderManager.get(context).bind(instance);
         return instance;
     }
 
@@ -128,16 +133,16 @@ public final class HealthGateway {
     HealthGateway(String baseUrl, boolean debug, SessionStore store, Executor callbacks,
             FoodPhotoConsentStore foodPhotoConsents) {
         this.baseUrl = Transport.baseUrl(baseUrl, debug);
-        this.store = Objects.requireNonNull(store);
         this.callbacks = Objects.requireNonNull(callbacks);
+        this.store = new ObservableSessionStore(Objects.requireNonNull(store), this::notifySessionObservers);
         this.foodPhotoConsents = Objects.requireNonNull(foodPhotoConsents);
         OkHttpClient publicClient = Transport.client().callTimeout(30, TimeUnit.SECONDS).build();
         auth = retrofit(publicClient).create(HealthApi.class);
-        sessions = new SessionTransport(store, auth, this.baseUrl);
+        sessions = new SessionTransport(this.store, auth, this.baseUrl);
         authenticatedClient = Transport.client(true).addInterceptor(sessions).authenticator(sessions)
                 .addNetworkInterceptor(chain -> {
                     SessionSnapshot scope = chain.request().tag(SessionSnapshot.class);
-                    if (scope == null || !scope.sameSession(store.current())) {
+                    if (scope == null || !scope.sameSession(this.store.current())) {
                         throw new IOException("Session changed before network exchange");
                     }
                     MenuComparisonScope consent = chain.request().tag(MenuComparisonScope.class);
@@ -162,6 +167,46 @@ public final class HealthGateway {
     }
 
     public String getBaseUrl() { return baseUrl.toString(); }
+
+    /** Opaque, non-credential local scope. No names, health records or bearer tokens escape here. */
+    public static final class ReminderSession {
+        public final String accountKey, sessionMarker;
+        public final long expiresAt;
+        private ReminderSession(String accountKey, String sessionMarker, long expiresAt) {
+            this.accountKey = accountKey; this.sessionMarker = sessionMarker; this.expiresAt = expiresAt;
+        }
+    }
+
+    public ReminderSession reminderSession() {
+        SessionSnapshot current = store.current();
+        if (current == null || current.refreshExpiresAt <= System.currentTimeMillis()
+                || !current.member.has("profileCompleted") || !current.member.get("profileCompleted").isJsonPrimitive()
+                || !current.member.getAsJsonPrimitive("profileCompleted").isBoolean()
+                || !current.member.get("profileCompleted").getAsBoolean()) return null;
+        String account = localDigest(baseUrl + "|" + current.memberId);
+        return new ReminderSession(account, localDigest(account + "|" + current.sessionKey), current.refreshExpiresAt);
+    }
+
+    public Runnable observeSession(Runnable observer) {
+        Objects.requireNonNull(observer); sessionObservers.add(observer);
+        return () -> sessionObservers.remove(observer);
+    }
+
+    private void notifySessionObservers() {
+        for (Runnable observer : sessionObservers) callbacks.execute(() -> {
+            if (!sessionObservers.contains(observer)) return;
+            try { observer.run(); } catch (RuntimeException ignored) { /* Observers never fail a login or record write. */ }
+        });
+    }
+
+    private static String localDigest(String value) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder result = new StringBuilder(64);
+            for (byte b : digest) { result.append(Character.forDigit((b >>> 4) & 15, 16)); result.append(Character.forDigit(b & 15, 16)); }
+            return result.toString();
+        } catch (java.security.NoSuchAlgorithmException unavailable) { throw new IllegalStateException(unavailable); }
+    }
 
     /** Shares the existing scoped transport, never credentials or private profile fields. */
     public CommunityGateway community() { return new CommunityGateway(baseUrl, authenticatedClient, store, callbacks); }
