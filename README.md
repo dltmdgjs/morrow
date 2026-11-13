@@ -97,7 +97,7 @@ https://github.com/user-attachments/assets/8992789f-d6b5-4cf9-b42c-4a76f936f874
 
 <div align="center">
 
-https://github.com/user-attachments/assets/55701596-06b5-46b5-9a10-3ab46d2d0708
+https://github.com/user-attachments/assets/3d1e1786-cfc0-40e9-8aba-a9c179d4eaa5
 
 <sub>메뉴를 화살표·스와이프로 하나씩 넘기고 공식 영양 정보와 추천 이유·상세 설명을 확인합니다. 지도 화면은 포함하지 않습니다.</sub>
 
