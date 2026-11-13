@@ -1,8 +1,8 @@
 package com.example.myserver.knowledge.ingest;
 
 import com.example.myserver.knowledge.*;
-import com.example.myserver.service.AiChatToolCallbackFactory;
-import com.example.myserver.service.AiHealthDataToolService;
+import com.example.myserver.dto.chat.tool.HealthKnowledgeToolResult;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
@@ -21,7 +21,7 @@ import static com.example.myserver.knowledge.ingest.KnowledgeIngestionFixtures.*
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-/** Real PDF -> ingestion -> PostgreSQL -> retrieval -> Chat tool; synthetic embedding, NOT OpenAI E2E. */
+/** Archived PDF -> ingestion -> PostgreSQL -> retrieval research; never a live chat tool. */
 @EnabledIfEnvironmentVariable(named = "KNOWLEDGE_TEST_DB_URL", matches = "jdbc:postgresql:.*")
 class KnowledgePipelinePostgresTest {
     @TempDir Path temporary;
@@ -45,7 +45,7 @@ class KnowledgePipelinePostgresTest {
         jdbc.update("DELETE FROM health_knowledge.health_knowledge_sources WHERE source_id = ?", sourceId);
     }
 
-    @Test void realPdfRoundTripIsIdempotentAndChatToolUsesOneEmbeddingAndOneRead() throws Exception {
+    @Test void realPdfRoundTripIsIdempotentAndArchivedRetrieverUsesOneEmbeddingAndOneRead() throws Exception {
         Path file = inventedPdf();
         var source = reviewed(file);
         var embedding = new SyntheticEmbedding();
@@ -67,17 +67,14 @@ class KnowledgePipelinePostgresTest {
         var retriever = new DefaultHealthKnowledgeRetriever(new KnowledgeQueryPolicy(),
                 beans.getBeanProvider(KnowledgeEmbeddingClient.class), beans.getBeanProvider(KnowledgeVectorSearch.class),
                 true, 5, 5, .5);
-        var healthRecords = mock(AiHealthDataToolService.class);
-        var tool = new AiChatToolCallbackFactory(healthRecords, retriever).create(123L).stream()
-                .filter(item -> item.getToolDefinition().name().equals("searchHealthKnowledge")).findFirst().orElseThrow();
         int rowsBeforeTool = chunkCount();
-        String result = tool.call("{\"query\":\"성인 운동 권장량\"}");
+        String result = new ObjectMapper().writeValueAsString(HealthKnowledgeToolResult.from(retriever.retrieve(
+                new KnowledgeRetrievalRequest("성인 운동 권장량", null, KnowledgePopulation.GENERAL_ADULT, null))));
         assertThat(result).contains("\"status\":\"OK\"", sourceId, "adult/start", "https://example.org/guide");
         assertThat(result).doesNotContain("memberId", "embedding", "password");
         assertThat(embedding.calls).isEqualTo(ingestionCalls + 1);
         assertThat(queryCount).hasValue(1);
         assertThat(chunkCount()).isEqualTo(rowsBeforeTool);
-        verifyNoInteractions(healthRecords);
     }
 
     @Test void failedEmbeddingOfANewGenerationKeepsThePreviousSourceActive() throws Exception {

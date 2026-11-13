@@ -53,7 +53,7 @@ class AiChatRecommendedQuestionStreamingTest {
             weights, foods, exercises, mock(DailyRecordService.class), summaries, CLOCK);
     private final AiCoachGuardedGenerator generator = new AiCoachGuardedGenerator(
             new ChatScopeGuard(new FastChatScopeGuard(), classifier), new KnowledgeSearchIntentPlanner(),
-            new AiChatToolCallbackFactory(healthData, knowledge), new ReviewedKnowledgeCatalog(),
+            new AiChatToolCallbackFactory(healthData), new ReviewedKnowledgeCatalog(),
             grounded, new GroundedAnswerValidator(mapper), mapper, new ChatIntentPlanner(), conversation);
     private final AiChatStreamingService service = new AiChatStreamingService(
             persistence, contexts, new AiHealthContextMapper(), generator, Runnable::run, Duration.ofSeconds(5));

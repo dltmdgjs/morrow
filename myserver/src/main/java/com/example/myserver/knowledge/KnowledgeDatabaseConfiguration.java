@@ -11,9 +11,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-/** Opt-in JDBC only. The default MySQL DataSource, JPA unit and transaction manager remain untouched. */
+/** Archived research infrastructure only; never enabled by the former knowledge profile alone. */
 @Configuration(proxyBeanMethods = false)
-@ConditionalOnProperty(name = "app.knowledge.enabled", havingValue = "true")
+@ConditionalOnProperty(name = {"app.knowledge.enabled", "app.knowledge.archive.enabled"}, havingValue = "true")
 public class KnowledgeDatabaseConfiguration {
     @Bean(defaultCandidate = false, destroyMethod = "close")
     @Qualifier("knowledge")

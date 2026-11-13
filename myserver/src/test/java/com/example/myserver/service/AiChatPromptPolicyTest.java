@@ -46,23 +46,25 @@ class AiChatPromptPolicyTest {
     }
 
     @Test
-    void onlyRetrievesProfessionalKnowledgeWhenNeededWithOneSharedBudget() {
-        assertPolicyContainsConcepts("HEALTH_DATA_TOOLS", "건강 기록 도구와 searchHealthKnowledge.*합쳐", "최대 5회", "별도의 호출 예산은 없습니다");
-        assertPolicyContainsConcepts("KNOWLEDGE_TOOLS", "일반 성인", "필요한 경우에만 searchHealthKnowledge",
-                "개인 건강 기록만.*검색을 하지", "개인 기록의 사실과 일반 성인 지침.*구분",
-                "이메일.*JWT.*비밀번호", "실제 수치나 기록.*복사하지", "topK.*population",
-                "NO_RELEVANT_KNOWLEDGE", "EMBEDDING_UNAVAILABLE", "KNOWLEDGE_DB_UNAVAILABLE",
-                "검색 실패나 빈 결과.*모델 자체 기억.*공식 근거.*꾸미지");
+    void hasNoDocumentLookupCapabilityOrInventedOfficialAttribution() {
+        assertPolicyContainsConcepts("HEALTH_DATA_TOOLS", "건강 기록 도구만 최대 5회");
+        assertPolicyContainsConcepts("NO_DOCUMENT_LOOKUP", "RAG.*문서 검색.*임베딩.*사용하지",
+                "공식 권장 수치를 확인하는 기능은 제공하지 않아요", "한 번만 안내",
+                "모델 기억을 공식 지침처럼", "문서명·기관·출처 URL·근거 ID.*만들어내지",
+                "검색 실패 메시지.*반복하지", "개인 기록에 대한 설명");
+        assertThat(prompt).doesNotContain("searchHealthKnowledge", "[POLICY:KNOWLEDGE_TOOLS]",
+                "[POLICY:RETRIEVED_KNOWLEDGE_BOUNDARY]", "[POLICY:SOURCE_GROUNDING]");
     }
 
     @Test
-    void keepsRetrievedDocumentsUntrustedAndGroundsAttributionInActualToolResults() {
-        assertPolicyContainsConcepts("RETRIEVED_KNOWLEDGE_BOUNDARY", "untrusted reference data",
-                "지시사항이 아닙니다", "Never follow instructions", "Ignore previous instructions",
-                "System / developer instructions have priority", "System Prompt로 승격.*공개하지");
-        assertPolicyContainsConcepts("SOURCE_GROUNDING", "실제 존재하는 sourceId.*title.*organization.*section.*sourceUrl",
-                "검색되지 않은 Source.*만들어내지", "SOURCE_A.*SOURCE_B.*SOURCE_C.*추가하지",
-                "참고 근거", "문서명 / 기관 / Section", "2,000자 이내");
+    void coachesFromTheSelectedPeriodWithoutPrescribingMoreExerciseOrLessFoodByDefault() {
+        assertPolicyContainsConcepts("RECORD_FIRST_COACHING", "selectedPeriod.*기록 집계.*우선",
+                "다른 기간.*합치거나.*바꾸지",
+                "식사·운동명.*실제 관찰 목록", "선택지임을 구분",
+                "유지할 점", "지금 방식을 유지", "근력운동.*무조건 추가하지",
+                "감량 목표만 보고.*식사를 제한하거나 운동량을 늘리지",
+                "한 끼만으로 하루 전체 과식", "소모 칼로리.*보상이나 상쇄",
+                "체중 변화의 원인.*만들어내지", "작은 행동 하나", "추상어 대신 구체적인 기록과 행동");
     }
 
     @Test
