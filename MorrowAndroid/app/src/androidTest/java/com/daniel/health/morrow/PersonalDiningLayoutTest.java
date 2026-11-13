@@ -275,7 +275,14 @@ public final class PersonalDiningLayoutTest {
         data.getAsJsonArray("restaurants").add(restaurant);
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
             host.onActivity(activity -> assertSourceFooter(activity, 1, 1));
-            for (int index = 1; index <= 3; index++) assertReadable(withText("검증용 메뉴 " + index));
+            for (int index = 1; index <= 3; index++) {
+                if (index > 1) {
+                    onView(withTagValue(is((Object) "menu-next"))).perform(scrollTo(), revealPhysicalTarget(), click());
+                    awaitMenuPosition(index + " / 3");
+                }
+                assertReadable(withText("검증용 메뉴 " + index));
+                host.onActivity(activity -> assertSourceFooter(activity, 1, 1));
+            }
             assertNoShownMatch(withText("표시되지 않는 네 번째 메뉴"));
             onView(withTagValue(is((Object) "restaurant-menu-source-menu"))).perform(scrollTo(), revealPhysicalTarget(), click());
             // Three references to one URL must go straight to the existing safe external confirmation.
@@ -580,6 +587,19 @@ public final class PersonalDiningLayoutTest {
                 assertEquals(expectedPosition, ((TextView) view).getText().toString());
             }
         }).check(matches(withText(expectedPosition)));
+    }
+
+    private static void awaitMenuPosition(String expected) {
+        onView(withTagValue(is((Object) "menu-card-position"))).perform(new ViewAction() {
+            @Override public Matcher<View> getConstraints() { return isAssignableFrom(TextView.class); }
+            @Override public String getDescription() { return "wait for the selected menu transition"; }
+            @Override public void perform(UiController controller, View view) {
+                long deadline = SystemClock.uptimeMillis() + 1800;
+                while (!expected.contentEquals(((TextView) view).getText()) && SystemClock.uptimeMillis() < deadline)
+                    controller.loopMainThreadForAtLeast(20);
+                assertEquals(expected, ((TextView) view).getText().toString());
+            }
+        });
     }
 
     private static ViewAction revealPhysicalTarget() {
