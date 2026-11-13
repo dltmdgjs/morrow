@@ -41,7 +41,7 @@
 
 ### 시연 영상
 
-[▶ 앱 시연 영상 보기](docs/assets/readme/demo.mp4)
+https://github.com/user-attachments/assets/a3889a68-1541-4cf5-bfb8-908304befe56
 
 <sub>가상 기록으로 홈, 기록 입력, 통계, 커뮤니티와 코치를 둘러봅니다.</sub>
 
