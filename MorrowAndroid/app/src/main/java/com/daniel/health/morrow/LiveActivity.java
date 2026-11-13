@@ -31,6 +31,8 @@ import com.daniel.health.morrow.data.ExerciseGuides;
 import com.daniel.health.morrow.data.RecordSaveEvent;
 import com.daniel.health.morrow.data.CommunityWorkoutState;
 import com.daniel.health.morrow.remote.*;
+import com.daniel.health.morrow.reminders.LocalReminderManager;
+import com.daniel.health.morrow.reminders.ReminderPolicy;
 import com.daniel.health.morrow.ui.*;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.gson.*;
@@ -44,6 +46,9 @@ import static com.daniel.health.morrow.ui.DesignUi.*;
 public final class LiveActivity extends AppCompatActivity {
     private LiveState state;
     private HealthGateway api;
+    private LocalReminderManager reminders;
+    private LocalReminderManager.Destination reminderDestination;
+    private java.util.function.BooleanSupplier reminderSession = () -> false;
     private RecordFeedbackPresenter recordFeedback;
     private CommunityScreen communityScreen;
     private CommunityWorkoutState communityWorkouts;
@@ -109,7 +114,9 @@ public final class LiveActivity extends AppCompatActivity {
         @Override public void onAvailable(Network value){runOnUiThread(()->{if(state!=null)state.connectivityAvailable();});}
     };
     @Override protected void onCreate(Bundle saved){
-        super.onCreate(saved);api=HealthGateway.get(this);if(!api.hasSession()){auth();return;}
+        super.onCreate(saved);api=HealthGateway.get(this);reminders=LocalReminderManager.get(this);
+        if(!api.hasSession()){auth();return;}
+        reminderSession=api.sessionValidity();
         WindowCompat.setDecorFitsSystemWindows(getWindow(),false);setContentView(R.layout.activity_main);
         root=findViewById(R.id.root);nav=findViewById(R.id.bottomNav);host=findViewById(R.id.screenHost);
         WindowCompat.getInsetsController(getWindow(),root).setAppearanceLightStatusBars(true);
@@ -119,10 +126,11 @@ public final class LiveActivity extends AppCompatActivity {
             Insets ime=insets.getInsets(WindowInsetsCompat.Type.ime());v.setPadding(bars.left,bars.top,bars.right,Math.max(bars.bottom,ime.bottom));return insets;
         });
         state=new ViewModelProvider(this).get(LiveState.class);state.init(api);recordFeedback=new RecordFeedbackPresenter(this,api);
+        if(saved==null)acceptReminder(getIntent());
         state.changed.observe(this,ignored->{
             if(state.unauthorized){auth();return;}
             if(state.profileRequired){startActivity(new Intent(this,ProfileActivity.class));finish();return;}
-            render();
+            captureReminders();render();
         });
         if(state.member==null && !state.loading)state.reload();
         getOnBackPressedDispatcher().addCallback(this,new androidx.activity.OnBackPressedCallback(true){
@@ -132,11 +140,42 @@ public final class LiveActivity extends AppCompatActivity {
     }
     @Override protected void onStart(){super.onStart();if(connectivity!=null)try{connectivity.registerDefaultNetworkCallback(network);networkRegistered=true;}catch(RuntimeException ignored){}}
     @Override protected void onResume(){
-        super.onResume();if(state==null)return;state.setVisible(true);
+        super.onResume();if(state==null)return;reminders.synchronize();state.setVisible(true);
         if(communityScreen!=null)communityScreen.onVisible(state.tab==3);
         if(state.tab==2 && !state.chatOpen)communityPlans().visible(true);
         else if(communityWorkouts!=null)communityWorkouts.visible(false);
         if(started && !state.loading)state.reload();started=true;
+    }
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);setIntent(intent);if(state==null)return;
+        if(!reminderSession.getAsBoolean()){auth();return;}
+        if(acceptReminder(intent)){renderedTab=-1;state.reload();}
+    }
+    private boolean acceptReminder(Intent intent){
+        LocalReminderManager.Destination destination=reminders.consumeDestination(intent);
+        if(destination==null)return false;
+        if(destination.kind!=ReminderPolicy.Kind.RECORD && state.chatOpen){
+            if(state.creatingRoom){Toast.makeText(this,"채팅 준비 중입니다. 잠시 뒤 코치에서 확인해 주세요.",Toast.LENGTH_SHORT).show();return false;}
+            if(!state.draft.isEmpty() && !state.chatSending){
+                int session=state.chatSession();
+                ConfirmSheet.show(this,"알림으로 이동할까요?","입력 중인 내용은 지워집니다.","이동","계속 작성",false,()->{
+                    if(reminderSession.getAsBoolean() && state.chatOpen && state.chatSession()==session){navigateReminder(destination);renderedTab=-1;state.reload();}
+                });return false;
+            }
+        }
+        navigateReminder(destination);return true;
+    }
+    private void navigateReminder(LocalReminderManager.Destination destination){
+        if(destination.kind==ReminderPolicy.Kind.RECORD){
+            state.tab=0;state.scroll[0]=0;state.selected=destination.date;
+        }else{
+            if(state.chatOpen)state.closeChat();state.tab=2;state.scroll[2]=0;
+            reminderDestination=destination;
+        }
+    }
+    private void captureReminders(){
+        if(reminders!=null && reminderSession.getAsBoolean())reminders.capture(state.loading?null:state.todayRecord,
+                state.workoutPlans,state.missionCollection,communityWorkouts);
     }
     @Override protected void onStop(){if(communityScreen!=null)communityScreen.onVisible(false);if(communityWorkouts!=null)communityWorkouts.visible(false);dismissWorkoutCompletion();dismissMissionCompletion();if(recordFeedback!=null)recordFeedback.onStop();dismissChatRooms();if(recordCalendar!=null){recordCalendar.dismiss();recordCalendar=null;}if(state!=null)state.setVisible(false);if(networkRegistered){try{connectivity.unregisterNetworkCallback(network);}catch(RuntimeException ignored){}networkRegistered=false;}super.onStop();}
     @Override protected void onDestroy(){if(communityScreen!=null)communityScreen.release();if(communityWorkouts!=null)communityWorkouts.dispose();dismissWorkoutCompletion();dismissMissionCompletion();coachAnswers.clear();super.onDestroy();}
@@ -225,6 +264,11 @@ public final class LiveActivity extends AppCompatActivity {
                 // Keep the workout card in the same viewport position rather than just pixels.
                 View workout=position.workoutOffset==null?null:viewport.findViewWithTag(position.workoutTag);
                 if(workout!=null)y=contentTop(workout,viewport)-position.workoutOffset;
+                if(tab==2 && !state.chatOpen && reminderDestination!=null){
+                    String target=reminderDestination.kind==ReminderPolicy.Kind.WORKOUT?"reminder-workout-anchor":"reminder-mission-anchor";
+                    View anchor=viewport.findViewWithTag(target);
+                    if(anchor!=null){y=contentTop(anchor,viewport);if(!state.loading)reminderDestination=null;}
+                }
                 viewport.scrollTo(0,Math.max(0,y));state.scroll[tab]=viewport.getScrollY();
                 pageRestoreView=null;pageRestorePosition=null;
             }
@@ -354,6 +398,7 @@ public final class LiveActivity extends AppCompatActivity {
         });add(page,meals,8);
     }
     private void mission(LinearLayout page){
+        View anchor=new View(this);anchor.setTag("reminder-mission-anchor");page.addView(anchor,new LinearLayout.LayoutParams(1,1));
         MissionCollectionView view=new MissionCollectionView(this);
         view.update(state.missionCollection,state.missionBusy,state.missionBusyItemId,state.missionError,state.missionPaused,new MissionCollectionView.Listener(){
             public void onDetails(MissionCollection.Item item){missionDetails(item);}
@@ -423,6 +468,7 @@ public final class LiveActivity extends AppCompatActivity {
         todayWorkout(page);
     }
     private void todayWorkout(LinearLayout page){
+        View anchor=new View(this);anchor.setTag("reminder-workout-anchor");page.addView(anchor,new LinearLayout.LayoutParams(1,1));
         boolean shared=communityWorkouts!=null && !communityWorkouts.items.isEmpty();
         boolean onlyShared=shared && state.workoutPlans!=null && state.workoutPlans.plans.isEmpty();
         if(!onlyShared)legacyTodayWorkout(page);
@@ -553,10 +599,11 @@ public final class LiveActivity extends AppCompatActivity {
             if(state.chatOpen && state.chatSession()==session && room!=null && room.equals(state.roomId))state.createWorkoutPlan(sourceMessageId,block.startDate);
         });
     }
-    private void profile(){ChoiceSheet.show(this,str(state.member,"name","내 계정"),str(state.member,"email"),new String[]{"건강 정보와 목표","커뮤니티 관리","앱 안내","로그아웃"},-1,i->{
+    private void profile(){ChoiceSheet.show(this,str(state.member,"name","내 계정"),str(state.member,"email"),new String[]{"건강 정보와 목표","커뮤니티 관리","알림 설정","앱 안내","로그아웃"},-1,i->{
         if(i==0){state.prepareRecordEditor();editor.launch(new Intent(this,ProfileActivity.class).putExtra("edit_mode",true));}
         else if(i==1)ensureCommunityScreen().openManagement();
-        else if(i==2)ConfirmSheet.info(this,"morrow","식사·운동·체중 기록과 건강 코칭\n개발 버전 "+BuildConfig.VERSION_NAME+"\n코치의 답변은 진단·치료를 대신하지 않습니다.","확인");
+        else if(i==2)startActivity(new Intent(this,ReminderSettingsActivity.class));
+        else if(i==3)ConfirmSheet.info(this,"morrow","식사·운동·체중 기록과 건강 코칭\n개발 버전 "+BuildConfig.VERSION_NAME+"\n코치의 답변은 진단·치료를 대신하지 않습니다.","확인");
         else ConfirmSheet.show(this,"로그아웃할까요?","저장한 기록과 채팅은 계정에 남아 있습니다.","로그아웃","취소",false,()->{api.logout(new HealthGateway.Callback<Void>(){public void onSuccess(Void v){auth();}public void onError(ApiError e){if("SESSION_CLEAR_FAILED".equals(e.code))Toast.makeText(getApplicationContext(),e.message,Toast.LENGTH_LONG).show();auth();}});GoogleCredentialClient.clearState(getApplicationContext());});
     });}
     private void navigation(){
@@ -583,7 +630,7 @@ public final class LiveActivity extends AppCompatActivity {
             communityWorkouts=new CommunityWorkoutState(new CommunityWorkoutState.Source(){
                 public CommunityWorkoutState.Cancel load(LocalDate date,CommunityWorkoutState.Callback callback){retrofit2.Call<?> call=source.plans(date,communityPlanCallback(callback));return call==null?null:call::cancel;}
                 public CommunityWorkoutState.Cancel complete(long id,LocalDate date,CommunityWorkoutState.Callback callback){retrofit2.Call<?> call=source.completePlan(id,date,communityPlanCallback(callback));return call==null?null:call::cancel;}
-            },()->{if(communityWorkouts!=null && communityWorkouts.unauthorized)auth();else render();},
+            },()->{if(communityWorkouts!=null && communityWorkouts.unauthorized)auth();else{captureReminders();render();}},
                 completion->state.recordChanged(RecordSaveEvent.confirmed("EXERCISE","CREATED",completion.date,completion.feedback)),
                 api.sessionValidity(),()->LocalDate.now(java.time.ZoneId.of("Asia/Seoul")));
         }return communityWorkouts;

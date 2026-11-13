@@ -2,6 +2,7 @@ package com.daniel.health.morrow;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -50,6 +51,7 @@ import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
+import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.junit.Assert.*;
@@ -140,6 +142,77 @@ public final class HomeSummaryLayoutTest {
             assertEquals("목표 60.0 kg", ((TextView) required(root, "home-weight-detail")).getText().toString());
             assertEquals("체중 기록 수정", required(root, "home-weight-summary").getContentDescription().toString());
         });
+    }
+
+    @Test public void recordReminderOpensItsHomeDateWithoutWritingAnyRecord() {
+        scenario=ActivityScenario.launch(reminder("RECORD"));awaitState(HomeSummaryLayoutTest::ready);
+        scenario.onActivity(activity->{
+            assertEquals(0,state(activity).tab);assertEquals(fixture.missions.day.get(),state(activity).selected);
+            assertNotNull(required(root(activity),"home-records-page"));
+            assertFalse(activity.getIntent().hasExtra("reminderAccount"));
+        });
+    }
+
+    @Test public void missionReminderOpensCoachAndScrollsToTheMissionCard() {
+        scenario=ActivityScenario.launch(reminder("MISSION"));awaitState(HomeSummaryLayoutTest::ready);
+        scenario.onActivity(activity->{
+            assertEquals(2,state(activity).tab);assertFalse(state(activity).chatOpen);
+            View anchor=required(root(activity),"reminder-mission-anchor");
+            ScrollViewHolder.checkScrolledTo(anchor);
+        });
+    }
+
+    @Test public void workoutReminderOnAnAlreadyOpenActivityLeavesTheChatAndShowsTheChecklist() {
+        scenario=ActivityScenario.launch(reminder("WORKOUT"));awaitState(HomeSummaryLayoutTest::ready);
+        scenario.onActivity(activity->{
+            state(activity).tab=2;state(activity).newChat();
+            // Keep ActivityScenario's launch intent filter identity while changing the payload.
+            Intent incoming=new Intent(activity.getIntent());incoming.putExtras(reminder("WORKOUT").getExtras());
+            activity.onNewIntent(incoming);
+        });
+        awaitState(HomeSummaryLayoutTest::ready);
+        scenario.onActivity(activity->{
+            assertEquals(2,state(activity).tab);assertFalse(state(activity).chatOpen);
+            assertNotNull(required(root(activity),"reminder-workout-anchor"));
+            assertFalse(activity.getIntent().hasExtra("reminderSession"));
+        });
+    }
+
+    @Test public void staleSessionReminderCannotNavigateIntoAnotherAccount() {
+        scenario=ActivityScenario.launch(reminder("MISSION").putExtra("reminderSession","expired-synthetic-session"));
+        awaitState(HomeSummaryLayoutTest::ready);
+        scenario.onActivity(activity->{assertEquals(0,state(activity).tab);assertNotNull(required(root(activity),"home-records-page"));});
+    }
+
+    @Test public void reminderNavigationDoesNotDiscardAnUnsentChatDraftWithoutConfirmation() {
+        scenario=ActivityScenario.launch(reminder("WORKOUT"));awaitState(HomeSummaryLayoutTest::ready);
+        scenario.onActivity(activity->{
+            state(activity).tab=2;state(activity).newChat();state(activity).draft="합성 검사 초안";
+            Intent incoming=new Intent(activity.getIntent());incoming.putExtras(reminder("MISSION").getExtras());
+            activity.onNewIntent(incoming);
+        });
+        // onNewIntent opens a separate window outside an Espresso click. Match that dialog,
+        // not the Activity root whose focus is being transferred to the new window.
+        onView(withText("알림으로 이동할까요?")).inRoot(isDialog()).check(matches(isDisplayed()));
+        onView(withText("계속 작성")).inRoot(isDialog()).perform(click());
+        scenario.onActivity(activity->{assertTrue(state(activity).chatOpen);assertEquals("합성 검사 초안",state(activity).draft);});
+    }
+
+    private Intent reminder(String kind){
+        com.daniel.health.morrow.remote.HealthGateway.ReminderSession session=memory.gateway.reminderSession();
+        assertNotNull(session);
+        return new Intent(context,LiveActivity.class).setAction("com.daniel.health.morrow.REMIND")
+                .putExtra("reminderAccount",session.accountKey).putExtra("reminderSession",session.sessionMarker)
+                .putExtra("reminderKind",kind).putExtra("reminderDate",fixture.missions.day.get().toString());
+    }
+
+    private static final class ScrollViewHolder {
+        static void checkScrolledTo(View anchor){
+            android.view.ViewParent parent=anchor.getParent();
+            while(parent!=null && !(parent instanceof android.widget.ScrollView))parent=parent.getParent();
+            assertTrue(parent instanceof android.widget.ScrollView);
+            assertTrue("Reminder target must not leave coach at the very top",((android.widget.ScrollView)parent).getScrollY()>0);
+        }
     }
 
     @Test public void streakKeepsItsCompactVisualInsideAFullSizeTouchTarget() {
@@ -433,6 +506,8 @@ public final class HomeSummaryLayoutTest {
                 JsonObject progress = new JsonObject(); progress.addProperty("currentStreak", 2); progress.addProperty("longestStreak", 7); return json(progress);
             }
             if (path.equals("/api/members/17/records/calendar")) { JsonObject calendar = new JsonObject(); calendar.add("days", new JsonArray()); return json(calendar); }
+            if (path.equals("/api/members/17/community/plans")) { JsonObject plans = new JsonObject();plans.addProperty("date",missions.day.get().toString());plans.add("plans",new JsonArray());return json(plans); }
+            if (path.equals("/api/members/17/chat/rooms")) { JsonObject rooms = new JsonObject();rooms.add("rooms",new JsonArray());rooms.addProperty("hasMore",false);rooms.add("nextBeforeId",JsonNull.INSTANCE);return json(rooms); }
             if (path.equals("/api/members/17/statistics") || path.equals("/api/members/17/health-summary")) return json(new JsonObject());
             if (path.equals("/api/members/17/daily-missions/today/collection") || path.equals("/api/members/17/workout-plans")) return missions.dispatch(request);
             unexpected.incrementAndGet(); return error();
