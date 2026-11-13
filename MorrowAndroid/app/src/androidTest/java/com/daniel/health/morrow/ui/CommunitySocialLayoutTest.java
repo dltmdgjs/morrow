@@ -41,12 +41,15 @@ public final class CommunitySocialLayoutTest {
         CommunityChallengeCard card=card(context(1f),challenge(),false,()->{});layout(card);
         assertEquals("2 / 3일",((TextView)tag(card,"community-challenge-progress-ACTIVE_THREE_DAYS")).getText().toString());
         assertEquals("주간 목표 67% 달성",tag(card,"community-challenge-gauge-ACTIVE_THREE_DAYS").getContentDescription().toString());
+        assertNull(card.findViewWithTag("community-challenge-join-ACTIVE_THREE_DAYS"));
+        assertFalse("Participation status must not hide a cancellation action",tag(card,"community-challenge-status-ACTIVE_THREE_DAYS").isClickable());
+        assertTrue(tag(card,"community-challenge-cancel-ACTIVE_THREE_DAYS").isClickable());
         assertTrue(text(card).contains("앱 기록 연결"));assertFalse(text(card).contains("kcal"));assertFalse(text(card).contains("kg"));assertFalse(text(card).contains("순위"));assertTextFits(card);
     });}
     @Test public void narrow320DpLargeFontPreservesFullTitleActionAndDayCount(){main(()->{
         JsonObject source=challenge();source.addProperty("title","이번 주, 하루에 10분씩 편안한 속도로 운동하는 실천을 3일 함께 해요");
         CommunityChallengeCard card=card(context(1.8f),source,false,()->{});layout(card);
-        TextView action=(TextView)tag(card,"community-challenge-join-ACTIVE_THREE_DAYS");
+        TextView action=(TextView)tag(card,"community-challenge-cancel-ACTIVE_THREE_DAYS");
         assertTrue(action.getHeight()>=DesignUi.dp(card.getContext(),48));assertTrue(action.isClickable());assertTrue(action.isFocusable());
         assertEquals(1.8f,action.getResources().getConfiguration().fontScale,.001f);assertTextFits(card);
     });}
