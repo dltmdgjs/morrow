@@ -1,0 +1,746 @@
+{
+  "schemaVersion": 1,
+  "policyVersion": "reviewed-food-identities-2026-11-07-v1",
+  "sourceDataset": "food-db-v1",
+  "reviewedOn": "2026-11-07",
+  "foods": [
+    {
+      "id": "rice-cooked",
+      "label": "밥",
+      "aliases": [
+        "지은 밥"
+      ],
+      "catalogNames": [],
+      "children": [
+        "rice-white",
+        "rice-mixed",
+        "rice-brown"
+      ],
+      "representative": null
+    },
+    {
+      "id": "rice-white",
+      "label": "쌀밥",
+      "aliases": [
+        "흰쌀밥",
+        "흰밥",
+        "백미밥"
+      ],
+      "catalogNames": [
+        "쌀밥"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "rice-mixed",
+      "label": "잡곡밥",
+      "aliases": [],
+      "catalogNames": [
+        "잡곡밥"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "rice-brown",
+      "label": "현미밥",
+      "aliases": [],
+      "catalogNames": [
+        "현미밥"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "rice-fried",
+      "label": "볶음밥",
+      "aliases": [],
+      "catalogNames": [
+        "볶음밥"
+      ],
+      "children": [
+        "rice-fried-kimchi",
+        "rice-fried-egg",
+        "rice-fried-shrimp",
+        "rice-fried-vegetable"
+      ],
+      "representative": null
+    },
+    {
+      "id": "rice-fried-kimchi",
+      "label": "김치볶음밥",
+      "aliases": [],
+      "catalogNames": [
+        "볶음밥_김치"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "rice-fried-egg",
+      "label": "계란볶음밥",
+      "aliases": [
+        "달걀볶음밥"
+      ],
+      "catalogNames": [
+        "볶음밥_계란"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "rice-fried-shrimp",
+      "label": "새우볶음밥",
+      "aliases": [],
+      "catalogNames": [
+        "볶음밥_새우"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "rice-fried-vegetable",
+      "label": "채소볶음밥",
+      "aliases": [
+        "야채볶음밥"
+      ],
+      "catalogNames": [
+        "볶음밥_채소"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "rice-bibimbap",
+      "label": "비빔밥",
+      "aliases": [],
+      "catalogNames": [
+        "비빔밥"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "rice-kimbap",
+      "label": "김밥",
+      "aliases": [],
+      "catalogNames": [
+        "김밥"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "noodle-naengmyeon",
+      "label": "냉면",
+      "aliases": [],
+      "catalogNames": [],
+      "children": [
+        "noodle-naengmyeon-water",
+        "noodle-naengmyeon-spicy"
+      ],
+      "representative": null
+    },
+    {
+      "id": "noodle-naengmyeon-water",
+      "label": "물냉면",
+      "aliases": [],
+      "catalogNames": [
+        "냉면_물냉면",
+        "물냉면"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "noodle-naengmyeon-spicy",
+      "label": "비빔냉면",
+      "aliases": [],
+      "catalogNames": [
+        "냉면_비빔냉면",
+        "비빔냉면"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "noodle-guksu",
+      "label": "국수",
+      "aliases": [],
+      "catalogNames": [
+        "국수"
+      ],
+      "children": [
+        "noodle-guksu-janchi",
+        "noodle-guksu-spicy"
+      ],
+      "representative": null
+    },
+    {
+      "id": "noodle-guksu-janchi",
+      "label": "잔치국수",
+      "aliases": [],
+      "catalogNames": [
+        "국수_잔치국수",
+        "잔치국수"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "noodle-guksu-spicy",
+      "label": "비빔국수",
+      "aliases": [],
+      "catalogNames": [
+        "국수_비빔국수",
+        "비빔국수"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "noodle-japchae",
+      "label": "잡채",
+      "aliases": [],
+      "catalogNames": [
+        "잡채"
+      ],
+      "children": [],
+      "representative": {
+        "sourceRowNumber": 337,
+        "fingerprint": "e683cfba50a4bd5904f4d6af236289bcebcd43ee01a9e7ed3ed17320e6b596a8",
+        "reason": "현 CSV의 동일 음식 후보에서 완전한 영양 프로필 1개가 확인됨. DB 기본 참고값이며 실제 조리·분량과 다를 수 있음"
+      }
+    },
+    {
+      "id": "stew-kimchi",
+      "label": "김치찌개",
+      "aliases": [],
+      "catalogNames": [
+        "김치찌개"
+      ],
+      "children": [
+        "stew-kimchi-pork",
+        "stew-kimchi-tuna"
+      ],
+      "representative": null
+    },
+    {
+      "id": "stew-kimchi-pork",
+      "label": "돼지고기 김치찌개",
+      "aliases": [
+        "돼지 김치찌개"
+      ],
+      "catalogNames": [
+        "김치찌개_돼지고기"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "stew-kimchi-tuna",
+      "label": "참치 김치찌개",
+      "aliases": [],
+      "catalogNames": [
+        "김치찌개_참치"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "stew-doenjang",
+      "label": "된장찌개",
+      "aliases": [],
+      "catalogNames": [
+        "된장찌개"
+      ],
+      "children": [
+        "stew-doenjang-tofu",
+        "stew-doenjang-clam"
+      ],
+      "representative": null
+    },
+    {
+      "id": "stew-doenjang-tofu",
+      "label": "두부 된장찌개",
+      "aliases": [],
+      "catalogNames": [
+        "된장찌개_두부"
+      ],
+      "children": [],
+      "representative": {
+        "sourceRowNumber": 198,
+        "fingerprint": "e77698270be71c82d93d5d7332e9ddc361f1ed1c8e986da51d17c286c3a3bdb2",
+        "reason": "현 CSV의 동일 음식 후보에서 완전한 영양 프로필 1개가 확인됨. DB 기본 참고값이며 실제 조리·분량과 다를 수 있음"
+      }
+    },
+    {
+      "id": "stew-doenjang-clam",
+      "label": "바지락 된장찌개",
+      "aliases": [],
+      "catalogNames": [
+        "된장찌개_바지락"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "soup-seaweed",
+      "label": "미역국",
+      "aliases": [],
+      "catalogNames": [
+        "미역국"
+      ],
+      "children": [
+        "soup-seaweed-beef"
+      ],
+      "representative": null
+    },
+    {
+      "id": "soup-seaweed-beef",
+      "label": "소고기 미역국",
+      "aliases": [
+        "쇠고기 미역국"
+      ],
+      "catalogNames": [
+        "미역국_소고기",
+        "소고기 미역국"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "soup-beansprout",
+      "label": "콩나물국",
+      "aliases": [],
+      "catalogNames": [
+        "콩나물국"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "meat-bulgogi",
+      "label": "불고기",
+      "aliases": [],
+      "catalogNames": [],
+      "children": [
+        "meat-beef-bulgogi",
+        "meat-pork-bulgogi",
+        "meat-duck-bulgogi"
+      ],
+      "representative": null
+    },
+    {
+      "id": "meat-beef-bulgogi",
+      "label": "소불고기",
+      "aliases": [
+        "소고기 불고기",
+        "쇠고기 불고기"
+      ],
+      "catalogNames": [
+        "소불고기"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "meat-pork-bulgogi",
+      "label": "돼지불고기",
+      "aliases": [
+        "돼지고기 불고기"
+      ],
+      "catalogNames": [],
+      "children": [
+        "meat-pork-bulgogi-soy",
+        "meat-pork-bulgogi-spicy"
+      ],
+      "representative": null
+    },
+    {
+      "id": "meat-pork-bulgogi-soy",
+      "label": "간장 돼지불고기",
+      "aliases": [
+        "돼지 간장불고기"
+      ],
+      "catalogNames": [
+        "돼지불고기_간장"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "meat-pork-bulgogi-spicy",
+      "label": "고추장 돼지불고기",
+      "aliases": [
+        "돼지 고추장불고기"
+      ],
+      "catalogNames": [
+        "돼지불고기_고추장"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "meat-duck-bulgogi",
+      "label": "오리불고기",
+      "aliases": [
+        "오리고기 불고기"
+      ],
+      "catalogNames": [
+        "오리불고기"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "meat-pork-belly",
+      "label": "삼겹살",
+      "aliases": [
+        "돼지 삼겹살"
+      ],
+      "catalogNames": [],
+      "children": [
+        "meat-pork-belly-grilled",
+        "meat-pork-belly-grilled-spicy"
+      ],
+      "representative": null
+    },
+    {
+      "id": "meat-pork-belly-grilled",
+      "label": "삼겹살구이",
+      "aliases": [
+        "구운 삼겹살"
+      ],
+      "catalogNames": [
+        "삼겹살구이"
+      ],
+      "children": [],
+      "representative": {
+        "sourceRowNumber": 255,
+        "fingerprint": "14ba7e63fef96bcdc79c99f7c75729fe150524055e47280dc19007bdbccc526c",
+        "reason": "현 CSV의 동일 음식 후보에서 완전한 영양 프로필 1개가 확인됨. DB 기본 참고값이며 실제 조리·분량과 다를 수 있음"
+      }
+    },
+    {
+      "id": "meat-pork-belly-grilled-spicy",
+      "label": "고추장 삼겹살구이",
+      "aliases": [],
+      "catalogNames": [
+        "삼겹살구이_고추장"
+      ],
+      "children": [],
+      "representative": {
+        "sourceRowNumber": 256,
+        "fingerprint": "b40a753af2ba07ac186bc81be74f48846f1b66cfd2a333dd04b426e4b0c2f0d7",
+        "reason": "현 CSV의 동일 음식 후보에서 완전한 영양 프로필 1개가 확인됨. DB 기본 참고값이며 실제 조리·분량과 다를 수 있음"
+      }
+    },
+    {
+      "id": "kimchi",
+      "label": "김치",
+      "aliases": [],
+      "catalogNames": [],
+      "children": [
+        "kimchi-napa",
+        "kimchi-radish-cube",
+        "kimchi-young-radish",
+        "kimchi-cucumber"
+      ],
+      "representative": null
+    },
+    {
+      "id": "kimchi-napa",
+      "label": "배추김치",
+      "aliases": [],
+      "catalogNames": [
+        "배추김치"
+      ],
+      "children": [],
+      "representative": {
+        "sourceRowNumber": 16291,
+        "fingerprint": "77242ce9eb0fcba78aa215a04e5d5f5ca8050123c657fae91ce9d98d391eb03c",
+        "reason": "현 CSV의 동일 음식 후보에서 완전한 영양 프로필 1개가 확인됨. DB 기본 참고값이며 실제 조리·분량과 다를 수 있음"
+      }
+    },
+    {
+      "id": "kimchi-radish-cube",
+      "label": "깍두기",
+      "aliases": [],
+      "catalogNames": [
+        "깍두기"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "kimchi-young-radish",
+      "label": "열무김치",
+      "aliases": [],
+      "catalogNames": [
+        "열무김치"
+      ],
+      "children": [],
+      "representative": {
+        "sourceRowNumber": 16298,
+        "fingerprint": "38ae0187aaa2b2b364f41a87ead019c7f54afdf05e840c5c4890db1d6995f96e",
+        "reason": "현 CSV의 동일 음식 후보에서 완전한 영양 프로필 1개가 확인됨. DB 기본 참고값이며 실제 조리·분량과 다를 수 있음"
+      }
+    },
+    {
+      "id": "kimchi-cucumber",
+      "label": "오이김치",
+      "aliases": [],
+      "catalogNames": [
+        "오이김치"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "namul",
+      "label": "나물",
+      "aliases": [
+        "나물 반찬"
+      ],
+      "catalogNames": [],
+      "children": [
+        "namul-spinach",
+        "namul-soybean-sprout",
+        "namul-mungbean-sprout",
+        "namul-bracken"
+      ],
+      "representative": null
+    },
+    {
+      "id": "namul-spinach",
+      "label": "시금치나물",
+      "aliases": [
+        "시금치 무침"
+      ],
+      "catalogNames": [
+        "시금치나물"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "namul-soybean-sprout",
+      "label": "콩나물무침",
+      "aliases": [
+        "콩나물 나물"
+      ],
+      "catalogNames": [
+        "콩나물무침"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "namul-mungbean-sprout",
+      "label": "숙주나물",
+      "aliases": [
+        "숙주나물무침",
+        "숙주 무침"
+      ],
+      "catalogNames": [
+        "숙주나물"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "namul-bracken",
+      "label": "고사리나물",
+      "aliases": [],
+      "catalogNames": [
+        "고사리나물",
+        "고사리나물무침"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "tofu",
+      "label": "두부",
+      "aliases": [],
+      "catalogNames": [],
+      "children": [
+        "tofu-plain",
+        "tofu-pan-fried",
+        "tofu-braised"
+      ],
+      "representative": null
+    },
+    {
+      "id": "tofu-plain",
+      "label": "조리하지 않은 두부",
+      "aliases": [
+        "생두부"
+      ],
+      "catalogNames": [],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "tofu-pan-fried",
+      "label": "두부부침",
+      "aliases": [
+        "부친 두부"
+      ],
+      "catalogNames": [
+        "두부부침"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "tofu-braised",
+      "label": "두부조림",
+      "aliases": [
+        "조린 두부"
+      ],
+      "catalogNames": [
+        "두부조림"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "tofu-kimchi",
+      "label": "두부김치",
+      "aliases": [],
+      "catalogNames": [
+        "두부김치"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "egg",
+      "label": "달걀",
+      "aliases": [
+        "계란"
+      ],
+      "catalogNames": [],
+      "children": [
+        "egg-raw",
+        "egg-boiled",
+        "egg-fried",
+        "egg-rolled",
+        "egg-steamed"
+      ],
+      "representative": null
+    },
+    {
+      "id": "egg-raw",
+      "label": "생달걀",
+      "aliases": [
+        "생계란",
+        "날달걀",
+        "날계란"
+      ],
+      "catalogNames": [],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "egg-boiled",
+      "label": "삶은 달걀",
+      "aliases": [
+        "삶은계란"
+      ],
+      "catalogNames": [
+        "달걀_삶은것"
+      ],
+      "children": [],
+      "representative": {
+        "sourceRowNumber": 16352,
+        "fingerprint": "5cb125974360b77649d572bfe739a53a30803465e70654fe09c22ba5b66870d2",
+        "reason": "현 CSV의 동일 음식 후보에서 완전한 영양 프로필 1개가 확인됨. DB 기본 참고값이며 실제 조리·분량과 다를 수 있음"
+      }
+    },
+    {
+      "id": "egg-fried",
+      "label": "달걀후라이",
+      "aliases": [
+        "계란후라이",
+        "달걀 프라이",
+        "계란 프라이"
+      ],
+      "catalogNames": [
+        "달걀부침(달걀후라이)",
+        "달걀후라이"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "egg-rolled",
+      "label": "달걀말이",
+      "aliases": [
+        "계란말이"
+      ],
+      "catalogNames": [
+        "달걀말이"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "egg-steamed",
+      "label": "달걀찜",
+      "aliases": [
+        "계란찜"
+      ],
+      "catalogNames": [
+        "달걀찜"
+      ],
+      "children": [],
+      "representative": {
+        "sourceRowNumber": 16755,
+        "fingerprint": "9ce2be2ecc5bb0c2f55f9244a744bad394fe035f6c222f00140afe7e7ff9e279",
+        "reason": "완전 동일 중복 제거 후 영양 프로필 1개이며 기존 검토의 중복 대표 행을 사용함. DB 기본 참고값이며 실제 조리·분량과 다를 수 있음"
+      }
+    },
+    {
+      "id": "drink-americano",
+      "label": "아메리카노",
+      "aliases": [],
+      "catalogNames": [
+        "커피_아메리카노"
+      ],
+      "children": [
+        "drink-americano-iced",
+        "drink-americano-hot"
+      ],
+      "representative": null
+    },
+    {
+      "id": "drink-americano-iced",
+      "label": "아이스 아메리카노",
+      "aliases": [
+        "차가운 아메리카노"
+      ],
+      "catalogNames": [
+        "커피_아메리카노 아이스(ICED)"
+      ],
+      "children": [],
+      "representative": null
+    },
+    {
+      "id": "drink-americano-hot",
+      "label": "따뜻한 아메리카노",
+      "aliases": [
+        "핫 아메리카노",
+        "뜨거운 아메리카노"
+      ],
+      "catalogNames": [
+        "커피_아메리카노 핫(HOT)"
+      ],
+      "children": [],
+      "representative": null
+    }
+  ]
+}
