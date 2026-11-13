@@ -209,12 +209,13 @@ public final class ProgressiveRecordEntryJourneyTest {
         assertTrue(original.exists()); assertTrue(enabled("photo-analyze")); assertFalse(present("photo-save")); assertEquals(0, server.getRequestCount());
     }
 
-    @Test public void photoSaveAppearsOnlyAfterConfirmationAndInvalidAmountKeepsItVisibleButDisabled() throws Exception {
+    @Test public void photoDefaultsRevealNutritionAndSaveButInvalidAmountKeepsSaveVisibleAndDisabled() throws Exception {
         launch("FOOD"); mode(1); preparePhoto(false); analyze(); await(() -> present("photo-review-item-0"), "Synthetic review should render");
-        assertFalse(present("photo-save")); assertFalse(displayed("photo-nutrition-preview")); attemptDraftSave(); assertEquals(0, writes.get());
-        capture("synthetic-progressive-photo-unconfirmed.png"); clickTag("photo-review-confirm-all");
+        assertTrue(present("photo-save")); assertTrue(displayed("photo-nutrition-preview")); assertEquals(0, writes.get());
+        assertFalse(present("photo-review-confirm-all"));
+        assertEquals("420 kcal", text(FoodNutritionCard.tag("calories", "amount")));
         assertTrue(present("photo-save")); assertTrue(enabled("photo-save")); assertTrue(displayed("photo-nutrition-preview"));
-        captureWidget("photo-review-card", "synthetic-progressive-photo-confirmed-card.png");
+        captureWidget("photo-review-card", "synthetic-progressive-photo-default-card.png");
         clickTag("photo-review-choose-0"); setText("photo-review-amount-0", "0");
         assertTrue("Fixing a quantity must not make the save action jump away", present("photo-save")); assertFalse(enabled("photo-save"));
         host.recreate(); assertTrue(present("photo-save")); assertFalse(enabled("photo-save")); assertEquals("0", text("photo-review-amount-0"));
@@ -224,7 +225,7 @@ public final class ProgressiveRecordEntryJourneyTest {
 
     @Test public void replacingConfirmedPhotoResetsTheReviewStageWithoutDiscardingOriginals() throws Exception {
         launch("FOOD"); mode(1); File original = preparePhoto(false); analyze(); await(() -> present("photo-review-item-0"), "Review should render");
-        clickTag("photo-review-confirm-all"); assertTrue(enabled("photo-save")); File oldPrepared = preparedFile();
+        assertTrue(enabled("photo-save")); File oldPrepared = preparedFile();
         // A replacement is destructive to this unsaved draft, so confirm the real UI prompt.
         File replacement = preparePhoto(false, true);
         assertNotEquals("The replacement must prepare a new image rather than reuse the previous button state", oldPrepared, preparedFile());

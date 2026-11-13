@@ -51,8 +51,12 @@ import org.junit.runner.RunWith;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
+import static androidx.test.espresso.matcher.ViewMatchers.withText;
+import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.*;
 
@@ -70,7 +74,7 @@ public final class PhotoMealReviewJourneyTest {
     private final AtomicReference<JsonObject> submitted = new AtomicReference<>();
     private final CountDownLatch analysisResponseGate = new CountDownLatch(1);
     private volatile boolean lowItem, unmatched, failSave, delayedAnalysis, failSearch, eggItem, genericEggSearch,
-            allUnmatched, tenItems, malformedAnalysis, ambiguousNutrition, longNameItem;
+            allUnmatched, tenItems, malformedAnalysis, ambiguousNutrition, longNameItem, decimalDefaults, duplicateSelections;
     private volatile String firstConfidence = "HIGH", secondConfidence = "LOW";
     private Configuration previousConfiguration;
 
@@ -134,16 +138,16 @@ public final class PhotoMealReviewJourneyTest {
         assertEquals("No other endpoint is authorized in the photo fixture", 0, unexpected.get());
     }
 
-    @Test public void declineSendsNothingThenLowNeedsExplicitChoiceAndEditedAmountsAreSavedOnce() throws Exception {
+    @Test public void declineSendsNothingThenDefaultsCalculateAndEditedAmountsAreSavedOnce() throws Exception {
         lowItem = true; File source = prepareSynthetic(false);
         clickTag("photo-analyze"); onView(withId(android.R.id.button2)).perform(click());
         assertEquals(0, server.getRequestCount()); assertTrue(source.exists());
         analyzeWithConsent(); await(() -> hasTag("photo-review-item-1"), "Two detected items should be reviewed");
         assertEquals(1, analyses.get()); assertEquals(0, writes.get());
-        assertFalse(hasTag("photo-review-amount-0")); assertFalse(enabled("photo-save")); assertFalse(hasTag("photo-review-amount-1"));
-        assertNutritionUnconfirmed();
+        assertFalse(hasTag("photo-review-amount-0")); assertTrue(enabled("photo-save")); assertFalse(hasTag("photo-review-amount-1"));
+        assertEquals("720 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
         chooseCandidate(0, 0); assertEquals("210", textOf("photo-review-amount-0"));
-        assertFalse(enabled("photo-save")); assertNutritionUnconfirmed();
+        assertTrue(enabled("photo-save")); assertTrue(visible("photo-nutrition-preview"));
         chooseCandidate(1, 0);
         assertEquals("150", textOf("photo-review-amount-1"));
         setAmount("photo-review-amount-0", "60"); assertTrue(enabled("photo-save"));
@@ -184,26 +188,25 @@ public final class PhotoMealReviewJourneyTest {
         assertTrue(before.exists()); assertTrue(hasTag("photo-thumbnail")); assertTrue(hasTag("photo-nutrition-preview"));
         assertEquals(1, analyses.get()); assertEquals(0, writes.get());
     }
-    @Test public void allHighDetectionsNeedEachFoodConfirmedBeforeAggregateNutritionOrSave() throws Exception {
+    @Test public void allHighDetectionsImmediatelyUseDatabaseDefaultsAndEditingRecalculatesWithoutWrites() throws Exception {
         lowItem = true; secondConfidence = "HIGH";
         File source = prepareSynthetic(false); analyzeWithConsent();
-        await(() -> hasTag("photo-review-item-1"), "Both HIGH detections must remain unconfirmed");
+        await(() -> hasTag("photo-review-item-1"), "Both HIGH detections should have editable defaults");
         assertFalse(hasTag("photo-review-amount-0")); assertFalse(hasTag("photo-review-amount-1"));
-        assertFalse(enabled("photo-save")); assertNutritionUnconfirmed();
+        assertTrue(enabled("photo-save")); assertEquals("720 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
         host.onActivity(activity -> {
             try {
                 for (FoodPhotoReview.Item item : review(activity).items) {
-                    assertNull("Image confidence is not catalog confirmation", item.selected);
-                    assertEquals("", item.amount); assertFalse(item.ready());
-                    assertNull("Unconfirmed food cannot have calculated calories", item.preview(null).calories);
+                    assertNotNull("The first complete catalog candidate is the initial selection", item.selected);
+                    assertTrue(item.isDefaultSelection()); assertTrue(item.ready());
+                    assertNotNull("Defaults calculate from database nutrition immediately", item.preview(null).calories);
                 }
-                attemptHiddenSave(activity);
             } catch (Exception failure) { throw new AssertionError(failure); }
         });
         assertEquals(0, writes.get());
         chooseCandidate(0, 0); setAmount("photo-review-amount-0", "60");
-        assertFalse(hasTag("photo-review-amount-1")); assertFalse(enabled("photo-save"));
-        assertNutritionUnconfirmed();
+        assertFalse(hasTag("photo-review-amount-1")); assertTrue(enabled("photo-save"));
+        assertEquals("420 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
         chooseCandidate(1, 0); setAmount("photo-review-amount-1", "100");
         assertTrue(visible("photo-nutrition-preview")); assertTrue(enabled("photo-save"));
         assertEquals("320 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
@@ -213,65 +216,62 @@ public final class PhotoMealReviewJourneyTest {
         assertEquals(1, analyses.get()); assertEquals(0, searches.get()); assertEquals(0, writes.get());
         assertTrue("Original synthetic image stays unchanged throughout review", source.exists());
     }
-    @Test public void mediumConfidenceAlsoRequiresExplicitFoodConfirmation() throws Exception {
+    @Test public void mediumConfidenceUsesTheFirstDatabaseDefaultWithoutASeparateFoodConfirmation() throws Exception {
         firstConfidence = "MEDIUM"; prepareSynthetic(false); analyzeWithConsent();
         await(() -> hasTag("photo-review-item-0"), "MEDIUM detection must remain reviewable");
-        assertFalse(hasTag("photo-review-amount-0")); assertFalse(enabled("photo-save"));
-        assertNutritionUnconfirmed();
-        chooseCandidate(0, 0);
-        assertEquals("210", textOf("photo-review-amount-0"));
+        assertFalse(hasTag("photo-review-amount-0")); assertTrue(enabled("photo-save"));
+        assertEquals("210 g", textOf("photo-review-quantity-0"));
         assertTrue(visible("photo-nutrition-preview")); assertTrue(enabled("photo-save"));
         assertEquals("420 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
         assertEquals(1, analyses.get()); assertEquals(0, writes.get());
     }
-    @Test public void oneSharedConfirmationShowsNutritionForExactHighAndMediumFoodsWithoutAnySearch() throws Exception {
+    @Test public void highAndMediumDefaultsShowNutritionInOneCompactCardWithoutAnySearchOrConfirmationClick() throws Exception {
         lowItem = true; secondConfidence = "MEDIUM";
         File source = prepareSynthetic(false); analyzeWithConsent();
         await(() -> hasTag("photo-review-item-1"), "Both foods should appear in one compact card");
         assertEquals(1, taggedCount("photo-review-card"));
         assertFalse(hasTag("photo-review-amount-0")); assertFalse(hasTag("photo-review-amount-1"));
-        assertNutritionUnconfirmed(); assertFalse(enabled("photo-save"));
+        assertTrue(visible("photo-nutrition-preview")); assertTrue(enabled("photo-save"));
         assertTrue(textOf("photo-review-quantity-0").contains("210"));
         assertTrue(textOf("photo-review-quantity-1").contains("150"));
-        assertEquals("2개 음식 한 번에 확인", textOf("photo-review-confirm-all"));
-        captureSyntheticWidget("photo-review-card", "synthetic-photo-meal-compact-before-confirm.png");
-        clickTag("photo-review-confirm-all");
+        assertFalse("Default selection removes the redundant shared confirmation step", hasTag("photo-review-confirm-all"));
         assertTrue(enabled("photo-save")); assertTrue(visible("photo-nutrition-preview"));
         assertEquals("720 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
         assertEquals("108 g", textOf(FoodNutritionCard.tag("carbohydrate", "amount")));
-        assertFalse("Shared confirmation keeps the rows collapsed", hasTag("photo-review-amount-0"));
+        assertFalse("Default selections keep the rows collapsed", hasTag("photo-review-amount-0"));
         assertFalse(hasTag("photo-review-amount-1"));
         host.onActivity(activity -> {
             try {
                 FoodPhotoReview review = review(activity); assertTrue(review.ready());
                 assertEquals("210", review.items.get(0).amount); assertEquals("150", review.items.get(1).amount);
+                assertTrue(review.items.get(0).isDefaultSelection()); assertTrue(review.items.get(1).isDefaultSelection());
             } catch (Exception failure) { throw new AssertionError(failure); }
         });
-        captureSyntheticWidget("photo-review-card", "synthetic-photo-meal-compact-after-confirm.png");
+        captureSyntheticWidget("photo-review-card", "synthetic-photo-meal-compact-defaults.png");
         captureSyntheticWidget("photo-nutrition-preview", "synthetic-photo-meal-compact-nutrition.png");
         assertEquals(0, searches.get()); assertEquals(0, writes.get()); assertEquals(1, analyses.get()); assertTrue(source.exists());
     }
-    @Test public void lowConfidenceCannotBeConfirmedByTheSharedActionButInlineChoiceNeedsNoSearch() throws Exception {
+    @Test public void lowConfidenceAlsoGetsADefaultAndRemainsEditableWithoutSearchOrWrites() throws Exception {
         lowItem = true; prepareSynthetic(false); analyzeWithConsent();
         await(() -> hasTag("photo-review-item-1"), "LOW item should remain inline");
-        assertEquals("Only safe proposals are included in the shared action", "1개 음식 한 번에 확인", textOf("photo-review-confirm-all"));
-        clickTag("photo-review-confirm-all");
-        assertNutritionUnconfirmed(); assertFalse(enabled("photo-save"));
+        assertFalse(hasTag("photo-review-confirm-all"));
+        assertTrue(visible("photo-nutrition-preview")); assertTrue(enabled("photo-save"));
         host.onActivity(activity -> {
             try {
                 FoodPhotoReview review = review(activity);
-                assertTrue(review.items.get(0).isConfirmed()); assertFalse(review.items.get(1).isConfirmed());
+                assertTrue(review.items.get(0).isConfirmed()); assertTrue(review.items.get(1).isConfirmed());
+                assertEquals("LOW", review.items.get(1).confidence); assertTrue(review.items.get(1).isDefaultSelection());
             } catch (Exception failure) { throw new AssertionError(failure); }
         });
         chooseCandidate(1, 0); assertTrue(enabled("photo-save"));
         assertEquals("720 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
         assertEquals(0, searches.get()); assertEquals(0, writes.get());
     }
-    @Test public void differingNutritionProfilesRequireInlineSelectionEvenWhenTheirNamesAreExact() throws Exception {
+    @Test public void differingNutritionProfilesDefaultToFirstAndAllowInlineReplacement() throws Exception {
         ambiguousNutrition = true; prepareSynthetic(false); analyzeWithConsent();
-        await(() -> hasTag("photo-review-item-0"), "Ambiguous catalog rows should remain unconfirmed");
+        await(() -> hasTag("photo-review-item-0"), "Different profiles should remain editable");
         assertFalse("An ambiguous nutrition profile must not offer shared confirmation", hasTag("photo-review-confirm-all"));
-        assertNutritionUnconfirmed(); assertFalse(enabled("photo-save"));
+        assertEquals("420 kcal", textOf(FoodNutritionCard.tag("calories", "amount"))); assertTrue(enabled("photo-save"));
         expandItem(0);
         assertTrue("Distinct nutrition profiles are visible without opening another search", textOf("photo-review-candidate-0-0").contains("단백질"));
         assertTrue(textOf("photo-review-candidate-0-1").contains("지방"));
@@ -299,7 +299,8 @@ public final class PhotoMealReviewJourneyTest {
             assertTrue("Ten rows should stay compact rather than ten full-size food cards", totalHeight / 10 < 100 * density);
         });
         captureSyntheticWidget("photo-review-card", "synthetic-photo-meal-ten-compact-rows.png");
-        assertNutritionUnconfirmed(); assertEquals(0, searches.get()); assertEquals(0, writes.get());
+        assertEquals("3100 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
+        assertTrue(enabled("photo-save")); assertEquals(0, searches.get()); assertEquals(0, writes.get());
     }
     @Test public void compactRowsWrapAtLargeFontWithoutClippingFoodNamesAndKeepInlineChoicesTappable() throws Exception {
         longNameItem = true; prepareSynthetic(false); analyzeWithConsent();
@@ -328,27 +329,29 @@ public final class PhotoMealReviewJourneyTest {
             }
         });
         captureSyntheticWidget("photo-review-card", "synthetic-photo-meal-large-font-inline.png");
-        assertNutritionUnconfirmed(); assertEquals(0, searches.get()); assertEquals(0, writes.get());
+        assertEquals("400 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
+        assertTrue(enabled("photo-save")); assertEquals(0, searches.get()); assertEquals(0, writes.get());
     }
-    @Test public void genericEggRequiresPreparationChoiceAndSavesOnlyTheConfirmedBoiledEggId() throws Exception {
+    @Test public void genericEggUsesTheFirstCookedCandidateAndSavesOnlyAfterExplicitSaveConfirmation() throws Exception {
         eggItem = true; File source = prepareSynthetic(false); analyzeWithConsent();
-        await(() -> hasTag("photo-review-item-0"), "Generic egg should remain a compact unconfirmed row");
-        assertEquals("계란", textOf("photo-review-name-0"));
-        assertFalse(hasTag("photo-review-amount-0")); assertFalse(enabled("photo-save"));
-        assertNutritionUnconfirmed();
+        await(() -> hasTag("photo-review-item-0"), "Generic egg should receive an editable cooked default");
+        assertEquals("삶은 달걀", textOf("photo-review-name-0"));
+        assertFalse(hasTag("photo-review-amount-0")); assertTrue(enabled("photo-save"));
+        assertEquals("100 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
         assertFalse("An unspecified egg must not offer shared confirmation", hasTag("photo-review-confirm-all"));
-        assertNutritionUnconfirmed(); assertFalse(enabled("photo-save"));
+        assertTrue(visible("photo-nutrition-preview")); assertTrue(enabled("photo-save"));
         expandItem(0);
-        assertTrue("Preparation choices appear inline only when needed", hasTag("photo-review-preparation-0"));
+        assertTrue("Other preparations remain inline alternatives", hasTag("photo-review-candidate-0-1"));
         captureSyntheticWidget("photo-review-card", "synthetic-photo-meal-egg-inline.png");
         host.onActivity(activity -> {
             try {
-                FoodPhotoReview.Item item = review(activity).items.get(0); assertNull(item.selected);
+                FoodPhotoReview.Item item = review(activity).items.get(0); assertNotNull(item.selected);
+                assertEquals("계란", item.detectedName); assertTrue(item.isDefaultSelection());
+                assertEquals(9, FoodPhotoReview.masterId(item.selected)); assertEquals("50", item.amount);
                 assertEquals(2, item.candidates.size());
                 for (JsonObject candidate : item.candidates) {
                     assertFalse("A safe egg candidate is not an egg rice bowl", candidate.get("name").getAsString().contains("덮밥"));
                 }
-                attemptHiddenSave(activity);
             } catch (Exception failure) { throw new AssertionError(failure); }
         });
         assertEquals(0, writes.get()); chooseCandidate(0, 0);
@@ -365,36 +368,36 @@ public final class PhotoMealReviewJourneyTest {
         assertEquals("No AI dish name or nutrients may be sent as the saved food", 2, items.get(0).getAsJsonObject().size());
         assertEquals(0, searches.get()); assertTrue(source.exists()); assertEquals(17, store.current().memberId);
     }
-    @Test public void unconfirmedDetectionSurvivesRotationWithoutSelectionNutritionOrWrite() throws Exception {
+    @Test public void defaultDetectionAndNutritionSurviveRotationWithoutAnotherUploadOrWrite() throws Exception {
         File source = prepareSynthetic(false); analyzeWithConsent();
-        await(() -> hasTag("photo-review-item-0"), "HIGH detection should require confirmation");
-        File before = preparedFile(); assertNutritionUnconfirmed();
-        assertFalse(hasTag("photo-review-amount-0")); assertFalse(enabled("photo-save"));
+        await(() -> hasTag("photo-review-item-0"), "HIGH detection should receive a database default");
+        File before = preparedFile(); assertEquals("420 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
+        assertFalse(hasTag("photo-review-amount-0")); assertTrue(enabled("photo-save"));
         host.recreate();
         assertTrue(hasTag("photo-review-item-0")); assertFalse(hasTag("photo-review-amount-0"));
-        assertFalse(enabled("photo-save")); assertNutritionUnconfirmed();
+        assertTrue(enabled("photo-save")); assertEquals("420 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
         host.onActivity(activity -> {
-            try { FoodPhotoReview.Item item = review(activity).items.get(0); assertNull(item.selected); assertEquals("", item.amount); }
+            try { FoodPhotoReview.Item item = review(activity).items.get(0); assertNotNull(item.selected);
+                assertEquals(7, FoodPhotoReview.masterId(item.selected)); assertEquals("210", item.amount); assertTrue(item.isDefaultSelection()); }
             catch (Exception failure) { throw new AssertionError(failure); }
         });
         assertEquals(before, preparedFile()); assertTrue(before.exists()); assertTrue(source.exists());
         assertEquals(1, analyses.get()); assertEquals(0, searches.get()); assertEquals(0, writes.get());
     }
-    @Test public void generalSearchCannotConfirmAnEggWithoutPreparationAndSafeChoiceStillCalculates() throws Exception {
+    @Test public void explicitGeneralSearchCanReplaceTheAutomaticEggDefaultWithoutAnyWrite() throws Exception {
         eggItem = true; genericEggSearch = true;
         File source = prepareSynthetic(false); analyzeWithConsent();
-        await(() -> hasTag("photo-review-item-0"), "Generic egg requires preparation confirmation");
+        await(() -> hasTag("photo-review-item-0"), "Generic egg receives its first complete cooked candidate");
         openSearch(0);
         await(() -> searchHasTag("photo-search-result-0"), "Explicit general search may return a plain egg row");
         assertEquals("계란", searchTextOf("photo-search-query")); assertEquals(1, searches.get());
         onView(withTagValue(is((Object) "photo-search-result-0"))).perform(scrollTo(), click());
-        await(() -> hasTag("photo-error"), "Unspecified preparation must request a specific cooked/raw food instead");
-        assertTrue(textOf("photo-error").contains("조리"));
-        expandItem(0); assertTrue(hasTag("photo-review-preparation-0"));
-        assertFalse(hasTag("photo-review-amount-0")); assertFalse(enabled("photo-save"));
-        assertNutritionUnconfirmed();
+        await(() -> !searchHasTag("photo-search-query"), "Explicit search choice should close its sheet");
+        assertEquals("계란", textOf("photo-review-name-0")); assertTrue(enabled("photo-save"));
+        assertEquals("100 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
         host.onActivity(activity -> {
-            try { FoodPhotoReview.Item item = review(activity).items.get(0); assertNull(item.selected); assertFalse(item.ready()); }
+            try { FoodPhotoReview.Item item = review(activity).items.get(0);
+                assertEquals(11, FoodPhotoReview.masterId(item.selected)); assertTrue(item.ready()); assertFalse(item.isDefaultSelection()); }
             catch (Exception failure) { throw new AssertionError(failure); }
         });
         assertEquals(0, writes.get()); chooseCandidate(0, 0);
@@ -403,7 +406,7 @@ public final class PhotoMealReviewJourneyTest {
         assertTrue(visible("photo-nutrition-preview")); assertTrue(enabled("photo-save"));
         assertEquals("100 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
         assertEquals(1, analyses.get()); assertEquals(1, searches.get()); assertEquals(0, writes.get());
-        assertTrue("Rejected ambiguous selections never change the original image", source.exists());
+        assertTrue("Changing a catalog selection never changes the original image", source.exists());
         assertEquals(17, store.current().memberId);
     }
     @Test public void cameraSourceSurvivesDecodeAndOnlyOwnedCopyIsThenRemoved() throws Exception {
@@ -428,19 +431,19 @@ public final class PhotoMealReviewJourneyTest {
             } catch (Exception failure) { throw new AssertionError(failure); }
         }); assertEquals(0, server.getRequestCount()); assertEquals(Lifecycle.State.RESUMED, host.getState());
     }
-    @Test public void unresolvedItemIsNotSilentlySkippedAndCanOnlyBeRemovedExplicitly() throws Exception {
+    @Test public void automaticallySelectedLowItemIsNotSilentlySkippedAndCanBeRemovedExplicitly() throws Exception {
         lowItem = true; prepareSynthetic(false); analyzeWithConsent(); await(() -> hasTag("photo-review-item-1"), "LOW item should be visible");
-        chooseCandidate(0, 0);
-        assertFalse(enabled("photo-save")); assertEquals(0, writes.get());
+        assertEquals("720 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
+        assertTrue(enabled("photo-save")); assertEquals(0, writes.get());
         clickTag("photo-review-remove-1"); assertFalse(hasTag("photo-review-item-1")); assertTrue(enabled("photo-save")); assertEquals(0, writes.get());
+        assertEquals("420 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
     }
     @Test public void unmatchedKimchiIsExcludedWithoutSearchAndOnlyConfirmedRemainingFoodIsSaved() throws Exception {
         lowItem = true; unmatched = true; prepareSynthetic(false); analyzeWithConsent();
         await(() -> hasTag("photo-review-excluded"), "Unmatched food should be disclosed as excluded");
         assertTrue(textOf("photo-review-excluded").contains("김치"));
-        assertFalse(hasTag("photo-review-item-1")); assertFalse(enabled("photo-save"));
+        assertFalse(hasTag("photo-review-item-1")); assertTrue(enabled("photo-save"));
         assertEquals(0, searches.get()); assertEquals(0, writes.get());
-        assertNutritionUnconfirmed(); clickTag("photo-review-confirm-all");
         assertTrue(enabled("photo-save")); assertEquals("420 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
         assertEquals("기록할 음식의 영양", textOf(FoodNutritionCard.TITLE_TAG));
         assertEquals("하루 목표 대비 · 기록할 음식만", textOf(FoodNutritionCard.COMPARISON_TAG));
@@ -508,7 +511,7 @@ public final class PhotoMealReviewJourneyTest {
         SystemClock.sleep(CatalogSearch.INPUT_DELAY_MS + 200);
         assertEquals("Closing the sheet must cancel its queued search", 1, searches.get());
         host.recreate(); assertFalse(searchHasTag("photo-search-query"));
-        assertFalse(hasTag("photo-review-amount-1")); assertFalse(enabled("photo-save"));
+        assertFalse(hasTag("photo-review-amount-1")); assertTrue(enabled("photo-save"));
         assertEquals(1, analyses.get()); assertEquals(0, writes.get());
     }
     @Test public void photoSearchReadFailureStaysInlineAndExplicitRetryDoesNotSelectOrSave() throws Exception {
@@ -517,12 +520,12 @@ public final class PhotoMealReviewJourneyTest {
         openSearch(1);
         await(() -> searchHasTag("photo-search-retry"), "Read failures should show an inline retry instead of another popup");
         assertEquals(1, searches.get()); assertEquals("Synthetic soup", searchTextOf("photo-search-query"));
-        assertFalse(searchHasTag("photo-search-result-0")); assertFalse(enabled("photo-save"));
+        assertFalse(searchHasTag("photo-search-result-0")); assertTrue(enabled("photo-save"));
         failSearch = false;
         onView(withTagValue(is((Object) "photo-search-retry"))).perform(scrollTo(), click());
         await(() -> searchHasTag("photo-search-result-0"), "A successful retry should replace only inline results");
         assertEquals(2, searches.get()); assertFalse(hasTag("photo-review-amount-1"));
-        assertFalse(enabled("photo-save")); assertEquals(1, analyses.get()); assertEquals(0, writes.get());
+        assertTrue(enabled("photo-save")); assertEquals(1, analyses.get()); assertEquals(0, writes.get());
     }
     @Test public void ambiguousBatchOutcomeBlocksDoubleClickAndAnyAutomaticOrManualReplay() throws Exception {
         failSave = true; prepareSynthetic(false); analyzeWithConsent(); await(() -> hasTag("photo-review-item-0"), "Review should appear");
@@ -548,6 +551,112 @@ public final class PhotoMealReviewJourneyTest {
         await(() -> hasTag("photo-error"), "Replacement account must invalidate the draft");
         assertFalse(hasTag("photo-thumbnail")); assertFalse(hasTag("photo-review-item-0")); assertFalse(prepared.exists());
         assertEquals(0, writes.get()); assertEquals(18, store.current().memberId);
+    }
+
+    @Test public void firstDatabaseCandidateCalculatesImmediatelyButCancelSendsNothingAndExplicitSaveUsesItsOriginalIdAndAmount() throws Exception {
+        decimalDefaults = true; File source = prepareSynthetic(false); analyzeWithConsent();
+        await(() -> hasTag("photo-review-item-0"), "A complete first candidate should appear selected immediately");
+        assertTrue(hasTag("photo-review-defaults")); assertTrue(enabled("photo-save"));
+        assertFalse(hasTag("photo-review-confirm-all")); assertFalse(hasTag("photo-review-item-1"));
+        assertTrue(textOf("photo-review-excluded").contains("일치 후보 없음"));
+        assertEquals("501 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
+        assertEquals("75.15 g", textOf(FoodNutritionCard.tag("carbohydrate", "amount")));
+        assertEquals("12.53 g", textOf(FoodNutritionCard.tag("protein", "amount")));
+        assertEquals("5.01 g", textOf(FoodNutritionCard.tag("fat", "amount")));
+        host.onActivity(activity -> {
+            try {
+                FoodPhotoReview.Item item = review(activity).items.get(0);
+                assertTrue(item.isDefaultSelection()); assertTrue(item.ready());
+                assertEquals("LOW", item.confidence); assertEquals(99, FoodPhotoReview.masterId(item.selected));
+                assertEquals("250.5", item.amount); assertEquals("ml", item.selected.get("baseUnit").getAsString());
+                assertEquals(0, item.selected.get("baseAmount").getAsBigDecimal().compareTo(new java.math.BigDecimal("100")));
+                assertEquals(0, item.selected.get("calories").getAsBigDecimal().compareTo(new java.math.BigDecimal("200")));
+                assertEquals(99, FoodPhotoReview.masterId(item.candidates.get(0)));
+                assertEquals(7, FoodPhotoReview.masterId(item.candidates.get(1)));
+            } catch (Exception failure) { throw new AssertionError(failure); }
+        });
+        assertEquals(1, analyses.get()); assertEquals(0, searches.get()); assertEquals(0, writes.get());
+        File prepared = preparedFile();
+        clickTag("photo-save"); assertEquals(0, writes.get());
+        onView(withId(android.R.id.button2)).perform(click());
+        assertEquals("Canceling the save dialog cannot submit a record", 0, writes.get());
+        assertEquals(Lifecycle.State.RESUMED, host.getState()); assertTrue(source.exists()); assertTrue(prepared.exists());
+        clickTag("photo-save"); onView(withId(android.R.id.button1)).perform(click());
+        await(() -> host.getState() == Lifecycle.State.DESTROYED, "Only the final explicit save should finish the draft");
+        assertEquals(1, writes.get()); JsonObject body = submitted.get();
+        assertEquals("2026-10-01", body.get("date").getAsString()); assertEquals("LUNCH", body.get("mealType").getAsString());
+        assertEquals(1, body.getAsJsonArray("items").size()); JsonObject saved = body.getAsJsonArray("items").get(0).getAsJsonObject();
+        assertEquals(99, saved.get("foodMasterId").getAsLong()); assertEquals("250.5", saved.get("amount").getAsString());
+        assertEquals(2, saved.size()); assertTrue(source.exists()); assertFalse(prepared.exists());
+    }
+
+    @Test public void changingTheAutomaticDefaultUsesTheAlternativeDatabaseUnitAndPortionAndPreservesCandidateOrder() throws Exception {
+        decimalDefaults = true; File source = prepareSynthetic(false); analyzeWithConsent();
+        await(() -> hasTag("photo-review-item-0"), "The first candidate should be selected before any interaction");
+        assertEquals("501 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
+        chooseCandidate(0, 1);
+        assertEquals("161", textOf("photo-review-amount-0"));
+        assertEquals("160 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
+        assertEquals("24 g", textOf(FoodNutritionCard.tag("carbohydrate", "amount")));
+        assertEquals("8 g", textOf(FoodNutritionCard.tag("protein", "amount")));
+        assertEquals("2 g", textOf(FoodNutritionCard.tag("fat", "amount")));
+        host.onActivity(activity -> {
+            try {
+                FoodPhotoReview.Item item = review(activity).items.get(0);
+                assertFalse(item.isDefaultSelection()); assertTrue(item.ready()); assertEquals("LOW", item.confidence);
+                assertEquals(7, FoodPhotoReview.masterId(item.selected)); assertEquals("g", item.selected.get("baseUnit").getAsString());
+                assertEquals(0, item.selected.get("baseAmount").getAsBigDecimal().compareTo(new java.math.BigDecimal("80.50")));
+                assertEquals(0, item.selected.get("calories").getAsBigDecimal().compareTo(new java.math.BigDecimal("80")));
+                assertEquals(99, FoodPhotoReview.masterId(item.candidates.get(0))); assertEquals(7, FoodPhotoReview.masterId(item.candidates.get(1)));
+            } catch (Exception failure) { throw new AssertionError(failure); }
+        });
+        assertEquals(0, writes.get()); assertEquals(0, searches.get());
+        clickTag("photo-save"); onView(withId(android.R.id.button1)).perform(click());
+        await(() -> host.getState() == Lifecycle.State.DESTROYED, "The changed selection saves only after explicit confirmation");
+        assertEquals(1, writes.get()); JsonObject saved = submitted.get().getAsJsonArray("items").get(0).getAsJsonObject();
+        assertEquals(7, saved.get("foodMasterId").getAsLong()); assertEquals("161", saved.get("amount").getAsString());
+        assertEquals(2, saved.size()); assertTrue(source.exists()); assertEquals(1, analyses.get());
+    }
+
+    @Test public void cancelingReanalysisWarnsAndKeepsEditedSelectionPortionAndNutritionWithoutAnotherRequest() throws Exception {
+        prepareSynthetic(false); analyzeWithConsent();
+        await(() -> hasTag("photo-review-item-0"), "The initial default should be ready");
+        setAmount("photo-review-amount-0", "60"); File prepared = preparedFile();
+        assertEquals("120 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
+        clickTag("photo-analyze");
+        onView(withText(containsString("다시 분석하면 선택한 음식과 먹은 양이 초기화됩니다."))).check(matches(isDisplayed()));
+        onView(withId(android.R.id.button2)).perform(click());
+        assertEquals(1, analyses.get()); assertEquals(0, searches.get()); assertEquals(0, writes.get());
+        assertEquals(prepared, preparedFile()); assertTrue(prepared.exists());
+        assertEquals("60", textOf("photo-review-amount-0")); assertEquals("120 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
+        host.onActivity(activity -> {
+            try { FoodPhotoReview.Item item = review(activity).items.get(0);
+                assertEquals(7, FoodPhotoReview.masterId(item.selected)); assertEquals("60", item.amount); assertTrue(item.ready()); }
+            catch (Exception failure) { throw new AssertionError(failure); }
+        });
+    }
+
+    @Test public void repeatedDefaultFoodIdsStaySeparateWithAVisibleWarningUntilTheUserRemovesOne() throws Exception {
+        duplicateSelections = true; prepareSynthetic(false); analyzeWithConsent();
+        await(() -> hasTag("photo-review-item-1"), "Both detections must be retained even when their first candidates share an ID");
+        assertTrue(hasTag("photo-review-duplicates")); assertTrue(enabled("photo-save"));
+        assertEquals("840 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
+        host.onActivity(activity -> {
+            try {
+                FoodPhotoReview review = review(activity); assertEquals(2, review.items.size());
+                for (FoodPhotoReview.Item item : review.items) {
+                    assertEquals(7, FoodPhotoReview.masterId(item.selected)); assertEquals("210", item.amount);
+                    assertTrue(item.isDefaultSelection()); assertTrue(item.ready());
+                }
+            } catch (Exception failure) { throw new AssertionError(failure); }
+        });
+        assertEquals(0, writes.get()); clickTag("photo-save");
+        onView(withText(containsString("같은 음식이 여러 번 선택되어 있어요."))).check(matches(isDisplayed()));
+        onView(withId(android.R.id.button2)).perform(click()); assertEquals(0, writes.get());
+        clickTag("photo-review-remove-1");
+        assertFalse(hasTag("photo-review-item-1")); assertFalse(hasTag("photo-review-duplicates"));
+        assertTrue(enabled("photo-save")); assertEquals("420 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
+        assertEquals(1, analyses.get()); assertEquals(0, searches.get()); assertEquals(0, writes.get());
     }
 
     private File prepareSynthetic(boolean camera) throws Exception {
@@ -673,6 +782,33 @@ public final class PhotoMealReviewJourneyTest {
     private String detections() {
         if (malformedAnalysis) return "{\"detections\":[{\"detectedName\":\"김치\",\"confidence\":\"HIGH\",\"candidates\":{}}]}";
         if (allUnmatched) return "{\"detections\":[{\"detectedName\":\"김치\",\"confidence\":\"HIGH\",\"candidates\":[]}]}";
+        if (duplicateSelections) return "{\"detections\":[{\"detectedName\":\"첫 번째 인식\",\"confidence\":\"HIGH\",\"candidates\":["
+                + candidate(7, "Synthetic rice", "g", 210) + "]},{\"detectedName\":\"두 번째 인식\",\"confidence\":\"LOW\",\"candidates\":["
+                + candidate(7, "Synthetic rice", "g", 210) + "]}]}";
+        if (decimalDefaults) {
+            JsonObject first = JsonParser.parseString(candidate(99, "첫 DB 후보", "ml", 250)).getAsJsonObject();
+            first.addProperty("servingWeight", new java.math.BigDecimal("250.50"));
+            JsonObject second = JsonParser.parseString(candidate(7, "다른 DB 후보", "g", 161)).getAsJsonObject();
+            second.addProperty("baseAmount", new java.math.BigDecimal("80.50")); second.addProperty("calories", 80);
+            second.addProperty("carbohydrate", 12); second.addProperty("protein", 4); second.addProperty("fat", 1);
+            JsonArray candidates = new JsonArray(); candidates.add(first); candidates.add(second);
+            JsonObject detection = new JsonObject(); detection.addProperty("detectedName", "종류 미정 검사 음식");
+            detection.addProperty("confidence", "LOW"); detection.add("candidates", candidates);
+            detection.addProperty("selectionStatus", "TYPE_REQUIRED"); detection.addProperty("canonicalFoodId", "fixture-family");
+            detection.add("suggestedFoodMasterId", com.google.gson.JsonNull.INSTANCE);
+            detection.addProperty("referenceBasis", "음식 종류나 조리법을 직접 선택해 주세요.");
+            detection.addProperty("catalogPolicyVersion", "reviewed-food-identities-2026-11-07-v1");
+            detection.addProperty("selectionRequired", true); JsonArray choices = new JsonArray();
+            for (int i = 0; i < 2; i++) {
+                JsonObject choice = new JsonObject(); choice.addProperty("canonicalFoodId", i == 0 ? "fixture-first" : "fixture-second");
+                choice.addProperty("label", i == 0 ? "첫 DB 후보" : "다른 DB 후보"); JsonArray ids = new JsonArray(); ids.add(i == 0 ? 99 : 7);
+                choice.add("candidateIds", ids); choice.add("suggestedFoodMasterId", com.google.gson.JsonNull.INSTANCE); choices.add(choice);
+            }
+            detection.add("choices", choices); JsonArray detections = new JsonArray(); detections.add(detection);
+            JsonObject unmatchedFood = new JsonObject(); unmatchedFood.addProperty("detectedName", "일치 후보 없음");
+            unmatchedFood.addProperty("confidence", "HIGH"); unmatchedFood.add("candidates", new JsonArray()); detections.add(unmatchedFood);
+            JsonObject response = new JsonObject(); response.add("detections", detections); return response.toString();
+        }
         if (tenItems) {
             JsonArray detections = new JsonArray();
             for (int i = 0; i < 10; i++) {

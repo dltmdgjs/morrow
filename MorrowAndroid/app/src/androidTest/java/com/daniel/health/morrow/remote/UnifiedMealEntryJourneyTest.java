@@ -221,7 +221,8 @@ public final class UnifiedMealEntryJourneyTest {
         File source = prepareSynthetic(); analyze();
         await(() -> shown("photo-review-item-1"), "Two foods should appear inside the existing editor");
         assertEquals(1, taggedCount("photo-review-card")); assertTrue(textOf("photo-review-excluded").contains("김치"));
-        assertFalse(enabled("photo-save")); clickTag("photo-review-confirm-all");
+        assertTrue("Complete database candidates are selected without another confirmation click", enabled("photo-save"));
+        assertFalse(shown("photo-review-confirm-all"));
         assertTrue(enabled("photo-save")); assertEquals("720 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
         capture("photo-review-card", "synthetic-unified-meal-confirmed-card.png");
         File prepared = preparedFile(); saveWithConfirmation();
@@ -237,7 +238,8 @@ public final class UnifiedMealEntryJourneyTest {
 
     @Test public void photoReviewQuantityAndPreparedImageSurviveModeChangesAndRotationWithoutAnotherUpload() throws Exception {
         launch(false); mode(1); prepareSynthetic(); analyze();
-        await(() -> shown("photo-review-item-0"), "Reviewed photo should render inline"); clickTag("photo-review-confirm-all");
+        await(() -> shown("photo-review-item-0"), "Reviewed photo should render inline with a default selection");
+        assertTrue(enabled("photo-save"));
         clickTag("photo-review-choose-0"); setText("photo-review-amount-0", "60");
         assertEquals("420 kcal", textOf(FoodNutritionCard.tag("calories", "amount"))); File prepared = preparedFile();
         mode(0); assertTrue(shown("record-input-query")); assertFalse(shown("photo-review-card"));
@@ -325,7 +327,7 @@ public final class UnifiedMealEntryJourneyTest {
     }
     private void readyPhoto() throws Exception {
         mode(1); prepareSynthetic(); analyze(); await(() -> shown("photo-review-item-1"), "Photo should be reviewed inline");
-        clickTag("photo-review-confirm-all"); assertTrue(enabled("photo-save"));
+        assertTrue("Default selections are immediately editable and save-ready", enabled("photo-save"));
     }
     private File prepareSynthetic() throws Exception {
         File source = syntheticSource();
