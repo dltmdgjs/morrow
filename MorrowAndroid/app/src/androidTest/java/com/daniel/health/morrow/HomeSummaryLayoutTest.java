@@ -5,11 +5,14 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.SystemClock;
 import android.text.Layout;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -42,6 +45,13 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import static androidx.test.espresso.Espresso.onView;
+import static androidx.test.espresso.action.ViewActions.click;
+import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
+import static androidx.test.espresso.assertion.ViewAssertions.matches;
+import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
+import static androidx.test.espresso.matcher.ViewMatchers.withId;
+import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.junit.Assert.*;
 
 /** Actual home/editor navigation with synthetic loopback reads only. No user session,
@@ -132,6 +142,80 @@ public final class HomeSummaryLayoutTest {
         });
     }
 
+    @Test public void streakKeepsItsCompactVisualInsideAFullSizeTouchTarget() {
+        launch();
+        awaitState(state -> ready(state) && state.progress != null);
+        scenario.onActivity(activity -> {
+            View root = root(activity);
+            FrameLayout action = required(root, "record-streak-action");
+            LinearLayout visual = required(root, "record-streak-visual");
+            assertTrue(action.getWidth() >= DesignUi.dp(activity, 48));
+            assertEquals(DesignUi.dp(activity, 48), action.getHeight());
+            assertTrue(action.isClickable()); assertTrue(action.isFocusable());
+            assertSame(action, visual.getParent());
+            assertTrue("The peach chip itself must not become a 48dp pill", visual.getHeight() < DesignUi.dp(activity, 48));
+            assertEquals(DesignUi.dp(activity, 10), visual.getPaddingLeft());
+            assertEquals(DesignUi.dp(activity, 10), visual.getPaddingRight());
+            assertEquals(DesignUi.dp(activity, 7), visual.getPaddingTop());
+            assertEquals(DesignUi.dp(activity, 7), visual.getPaddingBottom());
+            assertEquals(2, visual.getChildCount());
+            assertEquals(DesignUi.dp(activity, 16), visual.getChildAt(0).getWidth());
+            assertEquals(DesignUi.dp(activity, 16), visual.getChildAt(0).getHeight());
+            TextView count = (TextView) visual.getChildAt(1);
+            assertEquals(" 2일", count.getText().toString());
+            assertTextSizeSp(count, 12);
+            assertEquals(DesignUi.dp(activity, 52), required(root, "record-feedback-anchor").getHeight());
+        });
+    }
+
+    @Test public void streakTouchTargetOpensAndClosesOnlyItsReadOnlyInformationSheet() {
+        launch();
+        awaitState(state -> ready(state) && state.progress != null);
+        scenario.onActivity(activity -> assertTrue(required(root(activity), "record-streak-action").performClick()));
+        onView(withText("연속 기록")).check(matches(isDisplayed()));
+        onView(withText("현재 2일 · 최장 7일\n식사·운동·체중 기록을 기준으로 집계합니다.")).check(matches(isDisplayed()));
+        onView(withId(android.R.id.button1)).perform(click());
+        onView(withText("연속 기록")).check(doesNotExist());
+        scenario.onActivity(activity -> assertNotNull(required(root(activity), "home-records-page")));
+        assertEquals(0, fixture.writes.get());
+    }
+
+    @Test public void homeRecordButtonsAddPressedFeedbackAndButtonSemanticsWithoutResizingTheirContents() {
+        launch();
+        scenario.onActivity(activity -> {
+            View root = root(activity);
+            LinearLayout metrics = required(root, "home-summary-metrics"), actions = required(root, "home-record-actions");
+            assertEquals(LinearLayout.HORIZONTAL, metrics.getOrientation());
+            assertEquals(LinearLayout.HORIZONTAL, actions.getOrientation());
+            assertEquals(2, metrics.getChildCount()); assertEquals(3, actions.getChildCount());
+            assertTrue(order(root, metrics) < order(root, actions));
+            for (String key : new String[]{"exercise", "weight"}) {
+                View card = required(root, "home-" + key + "-summary");
+                assertButtonSurface(card);
+                assertEquals(DesignUi.dp(activity, 16), card.getPaddingTop());
+                assertEquals(DesignUi.dp(activity, 16), card.getPaddingLeft());
+                assertTextSizeSp(required(root, "home-" + key + "-value"), 21);
+                assertTextSizeSp(required(root, "home-" + key + "-detail"), 11);
+            }
+            String[] types = {"food", "exercise", "weight"}, labels = {"식사 기록", "운동 기록", "체중 기록"};
+            for (int index = 0; index < types.length; index++) {
+                LinearLayout cell = required(root, "home-record-" + types[index]);
+                assertSame(cell, actions.getChildAt(index));
+                assertButtonSurface(cell);
+                assertEquals(DesignUi.dp(activity, 8), cell.getPaddingLeft());
+                assertEquals(DesignUi.dp(activity, 8), cell.getPaddingRight());
+                assertEquals(DesignUi.dp(activity, 12), cell.getPaddingTop());
+                assertEquals(DesignUi.dp(activity, 12), cell.getPaddingBottom());
+                assertEquals(DesignUi.dp(activity, 20), cell.getChildAt(0).getWidth());
+                assertEquals(DesignUi.dp(activity, 20), cell.getChildAt(0).getHeight());
+                TextView label = (TextView) cell.getChildAt(1);
+                assertEquals(labels[index], label.getText().toString()); assertTextSizeSp(label, 12);
+                assertEquals(DesignUi.dp(activity, 8), ((LinearLayout.LayoutParams) label.getLayoutParams()).topMargin);
+            }
+            assertEquals(DesignUi.dp(activity, 178), required(root, "home-intake-gauge").getHeight());
+        });
+    }
+
     @Test public void allThreeRecordActionsKeepTheirTypeDateAndExistingWeightEditorNavigation() {
         launch();
         for (String type : new String[]{"FOOD", "EXERCISE", "WEIGHT"}) {
@@ -215,6 +299,37 @@ public final class HomeSummaryLayoutTest {
         capture("home-summary-unified-320dp-large-font.png");
     }
 
+    @Test public void unevenSummaryValuesKeepEqualCardEdgesAt320DpAndLargeFont() {
+        fixture.missingWeight = true; fixture.exerciseCalories = 12345; launch();
+        scenario.onActivity(activity -> {
+            previousConfiguration = new Configuration(activity.getResources().getConfiguration());
+            Configuration enlarged = new Configuration(previousConfiguration); enlarged.fontScale = 1.5f;
+            activity.getResources().updateConfiguration(enlarged, activity.getResources().getDisplayMetrics());
+            View shell = ((ViewGroup) activity.findViewById(android.R.id.content)).getChildAt(0);
+            shell.setLayoutParams(new FrameLayout.LayoutParams(DesignUi.dp(activity, 320), -1, Gravity.CENTER_HORIZONTAL));
+            LiveState state = state(activity); state.changed.setValue(state.changed.getValue() + 1);
+        });
+        idle();
+        scenario.onActivity(activity -> {
+            View root = root(activity);
+            TextView exercise = required(root, "home-exercise-value"), weight = required(root, "home-weight-value");
+            assertEquals("12,345 kcal", exercise.getText().toString()); assertEquals("미기록", weight.getText().toString());
+            assertTrue("Exercise wraps while the missing-weight label remains shorter", exercise.getLineCount() > weight.getLineCount());
+            View exerciseCard = required(root, "home-exercise-summary"), weightCard = required(root, "home-weight-summary");
+            assertEquals(exerciseCard.getTop(), weightCard.getTop());
+            assertEquals(exerciseCard.getBottom(), weightCard.getBottom());
+            assertEquals(exerciseCard.getHeight(), weightCard.getHeight());
+            assertTextFits(exerciseCard); assertTextFits(weightCard);
+            LinearLayout actions = required(root, "home-record-actions");
+            View first = actions.getChildAt(0);
+            for (int index = 1; index < actions.getChildCount(); index++) {
+                View cell = actions.getChildAt(index);
+                assertEquals(first.getTop(), cell.getTop()); assertEquals(first.getBottom(), cell.getBottom());
+                assertEquals(first.getHeight(), cell.getHeight()); assertTextFits(cell);
+            }
+        });
+    }
+
     private void launch() { scenario = ActivityScenario.launch(LiveActivity.class); awaitState(HomeSummaryLayoutTest::ready); }
     private static boolean ready(LiveState state) { return !state.loading && state.member != null && state.missionCollection != null && !state.missionBusy; }
     private void awaitState(Predicate<LiveState> predicate) {
@@ -285,13 +400,26 @@ public final class HomeSummaryLayoutTest {
         }
         if (view instanceof ViewGroup) for (int child = 0; child < ((ViewGroup) view).getChildCount(); child++) assertTextFits(((ViewGroup) view).getChildAt(child));
     }
+    private static void assertTextSizeSp(TextView text, float expected) {
+        assertEquals(expected, text.getTextSize() / text.getResources().getDisplayMetrics().scaledDensity, .01f);
+    }
+    private static void assertButtonSurface(View view) {
+        assertTrue("Pressed feedback must overlay the unchanged card", view.getForeground() instanceof RippleDrawable);
+        assertTrue("The original rounded card background remains", view.getBackground() instanceof GradientDrawable);
+        assertEquals(DesignUi.WHITE, ((GradientDrawable) view.getBackground()).getColor().getDefaultColor());
+        assertTrue(view.isClickable()); assertTrue(view.isFocusable());
+        AccessibilityNodeInfo info = view.createAccessibilityNodeInfo();
+        try { assertEquals("android.widget.Button", info.getClassName().toString()); }
+        finally { info.recycle(); }
+    }
     private static void onMain(Runnable action) { InstrumentationRegistry.getInstrumentation().runOnMainSync(action); }
     private static void idle() { InstrumentationRegistry.getInstrumentation().waitForIdleSync(); }
 
     private static final class Fixture extends Dispatcher {
         final MissionCollectionFixture missions = new MissionCollectionFixture();
         final AtomicInteger writes = new AtomicInteger(), unexpected = new AtomicInteger();
-        volatile boolean empty, failDaily;
+        volatile boolean empty, failDaily, missingWeight;
+        volatile int exerciseCalories = 385;
         @Override public MockResponse dispatch(RecordedRequest request) {
             if (!"GET".equals(request.getMethod())) { writes.incrementAndGet(); return error(); }
             String path = request.getPath().split("\\?")[0];
@@ -300,7 +428,7 @@ public final class HomeSummaryLayoutTest {
                 member.addProperty("dailyCalorieGoal", 2000); member.addProperty("goalWeight", 60); member.addProperty("initialWeight", 65); return json(member);
             }
             if (path.equals("/api/members/17/daily-records")) return failDaily ? error() : json(daily());
-            if (path.equals("/api/members/17/weights/latest")) return json(empty ? new JsonObject() : weight());
+            if (path.equals("/api/members/17/weights/latest")) return json(empty || missingWeight ? new JsonObject() : weight());
             if (path.equals("/api/members/17/gamification/progress")) {
                 JsonObject progress = new JsonObject(); progress.addProperty("currentStreak", 2); progress.addProperty("longestStreak", 7); return json(progress);
             }
@@ -316,10 +444,10 @@ public final class HomeSummaryLayoutTest {
                 JsonObject food = new JsonObject(); food.addProperty("id", 701); food.addProperty("foodName", "현미밥과 닭가슴살");
                 food.addProperty("mealType", "LUNCH"); food.addProperty("date", missions.day.get().toString()); food.addProperty("calories", 620); foods.add(food);
             }
-            daily.add("foods", foods); daily.add("exercises", new JsonArray()); daily.add("weight", empty ? JsonNull.INSTANCE : weight());
+            daily.add("foods", foods); daily.add("exercises", new JsonArray()); daily.add("weight", empty || missingWeight ? JsonNull.INSTANCE : weight());
             JsonObject nutrition = new JsonObject(); nutrition.addProperty("totalCalories", empty ? 0 : 620);
             nutrition.addProperty("carbohydrate", empty ? 0 : 70); nutrition.addProperty("protein", empty ? 0 : 38); nutrition.addProperty("fat", empty ? 0 : 18); daily.add("nutritionSummary", nutrition);
-            JsonObject exercise = new JsonObject(); exercise.addProperty("totalDuration", empty ? 0 : 40); exercise.addProperty("totalCaloriesBurned", empty ? 0 : 385); daily.add("exerciseSummary", exercise);
+            JsonObject exercise = new JsonObject(); exercise.addProperty("totalDuration", empty ? 0 : 40); exercise.addProperty("totalCaloriesBurned", empty ? 0 : exerciseCalories); daily.add("exerciseSummary", exercise);
             return daily;
         }
         private JsonObject weight() { JsonObject weight = new JsonObject(); weight.addProperty("id", 901); weight.addProperty("date", missions.day.get().toString()); weight.addProperty("weight", 62.2); return weight; }

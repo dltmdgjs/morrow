@@ -2,8 +2,10 @@ package com.daniel.health.morrow;
 
 import android.app.Dialog;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.drawable.RippleDrawable;
 import android.net.*;
 import android.os.Bundle;
 import android.text.*;
@@ -14,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.*;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.lifecycle.ViewModelProvider;
 import com.daniel.health.morrow.data.DailyCalorieBalance;
 import com.daniel.health.morrow.data.DailyMacroIntake;
@@ -304,11 +307,14 @@ public final class LiveActivity extends AppCompatActivity {
     private void header(LinearLayout page){
         LinearLayout row=row(this);row.setMinimumHeight(d(52));row.setTag("record-feedback-anchor");
         TextView brand=t("morrow",24,INK,true);brand.setLetterSpacing(-.045f);row.addView(brand,weighted());
-        LinearLayout streak=row(this);streak.setPadding(d(10),d(7),d(10),d(7));streak.setBackground(round(this,0xffFFF0E4,16,0));
+        LinearLayout streak=row(this);streak.setTag("record-streak-visual");streak.setPadding(d(10),d(7),d(10),d(7));streak.setBackground(round(this,0xffFFF0E4,16,0));
         streak.addView(new IconView(this,"fire",0xffB45F20),new LinearLayout.LayoutParams(d(16),d(16)));
         TextView count=t(state.progress==null?" —":" "+integer(num(state.progress,"currentStreak"))+"일",12,0xff9D4D14,true);streak.addView(count);
-        click(streak,"연속 기록 "+(state.progress==null?"확인 중":integer(num(state.progress,"currentStreak"))+"일"),()->ConfirmSheet.info(this,"연속 기록","현재 "+integer(num(state.progress,"currentStreak"))+"일 · 최장 "+integer(num(state.progress,"longestStreak"))+"일\n식사·운동·체중 기록을 기준으로 집계합니다.","확인"));
-        row.addView(streak);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(d(48),d(48));p.leftMargin=d(6);row.addView(iconButton("user","내 계정과 건강 목표",this::profile),p);page.addView(row);
+        FrameLayout streakAction=new FrameLayout(this);streakAction.setTag("record-streak-action");streakAction.setMinimumWidth(d(48));streakAction.setMinimumHeight(d(48));
+        streak.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        streakAction.addView(streak,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
+        clickSurface(streakAction,"연속 기록 "+(state.progress==null?"확인 중":integer(num(state.progress,"currentStreak"))+"일"),16,()->ConfirmSheet.info(this,"연속 기록","현재 "+integer(num(state.progress,"currentStreak"))+"일 · 최장 "+integer(num(state.progress,"longestStreak"))+"일\n식사·운동·체중 기록을 기준으로 집계합니다.","확인"));
+        row.addView(streakAction,new LinearLayout.LayoutParams(-2,-2));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(d(48),d(48));p.leftMargin=d(6);row.addView(iconButton("user","내 계정과 건강 목표",this::profile),p);page.addView(row);
     }
     private void home(LinearLayout page){
         page.setTag("home-records-page");
@@ -329,7 +335,7 @@ public final class LiveActivity extends AppCompatActivity {
         LinearLayout metrics=row(this);metrics.setTag("home-summary-metrics");metric(metrics,"운동",record==null?"—":integer(num(exercise,"totalCaloriesBurned"))+" kcal",record==null?"":integer(num(exercise,"totalDuration"))+"분 운동","activity",()->openRecord("EXERCISE",recordDate,null),false);
         metric(metrics,"체중",record==null?"—":weight==null?"미기록":decimal(num(weight,"weight"))+" kg","목표 "+decimal(num(state.member,"goalWeight"))+" kg","weight",()->openRecord("WEIGHT",recordDate,weight),true);add(page,metrics,12);
         LinearLayout quick=row(this);quick.setTag("home-record-actions");String[] labels={"식사 기록","운동 기록","체중 기록"},types={"FOOD","EXERCISE","WEIGHT"},icons={"meal","activity","weight"};
-        for(int i=0;i<3;i++){final String type=types[i];LinearLayout cell=column(this);cell.setTag("home-record-"+type.toLowerCase(Locale.ROOT));cell.setGravity(Gravity.CENTER);cell.setPadding(d(8),d(12),d(8),d(12));cell.setBackground(round(this,WHITE,16,LINE));cell.addView(new IconView(this,icons[i],BLUE),new LinearLayout.LayoutParams(d(20),d(20)));TextView text=t(labels[i],12,INK,true);text.setGravity(Gravity.CENTER);add(cell,text,8);click(cell,labels[i],()->openRecord(type,recordDate,"WEIGHT".equals(type)?weight:null));LinearLayout.LayoutParams p=weighted();p.leftMargin=i==0?0:d(8);quick.addView(cell,p);}add(page,quick,12);
+        for(int i=0;i<3;i++){final String type=types[i];LinearLayout cell=column(this);cell.setTag("home-record-"+type.toLowerCase(Locale.ROOT));cell.setGravity(Gravity.CENTER);cell.setPadding(d(8),d(12),d(8),d(12));cell.setBackground(round(this,WHITE,16,LINE));cell.addView(new IconView(this,icons[i],BLUE),new LinearLayout.LayoutParams(d(20),d(20)));TextView text=t(labels[i],12,INK,true);text.setGravity(Gravity.CENTER);add(cell,text,8);clickSurface(cell,labels[i],16,()->openRecord(type,recordDate,"WEIGHT".equals(type)?weight:null));LinearLayout.LayoutParams p=weighted();p.height=-1;p.leftMargin=i==0?0:d(8);quick.addView(cell,p);}add(page,quick,12);
         if(record==null)return;
         section(page,"식사 내역","",()->{});
         mealRecords(page,array(record,"foods"),true,recordDate);
@@ -586,13 +592,23 @@ public final class LiveActivity extends AppCompatActivity {
         public void onSuccess(JsonObject value){callback.success(value);}public void onError(ApiError error){callback.failure(error);}
     };}
     private void communityRecordWeight(){Intent weight=new Intent(this,RecordActivity.class).putExtra("type","WEIGHT").putExtra("date",state.today.toString());JsonObject existing=object(state.todayRecord,"weight");if(existing!=null)weight.putExtra("record",existing.toString());state.prepareRecordEditor();workoutWeightEditor.launch(weight);}
-    private void metric(LinearLayout parent,String label,String value,String sub,String icon,Runnable action,boolean margin){String tag="activity".equals(icon)?"home-exercise":"home-weight";LinearLayout box=card(WHITE,16);box.setTag(tag+"-summary");LinearLayout top=row(this);top.addView(t(label,12,MUTED,false),weighted());top.addView(new IconView(this,icon,BLUE),new LinearLayout.LayoutParams(d(17),d(17)));box.addView(top);TextView primary=t(value,21,INK,true);primary.setTag(tag+"-value");add(box,primary,12);TextView detail=t(sub,11,MUTED,false);detail.setTag(tag+"-detail");add(box,detail,7);click(box,label+" 기록 수정",action);LinearLayout.LayoutParams p=weighted();p.leftMargin=margin?d(10):0;parent.addView(box,p);}
+    private void metric(LinearLayout parent,String label,String value,String sub,String icon,Runnable action,boolean margin){String tag="activity".equals(icon)?"home-exercise":"home-weight";LinearLayout box=card(WHITE,16);box.setTag(tag+"-summary");LinearLayout top=row(this);top.addView(t(label,12,MUTED,false),weighted());top.addView(new IconView(this,icon,BLUE),new LinearLayout.LayoutParams(d(17),d(17)));box.addView(top);TextView primary=t(value,21,INK,true);primary.setTag(tag+"-value");add(box,primary,12);TextView detail=t(sub,11,MUTED,false);detail.setTag(tag+"-detail");add(box,detail,7);clickSurface(box,label+" 기록 수정",16,action);LinearLayout.LayoutParams p=weighted();p.height=-1;p.leftMargin=margin?d(10):0;parent.addView(box,p);}
     private void recordRow(LinearLayout page,String type,JsonObject record,String title,String subtitle,LocalDate date){LinearLayout box=card(WHITE,16);box.setTag("record-exercise-"+id(record));LinearLayout row=row(this);row.addView(new IconView(this,"activity",BLUE),new LinearLayout.LayoutParams(d(21),d(21)));LinearLayout text=column(this);TextView heading=t(title,15,INK,true);heading.setMaxLines(2);text.addView(heading);if(!subtitle.isEmpty())add(text,t(subtitle,12,MUTED,false),5);LinearLayout.LayoutParams p=weighted();p.leftMargin=d(13);row.addView(text,p);row.addView(new IconView(this,"arrow",MUTED),new LinearLayout.LayoutParams(d(17),d(17)));box.addView(row);click(box,title+", "+subtitle+", 수정 또는 삭제",()->openRecord(type,date,record));add(page,box,8);}
     private void empty(LinearLayout page,String title,String sub){LinearLayout box=card(WHITE,18);box.addView(t(title,14,INK,true));add(box,t(sub,12,MUTED,false),7);add(page,box,12);}
     private void section(LinearLayout page,String title,String action,Runnable run){LinearLayout row=row(this);TextView heading=t(title,20,INK,true);ViewCompat.setAccessibilityHeading(heading,true);row.addView(heading,weighted());if(!action.isEmpty())row.addView(link(action,run));add(page,row,22);}
     private TextView link(String label,Runnable action){TextView view=t(label,12,BLUE,true);view.setMinHeight(d(48));view.setGravity(Gravity.CENTER_VERTICAL);view.setPadding(d(6),0,d(6),0);click(view,label,action);return view;}
     private FrameLayout iconButton(String icon,String description,Runnable action){FrameLayout view=new FrameLayout(this);view.addView(new IconView(this,icon,INK),new FrameLayout.LayoutParams(d(21),d(21),Gravity.CENTER));click(view,description,action);return view;}
     private void click(View v,String label,Runnable action){v.setContentDescription(label);v.setFocusable(true);v.setOnClickListener(unused->action.run());ViewCompat.setScreenReaderFocusable(v,true);}
+    /** Keep the original card surface and geometry; draw feedback only during interaction. */
+    private void clickSurface(View view,String label,int radius,Runnable action){
+        click(view,label,action);
+        view.setForeground(new RippleDrawable(ColorStateList.valueOf(0x223458E5),null,round(this,WHITE,radius,0)));
+        ViewCompat.setAccessibilityDelegate(view,new AccessibilityDelegateCompat(){
+            @Override public void onInitializeAccessibilityNodeInfo(View host,AccessibilityNodeInfoCompat info){
+                super.onInitializeAccessibilityNodeInfo(host,info);info.setClassName("android.widget.Button");
+            }
+        });
+    }
     private LinearLayout card(int color,int radius){LinearLayout view=column(this);view.setPadding(d(16),d(16),d(16),d(16));view.setBackground(round(this,color,radius,0));return view;}
     private TextView t(String value,float size,int color,boolean bold){return text(this,value,size,color,bold);}
     private int d(float value){return dp(this,value);}

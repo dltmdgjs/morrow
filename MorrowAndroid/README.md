@@ -130,6 +130,8 @@ UI 쓰기 검사는 실제 로그인 앱이 아닌 별도 `e2e` 패키지와 모
 
 사진 관련 검사는 `PhotoMealReviewJourneyTest`, `PhotoMealConsentFlowTest`, `AndroidFoodPhotoConsentStoreTest` 등으로 분리되어 있습니다. 실제 서버·계정·외부 AI를 사용하는 검사는 조건과 동의 범위를 확인한 뒤 별도로 실행해야 합니다. 본 앱에 전체 `connectedDebugAndroidTest`를 무작정 실행하지 않습니다.
 
+홈의 기존 게이지·글자 크기와 카드 순서, 연속 기록 배지의 터치 영역, 기록 버튼의 눌림 피드백·접근성, 큰 글자에서의 카드 정렬은 `HomeSummaryLayoutTest`로 검사합니다. 날짜 선택과 영양소·잔여 열량은 `HomeRecordDateStateTest`, `HomeMacroIntakeLayoutTest`, `HomeCalorieBalanceLayoutTest`로 따로 검증합니다.
+
 ### 최종 개발 환경 검증 스냅샷
 
 2026-11-13의 런타임 main `7024c71` 기준으로 단위 테스트 960개, 격리 UI 검사 69개, 본 앱 읽기 전용 검사 1개가 통과했습니다. lint는 오류 0·경고 25였고 debug·E2E·계측 APK를 빌드했습니다. 운동 영상은 공개 영상 재생 1개와 오프라인 전체화면 11개를 별도로 확인했습니다.
