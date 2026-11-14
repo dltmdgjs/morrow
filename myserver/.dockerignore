@@ -1,0 +1,22 @@
+# Deny by default. In particular, local properties, CSVs, catalogs and secrets
+# must not enter the build context, even when they exist in this working tree.
+**
+!Dockerfile
+!.dockerignore
+!build.gradle
+!settings.gradle
+!gradlew
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
+!src/main/java/**/*.java
+!src/main/resources/application.properties
+!src/main/resources/application-ai.properties
+!src/main/resources/application-cloud.properties
+!src/main/resources/data/food-catalog-review-v1.json
+!src/main/resources/data/food-identities-review-v1.json
+!src/main/resources/data/food-identities-v1.json
+!src/main/resources/prompts/ai-food-vision-system.txt
+!src/main/resources/prompts/ai-health-chat-system.txt
+!src/main/resources/prompts/ai-health-feedback-system.txt
+!deploy/scripts/entrypoint.sh
+!deploy/scripts/EmptyDatabaseBootstrap.java
