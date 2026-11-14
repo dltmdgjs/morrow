@@ -23,6 +23,9 @@
 **/*.pfx
 **/*.jks
 **/*.keystore
+# Encrypted one-time API transfer material is not repository source.
+**/*.cms
+**/recipient.key
 **/*.iml
 
 # Build outputs, caches and diagnostic artifacts (never delete local copies).
