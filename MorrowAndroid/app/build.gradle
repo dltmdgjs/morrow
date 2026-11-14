@@ -19,6 +19,28 @@ def debugMealGuidanceEnabled = mealGuidanceOverride
         .orElse(localDevelopmentProperties.getProperty('morrowMealGuidanceEnabled', 'false')).get().toBoolean()
 def e2eMealGuidanceEnabled = mealGuidanceOverride.orElse('false').get().toBoolean()
 
+// A separate package keeps local sessions, consent choices and records untouched.
+// The address is an explicit build input rather than a source-controlled IP.
+def checkedCloudEndpoint = { String value ->
+    if (value == null || value.trim().isEmpty()) {
+        throw new GradleException('Supply -PmorrowCloudApiBaseUrl=https://your-server/ for the cloud APK.')
+    }
+    URI endpoint
+    try { endpoint = new URI(value.trim()) }
+    catch (URISyntaxException ignored) {
+        throw new GradleException('morrowCloudApiBaseUrl must be a valid HTTPS server root.')
+    }
+    if (endpoint.scheme != 'https' || !endpoint.host || endpoint.rawUserInfo != null
+            || endpoint.rawQuery != null || endpoint.rawFragment != null
+            || !(endpoint.rawPath in ['', '/']) || !(endpoint.port in [-1, 443])
+            || endpoint.host.endsWith('.invalid')) {
+        throw new GradleException('morrowCloudApiBaseUrl must use HTTPS on port 443, without credentials, path, query or fragment.')
+    }
+    endpoint.toASCIIString().endsWith('/') ? endpoint.toASCIIString() : endpoint.toASCIIString() + '/'
+}
+def cloudEndpointInput = providers.gradleProperty('morrowCloudApiBaseUrl').orNull
+def cloudEndpoint = cloudEndpointInput == null ? 'https://api.invalid/' : checkedCloudEndpoint(cloudEndpointInput)
+
 android {
     namespace 'com.daniel.health.morrow'
     compileSdk { version = release(37) }
@@ -50,6 +72,17 @@ android {
             // Supply a real HTTPS endpoint before distributing a production build.
             buildConfigField 'String', 'API_BASE_URL', '"' + (project.findProperty('morrowProductionUrl') ?: 'https://api.invalid/') + '"'
         }
+        cloud {
+            // Do not inherit the debug manifest's cleartext allowance.
+            initWith release
+            applicationIdSuffix '.cloud'
+            versionNameSuffix '-cloud'
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+            buildConfigField 'String', 'API_BASE_URL', '"' + cloudEndpoint + '"'
+            buildConfigField 'boolean', 'MEAL_GUIDANCE_ENABLED', 'true'
+            resValue 'string', 'app_name', 'morrow · AWS 테스트'
+        }
         e2e {
             initWith debug
             // Isolated fixtures opt in explicitly; never inherit the machine-local debug flag.
@@ -66,6 +99,45 @@ android {
         }
     }
     testBuildType project.findProperty('morrowTestBuildType') ?: 'debug'
+}
+
+def validateCloudEndpointTask = tasks.register('validateCloudEndpoint') {
+    group = 'verification'
+    description = 'Requires an explicit HTTPS server root before building the isolated cloud APK.'
+    doLast { checkedCloudEndpoint(cloudEndpointInput) }
+}
+tasks.configureEach {
+    if (name == 'preCloudBuild') dependsOn(validateCloudEndpointTask)
+}
+
+tasks.register('verifyCloudBuildConfiguration') {
+    group = 'verification'
+    description = 'Checks cloud URL validation and isolation without a server, account or API call.'
+    doLast {
+        assert checkedCloudEndpoint('https://example.com') == 'https://example.com/'
+        assert checkedCloudEndpoint('https://192.0.2.1/') == 'https://192.0.2.1/'
+        assert checkedCloudEndpoint('https://example.com:443/') == 'https://example.com:443/'
+        [null, '', 'http://example.com/', 'https://user:password@example.com/',
+         'https://example.com/api/', 'https://example.com/?key=value',
+         'https://example.com/#section', 'https://example.com:8080/',
+         'https://api.invalid/', 'not a URL'].each { value ->
+            boolean rejected = false
+            try { checkedCloudEndpoint(value) }
+            catch (GradleException expected) { rejected = true }
+            assert rejected : 'An unsafe or missing cloud endpoint was accepted.'
+        }
+        def variants = android.buildTypes
+        assert variants.cloud.applicationIdSuffix == '.cloud'
+        assert !variants.cloud.debuggable
+        assert variants.cloud.signingConfig == android.signingConfigs.debug
+        assert variants.cloud.buildConfigFields.MEAL_GUIDANCE_ENABLED.value == 'true'
+        assert variants.debug.applicationIdSuffix == null
+        assert variants.e2e.applicationIdSuffix == '.e2e'
+        assert android.defaultConfig.buildConfigFields.MEAL_GUIDANCE_ENABLED.value == 'false'
+                && !variants.release.buildConfigFields.containsKey('MEAL_GUIDANCE_ENABLED')
+        assert !file('src/cloud/AndroidManifest.xml').text.contains('usesCleartextTraffic="true"')
+        logger.lifecycle('Cloud configuration: 13 endpoint cases and 8 isolation checks passed (no network or account access).')
+    }
 }
 
 dependencies {
