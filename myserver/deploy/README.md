@@ -4,7 +4,7 @@ Spring Boot · MySQL 8.4 · Caddy를 한 Linux 서버에서 실행하는 소규�
 
 ## 먼저 확인할 것
 
-- Docker Engine과 Docker Compose v2가 설치된 Linux 서버, 최소 2GB 메모리를 권장합니다. 빌드는 일시적으로 메모리를 더 사용하므로 다른 서비스를 함께 실행하지 마세요.
+- Docker Engine, Compose 2.20 이상, Buildx 0.17 이상이 설치된 Linux 서버와 최소 2GB 메모리를 권장합니다. 빌드는 일시적으로 메모리를 더 사용하므로 다른 서비스를 함께 실행하지 마세요.
 - 기본 구성은 공개 DNS 이름을 사용합니다. 예를 들어 `api.example.com`의 A 레코드를 서버 공인 IPv4에 연결합니다. 도메인이 없다면 아래의 공인 IP 인증서 구성을 명시적으로 선택합니다. 두 방식 모두 외부에서 TCP 80·443에 접속할 수 있어야 합니다.
 - `SITE_ADDRESS`에는 프로토콜·경로 없이 호스트 이름 또는 IPv4만 넣습니다. Android 인증서 검증을 끄거나 HTTP로 로그인하지 마세요.
 - DB의 3306과 앱의 8080은 외부에 열지 않습니다. MySQL은 내부 전용 네트워크에만 연결됩니다.
@@ -12,7 +12,7 @@ Spring Boot · MySQL 8.4 · Caddy를 한 Linux 서버에서 실행하는 소규�
 
 `Dockerfile`은 Java 소스와 명시된 공개 리소스만 허용합니다. 로컬 실행 설정, `.env`, 원본 CSV, 메뉴 카탈로그, DB 덤프, 키는 이미지에 포함하지 않습니다. 이미지는 Java 17 비root 사용자(UID/GID 10001)로 실행합니다.
 
-AWS 템플릿은 Docker Engine만 설치합니다. Linux x86_64 서버에서 Compose·Buildx가 없다면 `sudo bash deploy/scripts/install-docker-plugins.sh`를 먼저 실행합니다. Docker 공식 배포본의 SHA-256을 확인하며 기존 정상 플러그인은 바꾸지 않습니다. 수동 설치한 플러그인은 자동 업데이트되지 않으므로 보안 업데이트를 별도로 확인하세요.
+AWS 템플릿은 Docker Engine만 설치합니다. Linux x86_64 서버에서 Compose·Buildx가 없거나 위 최소 버전보다 낮다면 `sudo bash deploy/scripts/install-docker-plugins.sh`를 먼저 실행합니다. 공식 배포본의 SHA-256을 확인하며 호환되는 기존 플러그인은 유지합니다. 오래된 OS 플러그인은 그대로 두고 `/usr/local/lib/docker/cli-plugins`에 설치하되, 그 경로에 기존 파일이 있으면 덮어쓰지 않고 중단합니다. 버전 판정만 검사하려면 `bash deploy/scripts/install-docker-plugins.sh --self-test`를 사용합니다. 수동 설치 플러그인의 보안 업데이트는 별도로 확인하세요.
 
 ### 비공개 저장소의 최초 전송
 

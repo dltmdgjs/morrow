@@ -1,6 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+compatible_version() {
+  local required_major=0 required_minor=17
+  case "$1" in compose) required_major=2; required_minor=20 ;; buildx) ;; *) return 1 ;; esac
+  local pattern='(^|[[:space:]])v?([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})($|[[:space:]])'
+  [[ "$2" =~ $pattern ]] || return 1
+  local major=$((10#${BASH_REMATCH[2]})) minor=$((10#${BASH_REMATCH[3]}))
+  (( major > required_major || (major == required_major && minor >= required_minor) ))
+}
+
+# Pure Bash regression checks: no root, Docker, network or filesystem writes.
+if [[ "${1:-}" == --self-test && "$#" == 1 ]]; then
+  while IFS='|' read -r plugin wanted version; do
+    result=0
+    compatible_version "$plugin" "$version" || result=$?
+    [[ "$result" == "$wanted" ]] || { printf '%s\n' "Version check failed: $plugin $version" >&2; exit 1; }
+  done <<'CASES'
+buildx|1|github.com/docker/buildx v0.16.2 distro
+buildx|0|github.com/docker/buildx v0.17.0 stable
+buildx|0|github.com/docker/buildx v0.39.0 stable
+buildx|0|github.com/docker/buildx v1.0.0 stable
+buildx|1|github.com/docker/buildx v0.17.0-rc1
+buildx|1|github.com/docker/buildx v0.17
+compose|1|Docker Compose version v1.29.2
+compose|1|Docker Compose version v2.19.9
+compose|0|Docker Compose version v2.20.0
+compose|0|Docker Compose version v5.7.1
+compose|1|unknown version
+CASES
+  printf '%s\n' 'PASS: 11 Compose/Buildx minimum-version checks.'
+  exit 0
+fi
+[[ "$#" == 0 ]] || { printf '%s\n' 'Usage: install-docker-plugins.sh [--self-test]' >&2; exit 64; }
+
 if [[ "$(id -u)" != 0 || "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
   printf '%s\n' 'Run with sudo on Linux x86_64 only.' >&2
   exit 1
@@ -28,13 +61,13 @@ fetch() {
 }
 
 for plugin in compose buildx; do
-  if docker "$plugin" version >/dev/null 2>&1; then
-    printf '%s\n' "Existing working $plugin plugin left unchanged."
+  if current="$(docker "$plugin" version 2>/dev/null)" && compatible_version "$plugin" "$current"; then
+    printf '%s\n' "Existing compatible $plugin plugin left unchanged: $current"
     continue
   fi
   target="$plugin_dir/docker-$plugin"
   if [[ -e "$target" || -L "$target" ]]; then
-    printf '%s\n' "Refusing existing nonworking plugin path: $target" >&2
+    printf '%s\n' "Refusing existing incompatible plugin path: $target" >&2
     exit 1
   fi
   case "$plugin" in
@@ -64,5 +97,7 @@ for plugin in compose buildx; do
   ln -T -- "$plugin_stage" "$target" # Atomic: refuse any concurrent file collision.
   rm -f -- "$plugin_stage"
   plugin_stage=
-  docker "$plugin" version
+  current="$(docker "$plugin" version)"
+  compatible_version "$plugin" "$current" || { printf '%s\n' "Docker still selects an incompatible $plugin plugin." >&2; exit 1; }
+  printf '%s\n' "$current"
 done
