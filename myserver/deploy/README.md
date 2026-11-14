@@ -144,6 +144,50 @@ docker compose -f deploy/compose.yaml -f deploy/compose.caddy-ip.yaml -f deploy/
 
 오프라인 설정 검증은 `python3 -B -m unittest discover -s deploy/tests -p test_compose_apis.py -v`로 실행합니다. 실제 키 파일 대신 새 임시 가상 파일만 사용해 플래그·프로필·secret 경로·DB 보호 설정을 확인하며 컨테이너 시작·DB·외부 API 요청은 하지 않습니다.
 
+## 선택: 공식 메뉴 카탈로그 연결
+
+메뉴 자료는 MySQL로 가져오거나 이미지에 넣지 않고, 승인·사실정보 검수를 거친 JSON 한 개만 읽기 전용 파일로 연결합니다. `compose.catalog.yaml`은 앱의 카탈로그 경로와 엄격 모드만 지정하며 기존 DB·API 키·로그인·건강 기록은 바꾸지 않습니다. 이 설정을 추가하는 것과 실제 AWS 적용 완료는 별개입니다.
+
+먼저 독립 검사로 실제 현재 서울 날짜의 자료 버전·SHA-256·활성/보류/만료 건수를 확인하세요. 원문 검수 없이 확인일·만료일만 늘리거나 과거 `--as-of`로 배포 검사를 통과시키지 않습니다. `valid: true`는 형식 검증 결과이므로, `activePlaceMenuEntryCount + activeBrandMenuEntryCount`가 0보다 큰지도 확인해야 합니다. 일부 브랜드가 보류 중이면 활성 범위만 별도로 조회·카드 매핑을 검사하며 모든 브랜드 활성화를 강제하지 않습니다.
+
+검증한 원본은 새 버전 디렉터리에 보관하고 기존 파일을 덮어쓰지 않습니다. 파일은 컨테이너 UID 10001이 읽을 수 있도록 `root:root / 0444`로 둡니다. 경로는 파일을 정확히 가리켜야 하며, 없을 때 빈 디렉터리를 자동 생성하지 않도록 `create_host_path: false`를 사용합니다. 검수 중이거나 만료된 항목은 삭제·변경하지 않고 기존 엄격 필터에서 제외합니다.
+
+```bash
+# 실제 검증한 새 버전 디렉터리와 현재 서버 주소로 바꿉니다. 아래 파일은 별도로 전달해야 합니다.
+export MORROW_MENU_CATALOG_FILE=/opt/morrow/catalogs/실제_버전_ID/official-menu-catalog.json
+export SITE_ADDRESS=실제_서버_공인_IPv4
+docker compose -f deploy/compose.yaml -f deploy/compose.caddy-ip.yaml -f deploy/compose.apis.yaml -f deploy/compose.catalog.yaml up -d --no-deps --no-build --pull never --wait --wait-timeout 180 app
+```
+
+위 명령은 이미 외부 API를 연결한 공인 IP 구성의 예시입니다. 도메인 구성은 IP overlay만 제외하고, API를 사용하지 않는 구성은 API overlay만 제외합니다. 카탈로그 overlay 자체는 외부 AI·Google 호출을 켜지 않습니다. `APP_DINING_OFFICIALMENUCATALOG_CATALOGPATH`와 `APP_DINING_OFFICIALMENUCATALOG_DEVELOPMENTPREVIEWENABLED=false`는 Spring 설정 이름의 하이픈을 제거한 환경 변수입니다. cloud에서 개발용 미리보기는 사용하지 않습니다.
+
+서버는 시작할 때 카탈로그를 스냅샷으로 읽으므로 새 버전 연결 뒤 앱 컨테이너만 다시 생성해야 합니다. DB·Caddy 재시작, 초기화 명령, schema 변경, APK 재빌드는 필요하지 않습니다. 컨테이너 안의 파일 해시·읽기 권한·엄격 카탈로그 조회와 `/healthz`를 확인하고, 실제 AI·주변 검색 검증은 별도 동의를 받은 경우에만 수행하세요. 연결 후에도 만료된 항목은 조회에서 제외됩니다.
+
+이후 업데이트에도 같은 파일 조합과 `MORROW_MENU_CATALOG_FILE`을 유지합니다. 되돌릴 때는 보관한 이전 승인본의 경로로 바꾸거나 카탈로그 overlay를 제외한 뒤 앱만 다시 생성합니다. 만료 필터는 되돌리기에서도 유지되며 DB 볼륨·키·기록을 삭제하지 않습니다.
+
+`python3 -B -m unittest discover -s deploy/tests -p test_compose_catalog.py -v`는 새 임시 가상 JSON·secret만 사용해 Compose 설정을 검사합니다. 실제 카탈로그·키·DB·AWS·외부 API를 읽거나 연결하지 않으며 컨테이너를 실행하지 않습니다.
+
+### CloudShell에서 처음 연결할 때
+
+이미 IP HTTPS·외부 API overlay로 실행 중인 서버에는 `scripts/deploy-menu-catalog.py`를 사용할 수 있습니다. 이 도구는 CloudShell의 기존 SSM 권한으로 **검수된 사실정보 JSON과 고정된 읽기 전용 설정만** 전달합니다. 자료·키·사진·건강 기록을 섞지 마세요. SSM은 명령 입력을 보관하므로 비밀 파일 전송용으로 사용하면 안 됩니다. 로컬 Chrome 로그인만으로는 이 도구가 AWS에 연결되지 않습니다.
+
+검증한 원본 JSON, 해당 파일의 SHA-256, `compose.catalog.yaml`, 도구를 CloudShell에 준비한 후 아래 자리표시자를 실제 값으로 바꿉니다. 파일이 바뀌면 다시 검수하고 해시를 확인해야 합니다.
+
+```bash
+python3 deploy-menu-catalog.py \
+  --catalog official-menu-catalog.json \
+  --sha256 실제_검증한_SHA256 \
+  --overlay-file compose.catalog.yaml \
+  --instance-id 실제_인스턴스_ID \
+  --region ap-southeast-2 \
+  --compose-directory /opt/morrow/incoming/실제_32자리_ID/source \
+  --confirm-preserve-data
+```
+
+도구는 기존 Compose 파일 세 개의 순서·실행 이미지가 예상과 같은지 확인하고, 새 디렉터리에 원본을 보관합니다. 실행 중인 이미지의 Java 검사기를 네트워크 없이 실행해 현재 날짜와 활성 메뉴를 검증한 뒤 앱만 재생성합니다. 빌드·이미지 다운로드·DB 초기화·키 변경은 하지 않습니다. 읽기 전용 마운트·설정 파일 조합·`/healthz` 확인에 실패하면 원래 앱 설정으로 되돌리기를 시도합니다. 완료 출력은 해시·검사 건수·파일 경로이며 식당 검색이나 외부 AI 요청은 수행하지 않습니다.
+
+**첫 연결 전용**이라 이미 다른 카탈로그나 추가 overlay를 쓰는 서버에서는 중단합니다. 실패 후에는 현재 앱 상태를 확인하고 재시도하세요. 성공한 경우 출력의 `overlayFile`을 이후 업데이트의 네 번째 Compose 파일로 계속 사용합니다. 이 파일에는 실제 카탈로그 경로가 고정되어 있으므로 별도 경로 환경 변수가 필요하지 않습니다. 이전 파일은 삭제하지 않습니다. 오프라인 회귀 검사는 `python3 -B -m unittest discover -s deploy/tests -p test_deploy_menu_catalog.py -v`로 실행합니다. 이 검사는 모의 SSM·Docker만 사용하며 실제 적용 성공을 뜻하지 않습니다.
+
 ## 업데이트·중지·백업
 
 같은 Compose 프로젝트 `morrow`와 볼륨을 유지한 채 새 이미지만 적용합니다. 최초 초기화는 다시 하지 않습니다. **2GB 서버에서는 실행 중 빌드를 겹치지 않도록 먼저 중지합니다. 업데이트 동안 서비스 중단이 발생합니다.** 중단이 어려우면 다른 환경에서 이미지를 빌드·검증해 전달하는 방식을 사용하세요.

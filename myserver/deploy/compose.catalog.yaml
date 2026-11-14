@@ -1,0 +1,14 @@
+# Explicit opt-in: mount one reviewed facts catalog, never an import/DB directory.
+services:
+  app:
+    environment:
+      # ConfigurationProperties environment names remove hyphens within each segment.
+      APP_DINING_OFFICIALMENUCATALOG_CATALOGPATH: /opt/morrow/catalog.json
+      APP_DINING_OFFICIALMENUCATALOG_DEVELOPMENTPREVIEWENABLED: "false"
+    volumes:
+      - type: bind
+        source: ${MORROW_MENU_CATALOG_FILE:?Set MORROW_MENU_CATALOG_FILE to the validated catalog JSON file}
+        target: /opt/morrow/catalog.json
+        read_only: true
+        bind:
+          create_host_path: false

@@ -25,14 +25,16 @@ src/main/resources/data/food-catalog-review-v1.json
 src/main/resources/data/food-identities-review-v1.json src/main/resources/data/food-identities-v1.json
 src/main/resources/prompts/ai-food-vision-system.txt src/main/resources/prompts/ai-health-chat-system.txt
 src/main/resources/prompts/ai-health-feedback-system.txt
-deploy/README.md deploy/Caddyfile deploy/Caddyfile.ip deploy/compose.yaml deploy/compose.caddy-ip.yaml deploy/compose.apis.yaml
+deploy/README.md deploy/Caddyfile deploy/Caddyfile.ip deploy/compose.yaml deploy/compose.caddy-ip.yaml deploy/compose.apis.yaml deploy/compose.catalog.yaml
 deploy/aws/README.md deploy/aws/ec2-dev.yaml deploy/scripts/entrypoint.sh
 deploy/scripts/EmptyDatabaseBootstrap.java deploy/scripts/init-secrets.sh
 deploy/scripts/install-docker-plugins.sh
 deploy/scripts/bootstrap-empty-db.sh deploy/scripts/transfer-bundle.py
 deploy/scripts/api-secret-envelope.py
+deploy/scripts/deploy-menu-catalog.py
 deploy/tests/DockerContextAllowlistTest.java deploy/tests/test_transfer_bundle.py
 deploy/tests/test_compose_apis.py deploy/tests/test_api_secret_envelope.py
+deploy/tests/test_compose_catalog.py deploy/tests/test_deploy_menu_catalog.py
 import/data/food-master-v1.csv import/data/exercise-master-v1.csv""".split())
 REQUIRED = frozenset(("Dockerfile", ".dockerignore", "build.gradle", "settings.gradle", "gradlew",
                       "import/data/food-master-v1.csv", "import/data/exercise-master-v1.csv"))
