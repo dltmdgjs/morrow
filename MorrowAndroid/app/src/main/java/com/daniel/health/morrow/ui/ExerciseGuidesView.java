@@ -41,7 +41,6 @@ public final class ExerciseGuidesView extends LinearLayout {
         setPadding(0, dp(context, 16), 0, 0);
         TextView heading = text(context, "운동 자세 참고", 13, BLUE, true);
         ViewCompat.setAccessibilityHeading(heading, true); addView(heading);
-        add(this, text(context, "공식 영상에서 동작을 확인해 보세요.", 12, MUTED, false), 5);
         for (int i = 0; i < guides.exercises.size(); i++) card(context, guides.exercises.get(i), i, playerFactory);
         TextView caution = text(context, "통증이 있으면 중단하고 전문가와 상담하세요.", 11, MUTED, false);
         add(this, caution, 10);

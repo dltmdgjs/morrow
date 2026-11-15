@@ -147,7 +147,8 @@ public final class PersonalDiningLayoutTest {
             assertReadable(withText(COMPLETE_MENU));
             assertReadable(withText("열량 570 kcal"));
             assertReadable(withText("탄수화물 70 g · 단백질 35 g · 지방 16.7 g"));
-            assertReadable(withText("정보 확인 " + today));
+            assertNoShownMatch(withText("정보 확인 " + today));
+            assertNoShownMatch(withText("출처에 기재된 영양 정보"));
             navigateCard("다음 식당", "2 / 2");
             assertReadable(withText(PARTIAL_MENU));
             assertReadable(withText("일부 영양 정보만 확인"));
@@ -160,6 +161,8 @@ public final class PersonalDiningLayoutTest {
                     .perform(scrollTo(), revealPhysicalTarget(), click());
             onView(withText("외부 메뉴 정보 열기")).inRoot(isDialog()).check(matches(isDisplayed()));
             onView(withText(containsString("menu.example.invalid"))).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText(containsString(COMPLETE_MENU + " · 정보 확인 " + today)))
+                    .inRoot(isDialog()).check(matches(isDisplayed()));
             // Never follow the fixture URL, even though it is deliberately non-resolving.
             onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click());
             Matcher<View> details = allOf(withText("추천 기준과 한계"), isClickable());

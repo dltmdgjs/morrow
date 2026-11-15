@@ -79,6 +79,7 @@ public final class ExerciseGuideLayoutTest {
                 assertNotNull(player); assertNull("No autoplay or preload on rendering", player.getPlayer());
                 assertEquals(0, nativeMedia.createdCount());
             });
+            onView(withText("공식 영상에서 동작을 확인해 보세요.")).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
             onView(withText(TITLE)).check(matches(isDisplayed()));
             onView(withText("스쿼트 기본 자세")).perform(scrollTo()).check(matches(isDisplayed()));
             onView(withText("운동 부위 · 하체")).perform(scrollTo()).check(matches(isDisplayed()));

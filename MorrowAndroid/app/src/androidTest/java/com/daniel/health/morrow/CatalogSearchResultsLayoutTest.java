@@ -345,13 +345,13 @@ public final class CatalogSearchResultsLayoutTest {
                     LinearLayout cell = f.results.findViewWithTag(PREFIX + "-result-" + i); assertNotNull(cell);
                     assertTrue("Exercise rows retain at least a 58dp touch target", cell.getHeight() >= DesignUi.dp(cell.getContext(), 58));
                     assertTrue(cell.isEnabled()); assertTrue(cell.isClickable()); assertTrue(cell.isFocusable());
-                    assertEquals(EXERCISE_NAME + "\nMET 4.75 · 선택", cell.getContentDescription());
+                    assertEquals(EXERCISE_NAME + " · 선택", cell.getContentDescription());
                     LinearLayout copy = (LinearLayout) cell.getChildAt(0);
-                    TextView name = (TextView) copy.getChildAt(0), details = (TextView) copy.getChildAt(1);
+                    assertEquals("Exercise results show the name without technical MET metadata", 1, copy.getChildCount());
+                    TextView name = (TextView) copy.getChildAt(0);
                     assertEquals(EXERCISE_NAME, name.getText().toString());
-                    assertEquals("MET 4.75", details.getText().toString());
                     assertTrue("Long exercise names wrap instead of truncating", name.getLineCount() > 1);
-                    assertTextFits(name); assertTextFits(details);
+                    assertTextFits(name);
                     assertTrue("Exercise text and selection arrow must not overlap", copy.getRight() <= cell.getChildAt(1).getLeft());
                     assertEquals(fontScale, name.getResources().getConfiguration().fontScale, .001f);
                 }

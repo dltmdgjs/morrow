@@ -92,7 +92,7 @@ public final class ApiError {
 
     static ApiError network(boolean cancelled) {
         return new ApiError(0, cancelled ? "CANCELLED" : "NETWORK_ERROR", cancelled
-                ? "요청을 취소했어요." : "서버에 연결하지 못했어요. 연결과 서버 주소를 확인해 주세요.");
+                ? "요청을 취소했어요." : "인터넷 연결을 확인하고 다시 시도해주세요.");
     }
 
     static ApiError unauthorized() {

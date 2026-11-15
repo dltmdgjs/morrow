@@ -34,10 +34,14 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import static androidx.test.espresso.Espresso.onView;
+import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
+import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
+import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
+import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.*;
 
@@ -74,6 +78,27 @@ public final class FoodNutritionPreviewLayoutTest {
                 assertNoStockProgressBar(card);
             });
             captureIfRequested("food-nutrition-320dp-synthetic.png");
+        }
+    }
+
+    @Test public void calculationBasisOnlyAppearsOnRequestAndDoesNotChangeNutrition() {
+        String explanation = "탄단지 목표는 하루 앱 목표 칼로리의 50·20·30% 기준";
+        try (Fixture fixture = new Fixture(1f)) {
+            fixture.update(catalogPreview("150", food("400"), member()));
+            onView(withText(explanation)).check(doesNotExist());
+            fixture.host.onActivity(activity -> {
+                TextView basis = fixture.card.findViewWithTag(FoodNutritionCard.PLAN_TAG);
+                assertEquals("계산 기준", basis.getText().toString());
+                assertTrue(basis.isClickable()); assertTrue(basis.isFocusable());
+            });
+            onView(withTagValue(is((Object) FoodNutritionCard.PLAN_TAG))).perform(click());
+            onView(withText(explanation)).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText("닫기")).inRoot(isDialog()).perform(click());
+            fixture.host.onActivity(activity -> {
+                assertEquals("600 kcal", amount(fixture.card, "calories").getText().toString());
+                assertEquals("하루 목표 2000 kcal · 목표 대비 30%", comparison(fixture.card, "calories").getText().toString());
+                assertEquals("하루 목표 66.7 g · 목표 대비 22.5%", comparison(fixture.card, "fat").getText().toString());
+            });
         }
     }
 

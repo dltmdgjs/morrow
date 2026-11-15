@@ -154,6 +154,9 @@ public final class MenuNutritionDetailsLayoutTest {
                 List.of(), List.of(BANNER), List.of("분량과 영양정보가 미공개이므로 메뉴명만 참고해요."), EVIDENCE))) {
             fixture.check(() -> {
                 for (String key : KEYS) assertNull(fixture.find("menu-detail-gauge-" + key));
+                assertNull(fixture.find("menu-detail-confirmed-info"));
+                assertEquals(SUMMARY, text(fixture, "menu-detail-summary"));
+                assertEquals(EVIDENCE, text(fixture, "menu-detail-evidence-body"));
                 assertAllTextFits(fixture.body());
             });
         }

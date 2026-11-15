@@ -108,6 +108,42 @@ CA 약관 확인은 기본 도메인 구성에서도 최초 실행 전에 필요
 
 로그를 공유할 때는 먼저 개인정보·토큰·키 포함 여부를 확인하세요. `docker compose config`는 파일 경로와 일반 환경 설정만 보여주지만, secret 파일 자체를 출력하거나 컨테이너 환경에 비밀 값을 직접 넣지 마세요.
 
+## 선택: 외부 API 연결
+
+기본 구성의 외부 기능은 꺼져 있습니다. 사용을 승인한 키를 서버의 아래 파일에 **별도로 안전하게 전달한 뒤** `compose.apis.yaml`을 추가합니다. 키를 Git·이미지·`.env`·Compose 환경 변수·SSM 명령문에 넣거나 화면에 출력하지 마세요.
+
+| 서버 파일 | 연결 기능 |
+| --- | --- |
+| `/opt/morrow/secrets/OPENAI_API_KEY` | 코치·사진 분석·맞춤 식당/메뉴 추천 |
+| `/opt/morrow/secrets/GOOGLE_PLACES_API_KEY` | 주변 식당 검색·식당 사진 |
+| `/opt/morrow/secrets/KSPO_API_KEY` | 공공 운동 영상·자세 안내. 발급한 **Decoding 원본 키** 사용 |
+
+세 파일은 앱 UID/GID `10001:10001`, 권한 `0400`으로 두고 상위 secrets 디렉터리는 `root:root / 0700`을 유지합니다. 기존 `DB_PASSWORD`·`JWT_SECRET`·`MYSQL_ROOT_PASSWORD`는 바꾸지 않으며 최초 초기화·비밀 생성 명령도 다시 실행하지 않습니다. 파일 기반 secret을 기존 `configtree:/run/secrets/`에서 읽으므로 설정을 출력해도 키 값은 나오지 않습니다.
+
+`deploy/scripts/api-secret-envelope.py`는 명시한 IntelliJ 실행 설정에서 이 세 키만 골라 CMS AES-256-GCM 암호문을 만듭니다. 서버에서 일회용 RSA 수신 키·공개 인증서를 먼저 생성하고, 개인키는 서버의 `api-receiver-<임시 식별자>/recipient.key`에 `root:root / 0400`으로 보관합니다. 공개 인증서만 로컬로 가져와 사용하며, 인증서가 의도한 서버에서 전달됐는지 확인하세요. 이 인증서는 전송 암호화용이지 웹 HTTPS 인증서가 아닙니다.
+
+```bash
+# 로컬: 키 값은 메모리와 OpenSSL stdin만 거치며 새 암호문 파일에만 저장합니다.
+python3 -B deploy/scripts/api-secret-envelope.py encrypt --workspace-xml /explicit/path/workspace.xml --certificate /explicit/path/recipient.crt --output /explicit/path/new-api-keys.cms
+# 서버: 암호문·검토한 helper만 전달한 뒤 root로 실행합니다. 기존 파일이 있으면 거절합니다.
+python3 -I deploy/scripts/api-secret-envelope.py install --ciphertext /explicit/path/new-api-keys.cms --sha256 실제_암호문_SHA256 --receiver-key /opt/morrow/incoming/api-receiver-임시식별자/recipient.key
+```
+
+SSM에는 암호문만 전달하고 개인키·평문은 넣지 마세요. 설치 확인 후 자신이 생성한 일회용 수신 키와 암호문만 정리합니다. 실제 API 키 파일이나 기존 DB/JWT 파일은 삭제하지 않습니다. 합성 자료 검사는 `python3 -B -m unittest discover -s deploy/tests -p test_api_secret_envelope.py -v`이며 실제 키나 외부 API를 사용하지 않습니다.
+
+```bash
+# 공인 IP 인증서를 쓰는 경우. 도메인 구성은 compose.caddy-ip.yaml만 제외합니다.
+docker compose -f deploy/compose.yaml -f deploy/compose.caddy-ip.yaml -f deploy/compose.apis.yaml up -d --no-deps --wait app
+```
+
+프로필은 `ai,cloud` 순서이며 마지막 `cloud`가 DB `validate`·가져오기 OFF를 유지합니다. 코치·사진 분석·식당 검색·운동 영상과 Google 로그인을 활성화하지만 **RAG·임베딩·이미지 생성은 켜지 않습니다.** Google 로그인은 기존 공개 웹 클라이언트 ID를 사용합니다. 새 Android 패키지·서명에 맞는 Google OAuth 클라이언트 및 Android 지도 키 제한은 Google Cloud 콘솔에서 별도로 등록해야 합니다. 서버 Places 키에도 필요한 API와 서버 접근 제한을 확인하세요.
+
+기능 활성화와 실제 외부 전송 동의는 별개입니다. 앱에서 건강 기록·사진을 분석하면 OpenAI 요청과 비용이 발생할 수 있으므로 사용자 동의를 유지하며, 검증에서 실제 API 호출을 하려면 별도 승인을 받습니다. 여기의 설정 검사는 앱 실행·외부 호출을 하지 않습니다. 공식 메뉴 JSON 연결은 별도 검수·읽기 전용 배치가 필요하며 이 overlay만으로 메뉴 자료가 추가되지는 않습니다.
+
+커뮤니티 사진은 기존 MySQL blob에 저장되고 분석용 원본 사진은 영속 파일로 저장하지 않아 새 업로드 볼륨이 필요하지 않습니다. API overlay도 앱의 읽기 전용 파일 시스템과 기존 DB 볼륨을 유지합니다. 일상적인 업데이트에도 같은 Compose 파일 조합을 사용하고, 외부 기능을 끌 때는 API overlay를 제외해 앱 컨테이너만 다시 생성합니다. DB 볼륨이나 동의·기록을 삭제하지 마세요.
+
+오프라인 설정 검증은 `python3 -B -m unittest discover -s deploy/tests -p test_compose_apis.py -v`로 실행합니다. 실제 키 파일 대신 새 임시 가상 파일만 사용해 플래그·프로필·secret 경로·DB 보호 설정을 확인하며 컨테이너 시작·DB·외부 API 요청은 하지 않습니다.
+
 ## 업데이트·중지·백업
 
 같은 Compose 프로젝트 `morrow`와 볼륨을 유지한 채 새 이미지만 적용합니다. 최초 초기화는 다시 하지 않습니다. **2GB 서버에서는 실행 중 빌드를 겹치지 않도록 먼저 중지합니다. 업데이트 동안 서비스 중단이 발생합니다.** 중단이 어려우면 다른 환경에서 이미지를 빌드·검증해 전달하는 방식을 사용하세요.

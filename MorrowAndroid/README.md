@@ -50,6 +50,7 @@ Gradle 데몬 JVM 기준은 [gradle-daemon-jvm.properties](gradle/gradle-daemon-
 | 변형 | 용도·API 주소 |
 | --- | --- |
 | `debug` | 개발용 본 앱, 기본 `http://10.0.2.2:8080/` |
+| `cloud` | AWS 실기기 테스트용 별도 패키지 `.cloud`, 명시한 HTTPS 주소만 사용 |
 | `e2e` | 별도 앱 패키지, 고정 `http://10.0.2.2:18090/`, 지도·Google 로그인 비활성 |
 | `release` | 실제 HTTPS API 주소·배포 서명 필요 |
 
@@ -60,6 +61,27 @@ Gradle 데몬 JVM 기준은 [gradle-daemon-jvm.properties](gradle/gradle-daemon-
 ```
 
 HTTP 허용은 개발 변형의 설정 범위에 한정합니다. 인증서 검증을 끄는 우회 구현은 사용하지 않습니다. release 기본 주소는 유효하지 않은 안전한 기본값이며, 저장소에는 배포용 서명 설정이 없습니다.
+
+### AWS 실기기 테스트 APK
+
+기존 본 앱을 덮어쓰지 않는 `morrow · AWS 테스트` 앱을 만듭니다. API 주소는 빌드할 때 명시하며, HTTPS·443 포트·서버 루트 주소만 허용합니다. 아래 주소는 문서용 예시이므로 실제 서버 주소로 바꿉니다.
+
+```bash
+./gradlew :app:verifyCloudBuildConfiguration
+./gradlew :app:assembleCloud -PmorrowCloudApiBaseUrl=https://your-server.example/
+```
+
+결과는 `app/build/outputs/apk/cloud/app-cloud.apk`입니다. 개발용 서명으로 서명하며 Play 배포용 릴리스가 아닙니다. Android 8.0(API 26) 이상 기기에 설치할 수 있습니다.
+
+```bash
+adb install -r app/build/outputs/apk/cloud/app-cloud.apk
+```
+
+`.cloud`는 기존 앱과 패키지·로컬 저장소가 달라 기존 로그인·동의·사진·기록을 읽거나 지우지 않습니다. AWS에는 별도의 테스트 계정으로 로그인하며, 로컬 계정이 자동으로 복사되지는 않습니다. 같은 AWS 테스트 APK를 업데이트할 때는 같은 개발 서명을 유지하고 `-r`로 덮어 설치합니다. 기존 앱이나 AWS 테스트 앱을 제거하거나 데이터를 초기화할 필요가 없습니다.
+
+맞춤 식당 추천 화면은 cloud 변형에서 활성화되지만, 실제 결과에는 서버의 외부 API 설정과 사용자 동의가 필요합니다. 지도 키에는 **`com.daniel.health.morrow.cloud`와 이 APK 서명의 SHA-1**을 추가하고, Google 로그인에도 해당 패키지·서명에 맞는 Android OAuth 클라이언트를 등록해야 합니다. 기존 앱의 허용 항목은 제거하지 않습니다. OpenAI·Places·운동 영상 API 키를 APK에 넣지 않습니다.
+
+서버를 중지했다가 시작해 공인 IP가 바뀌면 유효한 새 HTTPS 주소로 APK를 다시 빌드합니다. 인증서 경고를 무시하거나 HTTP로 바꾸는 방식으로 우회하지 않습니다.
 
 ### 선택 기능과 키
 

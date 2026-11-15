@@ -260,8 +260,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
                 add(page, text(this, state.result.attribution, 12, MUTED, false), 10);
         }
         if (!BuildConfig.MAPS_CONFIGURED) {
-            add(page, text(this, "Google 지도 설정이 필요합니다", 17, INK, true), 24);
-            add(page, text(this, "개발자 설정 후 앱 안 지도를 사용할 수 있습니다. 지금은 아래 버튼으로 외부 Google Maps에서 검색할 수 있습니다.", 13, MUTED, false), 10);
+            add(page, text(this, "지도를 표시할 수 없어요. Google Maps에서 확인해주세요.", 13, MUTED, false), 24);
         }
         if (!state.externalError.isEmpty()) add(page, text(this, state.externalError, 13, BLUE, false), 16);
         add(page, button(this, "Google Maps에서 주변 식당 검색", false, () -> openMaps(MapLinks.nearbySearch())), 18);
@@ -801,7 +800,7 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
     private void renderPersonalization(LinearLayout page) {
         if (state.result.mealGuidance.ready() || "COMPARED".equals(state.result.menuPersonalization.status)) return;
         if (state.legacyFallback) {
-            add(page, text(this, "서버 업데이트 후 기록 기반 추천을 이용할 수 있어요. 지금은 가까운 식당 목록만 표시합니다.", 13, BLUE, false), 16);
+            add(page, text(this, "맞춤 추천을 사용할 수 없어 일반 검색 결과를 보여드려요.", 13, BLUE, false), 16);
             return;
         }
         Personalization info = state.result.personalization;
@@ -919,11 +918,6 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         LinearLayout item = column(this); item.setPadding(dp(this, 12), dp(this, 12), dp(this, 12), dp(this, 12));
         item.setBackground(round(this, BG, 14, 0));
         item.addView(text(this, menu.name, 15, INK, true));
-        if (menu.publicFactsOnly()) {
-            TextView facts = text(this, "공개 메뉴 정보", 11, MUTED, false);
-            facts.setTag("menu-public-facts");
-            add(item, facts, 5);
-        }
         LinearLayout annotation = column(this);
         annotation.setTag("menu-comparison-annotations");
         item.addView(annotation);
@@ -939,7 +933,8 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         add(item, text(this, "UNKNOWN".equals(menu.portionStatus) ? "분량 미공개" : menu.portion, 12, MUTED, false), 5);
         if (menu.hasPublishedNutrition()) {
-            add(item, text(this, menu.nutritionLabel(), 11, menu.developmentPreview ? MUTED : BLUE, !menu.developmentPreview), 8);
+            if (menu.developmentPreview || !"SOURCE_REPORTED".equals(menu.nutritionStatus) || !menu.completeNutrition())
+                add(item, text(this, menu.nutritionLabel(), 11, menu.developmentPreview ? MUTED : BLUE, !menu.developmentPreview), 8);
             add(item, text(this, "열량 " + known(menu.calories, " kcal"), 15, INK, true), 8);
             add(item, text(this, "탄수화물 " + known(menu.carbohydrate, " g") + " · 단백질 " + known(menu.protein, " g")
                     + " · 지방 " + known(menu.fat, " g"), 12, MUTED, false), 6);
@@ -948,8 +943,6 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
             missingNutrition.setTag("menu-nutrition-unpublished"); add(item, missingNutrition, 8);
         }
         for (String reason : menu.reasons) add(item, text(this, reason, 12, INK, false), 8);
-        String checked = dateLabel(menu.checkedAt);
-        if (!checked.isEmpty()) add(item, text(this, "정보 확인 " + checked, 11, MUTED, false), 8);
         return item;
     }
 
@@ -967,19 +960,19 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         }
         LinearLayout footer = row(this); footer.setBaselineAligned(false);
         footer.setTag("restaurant-menu-sources-footer");
-        if (!sources.menu.isEmpty()) addSourceAction(footer, "메뉴 출처 보기", "restaurant-menu-source-menu", sources.menu, false);
-        if (!sources.nutrition.isEmpty()) addSourceAction(footer, "영양 정보 출처 보기", "restaurant-menu-source-nutrition", sources.nutrition, true);
+        if (!sources.menu.isEmpty()) addSourceAction(footer, "메뉴 출처 보기", "restaurant-menu-source-menu", sources.menu, menus, false);
+        if (!sources.nutrition.isEmpty()) addSourceAction(footer, "영양 정보 출처 보기", "restaurant-menu-source-nutrition", sources.nutrition, menus, true);
         add(card, footer, 12);
     }
 
     private void addSourceAction(LinearLayout footer, String label, String tag,
-            List<RestaurantMenuSources.Source> sources, boolean nutrition) {
+            List<RestaurantMenuSources.Source> sources, List<Menu> menus, boolean nutrition) {
         ActionButton action = button(this, label, false, () -> {
-            if (sources.size() == 1) { confirmMenuSource(sources.get(0).url); return; }
+            if (sources.size() == 1) { confirmMenuSource(sources.get(0).url, menus, nutrition); return; }
             String[] labels = new String[sources.size()];
             for (int index = 0; index < sources.size(); index++) labels[index] = sources.get(index).label();
             ChoiceSheet.show(this, nutrition ? "영양 정보 출처 선택" : "메뉴 출처 선택", null, labels, -1,
-                    index -> { if (index >= 0 && index < sources.size()) confirmMenuSource(sources.get(index).url); });
+                    index -> { if (index >= 0 && index < sources.size()) confirmMenuSource(sources.get(index).url, menus, nutrition); });
         });
         action.setTag(tag); action.setContentDescription(label);
         action.setTextSize(12); action.setPadding(dp(this, 10), dp(this, 10), dp(this, 10), dp(this, 10));
@@ -990,16 +983,31 @@ public final class NearbyRestaurantsActivity extends AppCompatActivity {
         footer.addView(action, params);
     }
 
-    private void confirmMenuSource(String candidate) {
+    private void confirmMenuSource(String candidate, List<Menu> menus, boolean nutrition) {
         String safe = MenuSourceLinks.safeUrl(candidate);
         if (safe == null) return;
+        String checked = menuSourceCheckedInformation(safe, menus, nutrition);
         ConfirmSheet.show(this, "외부 메뉴 정보 열기", MenuSourceLinks.host(safe)
-                + "의 웹페이지를 브라우저에서 엽니다. 정보와 실제 판매 메뉴가 다를 수 있어요.", "웹페이지 열기", "취소", false, () -> {
+                + "의 웹페이지를 브라우저에서 엽니다. 정보와 실제 판매 메뉴가 다를 수 있어요."
+                + (checked.isEmpty() ? "" : "\n\n" + checked), "웹페이지 열기", "취소", false, () -> {
             try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(safe)).addCategory(Intent.CATEGORY_BROWSABLE)); }
             catch (ActivityNotFoundException | SecurityException unavailable) {
                 state.externalError = "메뉴 출처를 열 수 없어요. 웹 브라우저가 설치되어 있는지 확인해 주세요."; render();
             }
         });
+    }
+
+    /** The source disclosure retains each displayed menu's original verification date. */
+    static String menuSourceCheckedInformation(String candidate, List<Menu> menus, boolean nutrition) {
+        String safe = MenuSourceLinks.safeUrl(candidate);
+        if (safe == null || menus == null) return "";
+        Set<String> checked = new LinkedHashSet<>();
+        for (Menu menu : menus) {
+            if (menu == null || !safe.equals(nutrition ? menu.nutritionSourceUrl : menu.sourceUrl)) continue;
+            String date = dateLabel(menu.checkedAt);
+            if (!date.isEmpty()) checked.add(menu.name + " · 정보 확인 " + date);
+        }
+        return String.join("\n", checked);
     }
 
     private static boolean finitePositive(double value) { return Double.isFinite(value) && value > 0; }

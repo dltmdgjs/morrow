@@ -462,7 +462,7 @@ public final class MenuComparisonLayoutTest {
         }
     }
 
-    @Test public void publicFactsShowCompactLabelAndSeparateAiReasonsWithoutSourceProseOrMenuPhotos() {
+    @Test public void publicFactsShowSeparateAiReasonsWithoutRedundantLabelsSourceProseOrMenuPhotos() {
         JsonObject data = fixture(false, true);
         for (com.google.gson.JsonElement item : data.getAsJsonArray("restaurants")) {
             JsonObject menu = item.getAsJsonObject().getAsJsonArray("recommendedMenus").get(0).getAsJsonObject();
@@ -484,8 +484,9 @@ public final class MenuComparisonLayoutTest {
         try (ActivityScenario<NearbyRestaurantsActivity> host = show(data)) {
             host.onActivity(activity -> {
                 assertEquals("COMPARED", state(activity).result.menuPersonalization.status);
-                assertNotNull(findTag(activity.getWindow().getDecorView(), "menu-public-facts"));
-                assertNotNull(findText(activity.getWindow().getDecorView(), "공개 메뉴 정보"));
+                assertNull(findTag(activity.getWindow().getDecorView(), "menu-public-facts"));
+                assertNull(findText(activity.getWindow().getDecorView(), "공개 메뉴 정보"));
+                assertNull(findText(activity.getWindow().getDecorView(), "출처에 기재된 영양 정보"));
                 assertNotNull(findText(activity.getWindow().getDecorView(), "내 기록을 참고한 별도의 검증용 비교 근거"));
                 assertNotNull(findText(activity.getWindow().getDecorView(), "열량 450.5 kcal"));
                 assertNotNull(findText(activity.getWindow().getDecorView(), "메뉴 출처 보기"));
