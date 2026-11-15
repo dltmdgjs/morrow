@@ -1,0 +1,14 @@
+{
+	admin off
+}
+
+# A real domain with DNS pointing at this host is required. Do not substitute
+# an IP address or disable certificate validation in the Android application.
+https://{$SITE_ADDRESS} {
+	encode zstd gzip
+	header -Server
+	reverse_proxy app:8080 {
+		# Send streaming coach responses without waiting for a proxy buffer.
+		flush_interval -1
+	}
+}

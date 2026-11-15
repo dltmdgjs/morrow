@@ -1,0 +1,152 @@
+name: morrow
+
+x-logging: &bounded-logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-app: &app
+  image: morrow-server:local
+  build:
+    context: ..
+    dockerfile: Dockerfile
+  environment: &app-environment
+    SPRING_PROFILES_ACTIVE: cloud
+    SPRING_CONFIG_IMPORT: configtree:/run/secrets/
+    DB_URL: jdbc:mysql://db:3306/morrow?sslMode=PREFERRED&serverTimezone=Asia/Seoul&characterEncoding=UTF-8&connectTimeout=5000&socketTimeout=5000
+    DB_USERNAME: morrow
+    PORT: "8080"
+    SPRING_JPA_HIBERNATE_DDL_AUTO: validate
+    FOOD_MASTER_IMPORT_ENABLED: "false"
+    EXERCISE_MASTER_IMPORT_ENABLED: "false"
+    SPRING_AI_MODEL_CHAT: none
+    SPRING_AI_CHAT_CLIENT_ENABLED: "false"
+    SPRING_AI_MODEL_EMBEDDING: none
+    SPRING_AI_MODEL_IMAGE: none
+    SPRING_AI_MODEL_AUDIO_SPEECH: none
+    SPRING_AI_MODEL_AUDIO_TRANSCRIPTION: none
+    SPRING_AI_MODEL_MODERATION: none
+    APP_AI_DINING_ENABLED: "false"
+    APP_AI_DINING_GUIDANCE_ENABLED: "false"
+    APP_AI_DINING_RECORD_MENU_ENABLED: "false"
+    APP_PLACES_ENABLED: "false"
+    APP_EXERCISE_GUIDES_ENABLED: "false"
+    APP_KNOWLEDGE_ENABLED: "false"
+    APP_KNOWLEDGE_ARCHIVE_ENABLED: "false"
+    GOOGLE_AUTH_ENABLED: "false"
+  secrets:
+    - DB_PASSWORD
+    - JWT_SECRET
+  read_only: true
+  tmpfs:
+    - /tmp:size=128m,mode=1777
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 768m
+  cpus: 1.0
+  logging: *bounded-logging
+  networks: [database, web]
+
+services:
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: morrow
+      MYSQL_USER: morrow
+      MYSQL_ROOT_HOST: localhost
+      MYSQL_PASSWORD_FILE: /run/secrets/DB_PASSWORD
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/MYSQL_ROOT_PASSWORD
+    secrets:
+      - DB_PASSWORD
+      - MYSQL_ROOT_PASSWORD
+    command:
+      - --innodb-buffer-pool-size=128M
+      - --max-connections=30
+      - --performance-schema=OFF
+    volumes:
+      - mysql-data:/var/lib/mysql
+    networks: [database]
+    mem_limit: 700m
+    cpus: 1.0
+    healthcheck:
+      # Liveness only; application /healthz separately checks authenticated JDBC.
+      test: [CMD, mysqladmin, ping, --host=127.0.0.1, --silent]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+    logging: *bounded-logging
+
+  app:
+    <<: *app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, --max-time, "4", http://127.0.0.1:8080/healthz]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?Set SITE_ADDRESS to your public hostname or IPv4, without scheme or path}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    networks: [web]
+    mem_limit: 128m
+    security_opt: [no-new-privileges:true]
+    logging: *bounded-logging
+
+  bootstrap:
+    <<: *app
+    profiles: [bootstrap]
+    restart: "no"
+    command: [bootstrap-empty-db]
+    environment:
+      <<: *app-environment
+      MORROW_BOOTSTRAP_CONFIRM: ${MORROW_BOOTSTRAP_CONFIRM:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - type: bind
+        source: ${MORROW_STATE_DIR:-/opt/morrow}/import
+        target: /opt/morrow/import
+        read_only: true
+        bind:
+          create_host_path: false
+    # Initialization has no public listener and cannot contact outside providers.
+    networks: [database]
+
+secrets:
+  DB_PASSWORD:
+    file: ${MORROW_STATE_DIR:-/opt/morrow}/secrets/DB_PASSWORD
+  JWT_SECRET:
+    file: ${MORROW_STATE_DIR:-/opt/morrow}/secrets/JWT_SECRET
+  MYSQL_ROOT_PASSWORD:
+    file: ${MORROW_STATE_DIR:-/opt/morrow}/secrets/MYSQL_ROOT_PASSWORD
+
+volumes:
+  mysql-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  database:
+    internal: true
+  web:

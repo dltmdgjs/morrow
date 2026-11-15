@@ -1,0 +1,7 @@
+# Explicit opt-in only, after accepting the CA subscriber agreement.
+# SITE_ADDRESS must be the EC2 public IPv4, without scheme, port or path.
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    volumes:
+      - ./Caddyfile.ip:/etc/caddy/Caddyfile:ro
