@@ -154,13 +154,12 @@ public final class ChatPresentationView extends LinearLayout {
             LayoutParams timeParams = new LayoutParams(-2, -2); timeParams.leftMargin = dp(context, 10); line.addView(time, timeParams);
             add(card, line, 8);
         }
-        add(card, text(context, "총 " + minutes + "분 · 오늘의 운동으로 만들까요?", 12, INK, true), 12);
+        add(card, text(context, "총 " + minutes + "분", 12, INK, true), 12);
         if (callback != null) {
             ActionButton action = button(context, "운동 계획 만들기", true, () -> {});
             action.setOnClickListener(ignored -> { if (action.isEnabled()) callback.accept(block); });
             action.setTag("chat-create-workout-plan"); workoutActions.add(action); add(card, action, 10);
         }
-        add(card, text(context, "계획만 저장됩니다. 운동을 마치고 체크하면 기록에 반영돼요.", 10, MUTED, false), 9);
     }
     private void analysis(LinearLayout card, Block block, Consumer<AnalysisOption> callback) {
         for (AnalysisOption option : block.analysisOptions) {

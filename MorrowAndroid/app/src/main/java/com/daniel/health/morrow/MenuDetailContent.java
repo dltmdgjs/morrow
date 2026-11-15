@@ -72,10 +72,8 @@ final class MenuDetailContent {
         } else if ("MENU_NAME".equals(ranking == null ? "" : ranking.comparisonBasis)
                 || "NAME_VARIETY".equals(type) || "PREVIOUS_DAY_VARIETY".equals(type)) {
             notes.add("메뉴명 기준이에요. 영양값·재료·알레르기 안전성은 확인되지 않았어요.");
-        } else if (ranking == null || ranking.explanation == null)
-            notes.add("원래 비교 근거는 ‘자세한 근거’에서 볼 수 있어요.");
-        else if (!automatic) notes.add("수동 비교 설명은 ‘자세한 근거’에서 볼 수 있어요.");
-        else notes.add("분량·목표·기록이 확인되지 않아 수치 비교를 생략했어요.");
+        } else if (automatic && ranking != null && ranking.explanation != null)
+            notes.add("분량·목표·기록이 확인되지 않아 수치 비교를 생략했어요.");
         if (previous && sameSnapshot && linked && activity)
             notes.add("어제 섭취량은 오늘 합계와 별개예요. 운동 소모량은 추가 섭취 허용량이 아니에요.");
         else if (previous && sameSnapshot && linked) notes.add("어제 섭취량은 오늘 합계와 별개예요.");

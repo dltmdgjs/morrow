@@ -62,6 +62,7 @@ import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.Assert.*;
 
 /** Actual coach UI with only synthetic memory and loopback responses. Never touches user records. */
@@ -104,7 +105,10 @@ public final class WorkoutPlanJourneyTest {
     }
 
     @Test public void decliningCreationDoesNotCreateAPlanOrAnExerciseRecord() {
-        openRecommendation(); clickCreate(); onView(withText("나중에")).perform(click());
+        openRecommendation(); clickCreate();
+        onView(withText(containsString("오늘의 운동에 추가돼요. 완료 체크하면 계획 시간으로 기록돼요.")))
+                .inRoot(isDialog()).check((view, missing) -> { if (missing != null) throw missing; });
+        onView(withText("나중에")).perform(click());
         assertEquals(0, workouts.creates.get()); assertEquals(0, workouts.completes.get());
         scenario.onActivity(activity -> assertTrue(state(activity).workoutPlans.plans.isEmpty())); assertNoOtherWrites();
     }
@@ -374,6 +378,8 @@ public final class WorkoutPlanJourneyTest {
             checkbox.performClick(); assertEquals(1, checks.get()); capture(card, "workout-checklist-large-font-synthetic.png");
             ChatPresentationView proposal = new ChatPresentationView(context, ChatPresentation.parse(workouts.presentation()), null, null, block -> { });
             measure(proposal, context); assertFits(proposal); assertNotNull(proposal.findViewWithTag("chat-create-workout-plan"));
+            assertFalse(allText(proposal).contains("오늘의 운동으로 만들까요?"));
+            assertFalse(allText(proposal).contains("계획만 저장됩니다."));
             capture(proposal, "workout-proposal-large-font-synthetic.png");
         }); assertEquals(0, workouts.completes.get()); assertEquals(0, workouts.creates.get());
     }

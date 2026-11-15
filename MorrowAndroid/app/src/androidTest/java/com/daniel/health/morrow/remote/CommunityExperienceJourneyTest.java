@@ -112,12 +112,15 @@ public final class CommunityExperienceJourneyTest {
     }
 
     @Test public void tenSharedExercisesAreCompactInTheFeedAndCompleteInTheDetail() {
+        fixture.legacyRecordMetadata = true;
         launchFeed(true);
+        assertFalse("The record preview makes the extra connection badge redundant", text().contains("앱 기록 연결"));
         assertTrue(has("community-exercise-301-0")); assertTrue(has("community-exercise-301-1"));
         assertFalse("A long workout must not expand ten rows in the feed", has("community-exercise-301-2"));
         assertTrue(has("community-preview-more-301"));
         tap("community-preview-more-301");
         await(() -> has("community-post-detail") && has("community-exercise-301-9"), "The existing detail still contains every shared exercise");
+        assertFalse("The detail keeps shared records without the redundant connection badge", text().contains("앱 기록 연결"));
         for (int i = 0; i < 10; i++) assertTrue("Shared row " + i, has("community-exercise-301-" + i));
         assertEquals(0, fixture.postWrites.get());
     }
@@ -373,7 +376,7 @@ public final class CommunityExperienceJourneyTest {
                 commentReads = new AtomicInteger(), commentWrites = new AtomicInteger(), imageReads = new AtomicInteger(),
                 retiredSocialRequests = new AtomicInteger(), feedReads = new AtomicInteger(), authorReads = new AtomicInteger(), followWrites = new AtomicInteger(), hiddenReads = new AtomicInteger();
         final byte[] jpeg = syntheticJpeg();
-        volatile boolean failFeed, failDetail, missingDetail, photoAvailable, failImage, legacyGroupMetadata, followed;
+        volatile boolean failFeed, failDetail, missingDetail, photoAvailable, failImage, legacyGroupMetadata, legacyRecordMetadata, followed;
         @Override public MockResponse dispatch(RecordedRequest request) {
             String path = request.getRequestUrl().encodedPath(), method = request.getMethod();
             if (!"Bearer synthetic-access".equals(request.getHeader("Authorization"))) return unexpected();
@@ -423,7 +426,7 @@ public final class CommunityExperienceJourneyTest {
         }
         private MockResponse unexpected() { unexpected.incrementAndGet(); return unavailable(); }
         private JsonObject author() { JsonObject value = obj("{author:{id:8,nickname:'합성 운동 사용자'},postCount:1,followerCount:2,followingCount:0,canFollow:true,following:false,mine:false,blocked:false}"); value.addProperty("following", followed); return value; }
-        private JsonObject feedPost() { JsonObject value = basePost(301, "여러 운동을 공유한 합성 게시글입니다."); value.addProperty("category", "EXERCISE"); value.addProperty("commentCount", 4 + commentWrites.get()); value.addProperty("imageAvailable", photoAvailable); for (int i = 0; i < 10; i++) { JsonObject record = obj("{kind:'EXERCISE',durationMinutes:10,exerciseMasterId:7}"); record.addProperty("name", new String[]{"스쿼트", "런지", "플랭크", "팔굽혀펴기", "빠르게 걷기"}[i % 5]); value.getAsJsonArray("records").add(record); } return value; }
+        private JsonObject feedPost() { JsonObject value = basePost(301, "여러 운동을 공유한 합성 게시글입니다."); value.addProperty("category", "EXERCISE"); value.addProperty("commentCount", 4 + commentWrites.get()); value.addProperty("imageAvailable", photoAvailable); for (int i = 0; i < 10; i++) { JsonObject record = obj("{kind:'EXERCISE',durationMinutes:10,exerciseMasterId:7}"); record.addProperty("name", new String[]{"스쿼트", "런지", "플랭크", "팔굽혀펴기", "빠르게 걷기"}[i % 5]); value.getAsJsonArray("records").add(record); } if (legacyRecordMetadata) value.add("record", value.getAsJsonArray("records").get(0).deepCopy()); return value; }
         private JsonObject basePost(long id, String text) { JsonObject value = obj("{category:'QUESTION',author:{id:8,nickname:'합성 운동 사용자',anonymous:false},createdAt:'2026-11-07T01:00:00Z',updatedAt:'2026-11-07T01:00:00Z',cheerCount:3,commentCount:4,imageAvailable:false,saved:false,cheered:false,mine:false,records:[],record:null,group:null}"); if (legacyGroupMetadata) value.add("group", obj("{id:51,name:'이전 모임 이름'}")); value.addProperty("id", id); value.addProperty("text", text); return value; }
         private JsonObject comment(long id, String text) { JsonObject value = obj("{author:{id:7,nickname:'합성 사용자',anonymous:false},mine:true,createdAt:'2026-11-07T01:00:00Z'}"); value.addProperty("id", id); value.addProperty("text", text); return value; }
         private JsonObject day(boolean current) { JsonObject value = obj("{foods:[],exercises:[],weights:[]}"); if (current) { value.getAsJsonArray("foods").add(obj("{id:100,foodName:'합성 밥',mealType:'BREAKFAST',amount:100,amountUnit:'g',calories:150,protein:3,carbohydrate:30,fat:1,foodMasterId:7}")); value.getAsJsonArray("foods").add(obj("{id:101,foodName:'합성 밥',mealType:'LUNCH',amount:200,amountUnit:'g',calories:300,protein:6,carbohydrate:60,fat:2,foodMasterId:7}")); value.getAsJsonArray("exercises").add(obj("{id:200,exerciseName:'걷기',duration:10,caloriesBurned:40,exerciseMasterId:7}")); value.getAsJsonArray("exercises").add(obj("{id:201,exerciseName:'걷기',duration:30,caloriesBurned:120,exerciseMasterId:7}")); } else value.getAsJsonArray("exercises").add(obj("{id:300,exerciseName:'걷기',duration:20,caloriesBurned:80,exerciseMasterId:7}")); return value; }

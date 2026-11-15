@@ -80,10 +80,8 @@ public final class AuthActivity extends AppCompatActivity {
         LinearLayout content = screen.content;
         TextView brand = text(this, "morrow", 25, INK, true);
         brand.setLetterSpacing(-.055f); content.addView(brand);
-        TextView eyebrow = text(this, "ACCOUNT", 11, BLUE, true);
-        eyebrow.setLetterSpacing(.1f); add(content, eyebrow, 28);
         heading = text(this, "", 28, INK, true);
-        ViewCompat.setAccessibilityHeading(heading, true); add(content, heading, 12);
+        ViewCompat.setAccessibilityHeading(heading, true); add(content, heading, 28);
         subtitle = text(this, "", 14, MUTED, false); add(content, subtitle, 10);
         name = field(this, "이름", "어떻게 불러드릴까요?", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         name.input.setAutofillHints(View.AUTOFILL_HINT_NAME);
@@ -116,7 +114,6 @@ public final class AuthActivity extends AppCompatActivity {
         cancelGoogleLink = button(this, "연결 취소", false, this::cancelGoogle); add(content, cancelGoogleLink, 8);
         mode = button(this, "처음이에요 · 계정 만들기", false, this::changeMode); add(content, mode, 10);
         retry = button(this, "자동 로그인 다시 시도", false, state::restore); add(content, retry, 10);
-        add(content, text(this, "로그인하면 계정에 저장한 기록을 불러옵니다.", 12, MUTED, false), 24);
         preview = button(this, "예시 데이터로 디자인 둘러보기", false, () -> startActivity(new Intent(this, MainActivity.class)));
         // Historical demo stays available to internal visual tests, not the account UI.
         preview.setVisibility(View.GONE);

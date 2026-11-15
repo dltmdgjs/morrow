@@ -31,9 +31,16 @@ public final class FoodNutritionCard extends LinearLayout {
         int padding = DesignUi.dp(context, 16);
         setPadding(padding, padding, padding, padding);
         setBackground(DesignUi.round(context, DesignUi.WHITE, 20, DesignUi.LINE));
+        LinearLayout heading = DesignUi.row(context);
         TextView title = text("이번 식사의 영양", 18, DesignUi.INK, true, TITLE_TAG);
         ViewCompat.setAccessibilityHeading(title, true);
-        DesignUi.add(this, title, 0);
+        heading.addView(title, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        TextView basis = text("계산 기준", 11, DesignUi.BLUE, false, PLAN_TAG);
+        basis.setMinHeight(DesignUi.dp(context, 48)); basis.setGravity(Gravity.CENTER_VERTICAL);
+        basis.setPadding(DesignUi.dp(context, 8), 0, 0, 0); basis.setFocusable(true);
+        basis.setOnClickListener(ignored -> ConfirmSheet.info(getContext(), "계산 기준",
+                "탄단지 목표는 하루 앱 목표 칼로리의 50·20·30% 기준", "닫기"));
+        heading.addView(basis); DesignUi.add(this, heading, 0);
         DesignUi.add(this, text("하루 목표 대비 · 이번 식사만", 13, DesignUi.MUTED, false, COMPARISON_TAG), 6);
         rows[0] = new Row("calories", "칼로리", "kcal", DesignUi.BLUE);
         rows[1] = new Row("carbohydrate", "탄수화물", "g", DesignUi.BLUE);
@@ -41,7 +48,6 @@ public final class FoodNutritionCard extends LinearLayout {
         rows[3] = new Row("fat", "지방", "g", WARM);
         source = text("", 12, DesignUi.MUTED, false, SOURCE_TAG);
         DesignUi.add(this, source, 10);
-        DesignUi.add(this, text("탄단지 목표는 하루 앱 목표 칼로리의 50·20·30% 기준", 11, DesignUi.MUTED, false, PLAN_TAG), 10);
         update(null);
     }
 

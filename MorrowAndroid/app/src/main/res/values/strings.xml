@@ -13,7 +13,7 @@
     <string name="mission_basic">기본 미션</string>
     <string name="mission_personal">나에게 맞춘 미션</string>
     <string name="mission_reward_rule">첫 미션 완료 시 %1$d XP · 하루 한 번만 받아요.</string>
-    <string name="mission_reward_awarded">오늘의 미션 보상 %1$d XP를 받았어요 · 하루 한 번이에요.</string>
+    <string name="mission_reward_awarded">오늘의 미션 보상 %1$d XP 획득</string>
     <string name="mission_delayed">미션 준비가 지연되고 있어요. 다시 확인해 주세요.</string>
     <string name="mission_retry">다시 확인</string>
     <string name="mission_complete">완료</string>

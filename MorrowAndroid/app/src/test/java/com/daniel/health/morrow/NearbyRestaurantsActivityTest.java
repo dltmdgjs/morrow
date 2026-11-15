@@ -85,6 +85,41 @@ public final class NearbyRestaurantsActivityTest {
         assertEquals("일부 영양 정보만 확인", partial.nutritionLabel());
     }
 
+    @Test public void sourceDisclosureKeepsOriginalVerificationDatesAndSeparatesMenuAndNutritionSources() {
+        String menuUrl = "https://menu.example.invalid/synthetic";
+        String nutritionUrl = "https://nutrition.example.invalid/synthetic";
+        JsonObject first = menu("\"portion\":\"단품 200g\",\"nutritionStatus\":\"SOURCE_REPORTED\","
+                + "\"calories\":450,\"carbohydrate\":40,\"protein\":25,\"fat\":20");
+        first.addProperty("name", "합성 메뉴 A"); first.addProperty("checkedAt", "2026-10-15");
+        first.addProperty("nutritionSourceUrl", nutritionUrl);
+        JsonObject second = first.deepCopy(); second.addProperty("name", "합성 메뉴 B");
+        second.addProperty("checkedAt", "2026-10-22"); second.add("nutritionSourceUrl", com.google.gson.JsonNull.INSTANCE);
+        NearbyRestaurantsActivity.Menu a = new NearbyRestaurantsActivity.Menu(first);
+        NearbyRestaurantsActivity.Menu b = new NearbyRestaurantsActivity.Menu(second);
+        java.util.List<NearbyRestaurantsActivity.Menu> menus = java.util.Arrays.asList(a, b, a);
+
+        assertEquals("합성 메뉴 A · 정보 확인 2026-10-15\n합성 메뉴 B · 정보 확인 2026-10-22",
+                NearbyRestaurantsActivity.menuSourceCheckedInformation(menuUrl, menus, false));
+        assertEquals("합성 메뉴 A · 정보 확인 2026-10-15",
+                NearbyRestaurantsActivity.menuSourceCheckedInformation(nutritionUrl, menus, true));
+        assertEquals("", NearbyRestaurantsActivity.menuSourceCheckedInformation(menuUrl, menus, true));
+        assertEquals("", NearbyRestaurantsActivity.menuSourceCheckedInformation("https://other.example.invalid/source", menus, false));
+        assertEquals("2026-10-15", a.checkedAt); assertEquals("2026-10-22", b.checkedAt);
+        assertEquals(menuUrl, a.sourceUrl); assertEquals(nutritionUrl, a.nutritionSourceUrl);
+        assertEquals("", b.nutritionSourceUrl);
+    }
+
+    @Test public void sourceDisclosureDoesNotInventDatesOrAcceptUnsafeLinks() {
+        JsonObject input = menu("\"portionStatus\":\"UNKNOWN\",\"portion\":null,"
+                + "\"nutritionStatus\":\"UNAVAILABLE\",\"nutritionSourceUrl\":null");
+        input.addProperty("checkedAt", "not-a-date");
+        java.util.List<NearbyRestaurantsActivity.Menu> menus = java.util.Collections.singletonList(new NearbyRestaurantsActivity.Menu(input));
+        assertEquals("", NearbyRestaurantsActivity.menuSourceCheckedInformation("javascript:alert(1)", menus, false));
+        assertEquals("", NearbyRestaurantsActivity.menuSourceCheckedInformation("https://menu.example.invalid/synthetic", menus, false));
+        assertEquals("", NearbyRestaurantsActivity.menuSourceCheckedInformation("https://menu.example.invalid/synthetic", null, false));
+        assertEquals("not-a-date", menus.get(0).checkedAt);
+    }
+
     @Test public void invalidSuppliedNutritionSourcesAndPreviewMarkersFailClosed() {
         JsonObject input = menu("\"portionStatus\":\"UNKNOWN\",\"portion\":null,"
                 + "\"nutritionStatus\":\"UNAVAILABLE\",\"nutritionSourceUrl\":null");

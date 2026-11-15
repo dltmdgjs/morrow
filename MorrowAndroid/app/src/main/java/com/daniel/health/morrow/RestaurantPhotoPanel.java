@@ -83,7 +83,6 @@ final class RestaurantPhotoPanel extends LinearLayout {
         placeholder = column(activity); placeholder.setGravity(Gravity.CENTER);
         placeholder.setPadding(dp(activity, 20), dp(activity, 16), dp(activity, 20), dp(activity, 16));
         placeholder.addView(text(activity, "식당 사진", 18, INK, true));
-        add(placeholder, text(activity, "카드가 보이면 사진을 불러와요.", 12, MUTED, false), 7);
         retry = text(activity, "사진 다시 보기", 12, BLUE, true);
         retry.setGravity(Gravity.CENTER); retry.setMinHeight(dp(activity, 48));
         retry.setPadding(dp(activity, 12), 0, dp(activity, 12), 0);
