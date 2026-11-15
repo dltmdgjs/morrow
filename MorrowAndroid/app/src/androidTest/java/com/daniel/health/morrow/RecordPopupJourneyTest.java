@@ -174,6 +174,8 @@ public final class RecordPopupJourneyTest {
         main(() -> {
             RecordActivity current = popup(); assertNotNull(current);
             assertFalse(required(root(current), "record-save").isEnabled());
+            assertEquals("저장 중…", ((TextView) required(root(current), "record-save")).getText().toString());
+            assertNull(exactText(root(current), "중복 저장을 방지하기 위해 결과를 기다리고 있어요."));
             assertFalse(required(root(current), "record-input-name").isEnabled());
             required(root(current), "record-popup-scrim").performClick();
             required(root(current), "record-back").performClick();

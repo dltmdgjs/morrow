@@ -192,6 +192,7 @@ public final class PhotoMealReviewJourneyTest {
         lowItem = true; secondConfidence = "HIGH";
         File source = prepareSynthetic(false); analyzeWithConsent();
         await(() -> hasTag("photo-review-item-1"), "Both HIGH detections should have editable defaults");
+        assertEquals("자동 선택된 음식과 양을 확인해주세요.", textOf("photo-review-defaults"));
         assertFalse(hasTag("photo-review-amount-0")); assertFalse(hasTag("photo-review-amount-1"));
         assertTrue(enabled("photo-save")); assertEquals("720 kcal", textOf(FoodNutritionCard.tag("calories", "amount")));
         host.onActivity(activity -> {

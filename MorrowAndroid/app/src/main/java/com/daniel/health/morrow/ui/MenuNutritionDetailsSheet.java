@@ -68,9 +68,7 @@ public final class MenuNutritionDetailsSheet {
             add(body, portion, 0);
         }
         if (!model.summary.isBlank()) add(body, copy(context, model.summary, 14, INK, false, "menu-detail-summary"), model.portion.isBlank() ? 0 : 8);
-        if (model.rows.isEmpty()) {
-            add(body, copy(context, "공개된 정보만 참고할 수 있어요.", 12, MUTED, false, "menu-detail-confirmed-info"), 12);
-        } else {
+        if (!model.rows.isEmpty()) {
             LinearLayout nutrition = column(context); nutrition.setTag("menu-detail-nutrition");
             nutrition.setPadding(dp(context, 12), dp(context, 12), dp(context, 12), dp(context, 12));
             nutrition.setBackground(round(context, BG, 16, 0));

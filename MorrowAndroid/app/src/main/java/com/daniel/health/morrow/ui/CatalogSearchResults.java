@@ -89,7 +89,7 @@ public final class CatalogSearchResults extends LinearLayout {
         for(JsonElement element:snapshot.results){
             if(!element.isJsonObject())continue;
             JsonObject candidate=element.getAsJsonObject().deepCopy();
-            String label=food?FoodCatalogSelection.label(candidate):str(candidate,"name")+"\nMET "+str(candidate,"met");
+            String label=food?FoodCatalogSelection.label(candidate):str(candidate,"name");
             String[] parts=label.split("\n",2);
             boolean complete=!food||!candidate.has("nutritionComplete")||bool(candidate,"nutritionComplete");
             LinearLayout cell=row(getContext());cell.setGravity(Gravity.CENTER_VERTICAL);

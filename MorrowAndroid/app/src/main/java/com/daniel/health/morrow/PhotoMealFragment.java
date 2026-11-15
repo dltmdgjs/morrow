@@ -327,7 +327,7 @@ public final class PhotoMealFragment extends Fragment {
         boolean hasDefault = false;
         for (FoodPhotoReview.Item item : state.review.items) if (item.isDefaultSelection()) { hasDefault = true; break; }
         if (hasDefault) {
-            TextView defaults = text(ctx(), "첫 번째 검색 결과로 계산했어요. 음식과 양을 눌러 바꿀 수 있어요.", 12, MUTED, false);
+            TextView defaults = text(ctx(), "자동 선택된 음식과 양을 확인해주세요.", 12, MUTED, false);
             defaults.setTag("photo-review-defaults"); add(card, defaults, 8);
         }
         if (hasRepeatedFoodSelection(state.review)) {

@@ -93,7 +93,7 @@ public final class MenuDetailContentTest {
         var result = MenuDetailContent.create(false, context(contextJson()), menu(menuJson()), rank);
         assertTrue(result.rows.isEmpty()); assertTrue(result.highlights.isEmpty());
         assertEquals(rank.detailText(), result.fullEvidence);
-        assertTrue(result.notes.stream().anyMatch(text -> text.contains("수동 비교")));
+        assertTrue(result.notes.stream().noneMatch(text -> text.contains("수동 비교 설명") || text.contains("‘자세한 근거’")));
     }
 
     @Test public void missingOrLegacyExplanationRemainsCompactAndRetainsItsOriginalEvidence() {
@@ -104,6 +104,7 @@ public final class MenuDetailContentTest {
         assertTrue(result.rows.isEmpty()); assertTrue(result.highlights.isEmpty());
         assertEquals(rank.detailText(), result.fullEvidence);
         assertTrue(result.notes.stream().noneMatch(text -> text.contains("메뉴명만")));
+        assertTrue(result.notes.stream().noneMatch(text -> text.contains("원래 비교 근거") || text.contains("‘자세한 근거’")));
     }
 
     @Test public void unknownPortionNameOnlyAndInformationLimitedNeverBecomeNumericComparisons() {

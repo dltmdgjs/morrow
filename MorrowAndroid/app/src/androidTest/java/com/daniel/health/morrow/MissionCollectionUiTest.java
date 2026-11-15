@@ -113,6 +113,7 @@ public final class MissionCollectionUiTest {
             assertEquals(activity.getString(R.string.mission_personal), text(root, "mission-group-personal"));
             assertEquals(activity.getString(R.string.mission_progress, 0, 4), text(root, "mission-progress"));
             assertEquals(activity.getString(R.string.mission_reward_rule, 10), text(root, "mission-reward"));
+            assertEquals("오늘의 미션 보상 10 XP 획득", activity.getString(R.string.mission_reward_awarded, 10));
             int[] categories = {R.string.mission_category_activity, R.string.mission_category_nutrition,
                     R.string.mission_category_hydration, R.string.mission_category_recovery};
             for (int index = 0; index < categories.length; index++) {

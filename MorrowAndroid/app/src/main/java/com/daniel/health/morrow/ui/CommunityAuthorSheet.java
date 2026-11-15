@@ -67,7 +67,7 @@ final class CommunityAuthorSheet {
         sheet.content.removeAllViews();sheet.actions.removeAllViews();sheet.message("");
         sheet.content.addView(copy(str(object(value,"author"),"nickname","사용자"),22,INK,true));
         add(sheet.content,copy("게시글 "+integer(num(value,"postCount"))+" · 팔로워 "+integer(num(value,"followerCount"))+" · 팔로잉 "+integer(num(value,"followingCount")),12,MUTED,false),12);
-        if(bool(value,"mine")){add(sheet.content,copy("내 커뮤니티 프로필이에요.",12,MUTED,false),10);return;}
+        if(bool(value,"mine"))return;
         if(!bool(value,"canFollow")){add(sheet.content,copy("지금은 이 프로필을 팔로우할 수 없어요.",12,MUTED,false),10);return;}
         boolean followed=bool(value,"following");
         ActionButton action=button(activity,followed?"팔로잉":"팔로우",!followed,()->{

@@ -194,7 +194,7 @@ public final class CommunityScreen extends LinearLayout {
         author.addView(t(time(str(post,"createdAt")),10,MUTED,false));
         author.addView(icon("more","게시글 메뉴","community-post-menu-"+postId,()->postMenu(post)),new LayoutParams(d(48),d(48)));box.addView(author);
         LinearLayout labels=row(activity);labels.addView(pill(CommunitySharePreview.category(str(post,"category"))));
-        if(object(post,"record")!=null){TextView linked=t("앱 기록 연결",10,MUTED,false);linked.setPadding(d(8),0,0,0);labels.addView(linked);}add(box,labels,2);
+        add(box,labels,2);
         if(bool(post,"imageAvailable")){
             PostImage image=new PostImage(postId,full);add(box,image,12);image.getLayoutParams().height=d(full?220:184);loadImage(postId,image.image);
         }
@@ -271,7 +271,7 @@ public final class CommunityScreen extends LinearLayout {
         }
         if(!value.records.isEmpty()||!value.keptRecords.isEmpty()){
             add(modal.body,t("공개할 항목",13,INK,true),14);
-            if("KEEP".equals(value.recordAction))add(modal.body,t("기존 글에 공개한 기록 항목을 그대로 유지해요. 다른 기록을 연결하려면 ‘기록 바꾸기’를 눌러주세요.",11,MUTED,false),6);
+            if("KEEP".equals(value.recordAction))add(modal.body,t("기존 공개 항목을 유지해요.",11,MUTED,false),6);
             else if("MEAL".equals(value.category)){ToggleRow toggle=toggle(activity,"섭취량과 영양정보 공개",value.shareNutrition,flag->{value.shareNutrition=flag;value.changed();renderCompose();});toggle.setTag("community-share-nutrition");toggle.setEnabled(!value.busy);add(modal.body,toggle,4);}
             else{ToggleRow toggle=toggle(activity,"운동 시간 공개",value.shareDuration,flag->{value.shareDuration=flag;value.changed();renderCompose();});toggle.setTag("community-share-duration");toggle.setEnabled(!value.busy);add(modal.body,toggle,4);}
             LinearLayout previews=column(activity);previews.setTag("community-public-preview");List<JsonObject> publicRows="KEEP".equals(value.recordAction)?value.keptRecords:CommunitySharePreview.buildAll("MEAL".equals(value.category)?"FOOD":"EXERCISE",value.records,value.shareNutrition,value.shareDuration);for(int i=0;i<publicRows.size();i++){LinearLayout preview=snapshot(publicRows.get(i));preview.setTag("community-preview-record-"+i);add(previews,preview,6);}add(modal.body,previews,4);
@@ -291,7 +291,11 @@ public final class CommunityScreen extends LinearLayout {
         if(value.editingPostId==0)body.addProperty("anonymous",value.anonymous);
         if(value.editingPostId>0){body.addProperty("expectedUpdatedAt",value.expectedUpdatedAt);body.addProperty("recordAction",value.recordAction);body.addProperty("imageAction",value.imageAction);}
         if(!value.records.isEmpty()&&!"KEEP".equals(value.recordAction)){body.addProperty("recordType","MEAL".equals(value.category)?"FOOD":"EXERCISE");JsonArray ids=new JsonArray();for(JsonObject record:value.records)ids.add(id(record));body.add("recordIds",ids);body.addProperty("shareNutrition",value.shareNutrition);body.addProperty("shareDuration",value.shareDuration);}else if(value.editingPostId==0){body.addProperty("shareNutrition",false);body.addProperty("shareDuration",false);}
-        HealthGateway.Callback<JsonObject> result=callback(post->{value.busy=false;boolean editing=value.editingPostId>0;draft=new Draft();if(composeModal!=null)composeModal.dismiss();invalidateImages();state.upsert(post);if(detail!=null&&detail.postId==id(post))detail.update(post);state.reloadMe();postChanged.run();toast(editing?"글을 수정했어요":"글을 게시했어요");},failure->{value.busy=false;value.error=failure.message+(failure.status==0?(value.editingPostId>0?" 저장 여부를 확인하지 못했어요. 글을 다시 열어 변경 내용을 확인해 주세요.":" 다시 게시하면 같은 요청으로 확인해요."):"");renderCompose();});track(value.editingPostId>0?gateway.editPost(value.editingPostId,body,value.photo,result):gateway.createPost(body,value.photo,result));
+        HealthGateway.Callback<JsonObject> result=callback(post->{value.busy=false;boolean editing=value.editingPostId>0;draft=new Draft();if(composeModal!=null)composeModal.dismiss();invalidateImages();state.upsert(post);if(detail!=null&&detail.postId==id(post))detail.update(post);state.reloadMe();postChanged.run();toast(editing?"글을 수정했어요":"글을 게시했어요");},failure->{value.busy=false;value.error=publicationFailureMessage(failure,value.editingPostId>0);renderCompose();});track(value.editingPostId>0?gateway.editPost(value.editingPostId,body,value.photo,result):gateway.createPost(body,value.photo,result));
+    }
+    static String publicationFailureMessage(ApiError failure,boolean editing){
+        if(failure.status!=0)return failure.message;
+        return editing?failure.message+" 저장 여부를 확인하지 못했어요. 글을 다시 열어 변경 내용을 확인해 주세요.":"게시 여부를 확인하지 못했어요. 다시 시도해 주세요.";
     }
     private void pickRecord(Draft value){
         if(!alive()||value.busy)return;Modal modal=new Modal("공유할 내 기록");

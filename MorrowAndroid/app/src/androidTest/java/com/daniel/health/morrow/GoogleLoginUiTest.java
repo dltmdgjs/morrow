@@ -68,6 +68,8 @@ public final class GoogleLoginUiTest {
 
     @Test public void googleButtonIsVisibleOnLoginAndSignupWithoutRequiringAName() {
         scenario.onActivity(activity -> {
+            assertFalse(hasCopy(activity.getWindow().getDecorView(), "ACCOUNT"));
+            assertFalse(hasCopy(activity.getWindow().getDecorView(), "로그인하면 계정에 저장한 기록을 불러옵니다."));
             assertTrue(button(activity, "Google로 계속하기").isShown());
             button(activity, "처음이에요 · 계정 만들기").performClick();
             assertTrue(button(activity, "Google로 계속하기").isShown());
@@ -167,6 +169,12 @@ public final class GoogleLoginUiTest {
             TextView found = find(((ViewGroup) root).getChildAt(index), label); if (found != null) return found;
         }
         return null;
+    }
+    private static boolean hasCopy(View root, String label) {
+        if (root instanceof TextView && label.contentEquals(((TextView) root).getText())) return true;
+        if (root instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) root).getChildCount(); index++)
+            if (hasCopy(((ViewGroup) root).getChildAt(index), label)) return true;
+        return false;
     }
     private void await(Predicate<AuthActivity> ready) {
         long deadline = SystemClock.uptimeMillis() + 5000;

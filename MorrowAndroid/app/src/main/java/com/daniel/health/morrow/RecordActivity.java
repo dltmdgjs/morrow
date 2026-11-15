@@ -203,9 +203,8 @@ public final class RecordActivity extends AppCompatActivity implements PhotoMeal
             if(state.manual)input(page,"calories","소모 칼로리 (kcal)","정수",true);
             else addExercisePreview(page);
         }
-        ActionButton save=button(this,state.busy?"서버 처리 중…":state.kind.equals("WEIGHT")&&!state.weightConfirmed?"체중 확인하고 저장":"기록 저장",true,this::save);save.setEnabled(!state.busy&&(!state.kind.equals("WEIGHT")||!state.loadingWeight));save.setTag("record-save");add(page,save,24);
+        ActionButton save=button(this,state.busy?"저장 중…":state.kind.equals("WEIGHT")&&!state.weightConfirmed?"체중 확인하고 저장":"기록 저장",true,this::save);save.setEnabled(!state.busy&&(!state.kind.equals("WEIGHT")||!state.loadingWeight));save.setTag("record-save");add(page,save,24);
         if(state.id>0){ActionButton delete=button(this,"기록 삭제",false,()->ConfirmSheet.show(this,"이 기록을 삭제할까요?","서버에서 삭제되며 되돌릴 수 없습니다.","삭제","취소",true,this::remove));delete.setEnabled(!state.busy);add(page,delete,6);}
-        if(state.busy)add(page,text(this,"중복 저장을 방지하기 위해 결과를 기다리고 있어요.",12,MUTED,false),12);
         screen.scroll.post(()->screen.scroll.scrollTo(0,y));
     }
     private boolean hasUnifiedMealModes(){return state!=null&&"FOOD".equals(state.kind)&&state.id==0;}

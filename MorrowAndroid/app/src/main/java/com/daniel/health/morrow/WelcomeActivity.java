@@ -22,6 +22,5 @@ public final class WelcomeActivity extends AppCompatActivity {
         page.addView(new OrbitView(this),new LinearLayout.LayoutParams(-1,dp(this,190)));
         add(page,button(this,"계정 만들기",true,()->startActivity(new Intent(this,AuthActivity.class).putExtra("sign_up",true))),24);
         add(page,button(this,"로그인",false,()->startActivity(new Intent(this,AuthActivity.class))),10);
-        add(page,text(this,"기존 계정으로 로그인하면 저장한 기록을 불러옵니다.",12,MUTED,false),18);
     }
 }

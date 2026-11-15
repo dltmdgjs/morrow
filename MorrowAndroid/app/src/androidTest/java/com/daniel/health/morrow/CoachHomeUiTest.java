@@ -97,6 +97,7 @@ public final class CoachHomeUiTest {
             assertNull(root(activity).findViewWithTag("chat-rooms-sheet"));
         });
         assertEquals("Coach home itself must not fetch the popup list", 0, fixture.listGets.get());
+        onView(withText("식사·운동·건강 기록에 대해 질문하세요.")).check(doesNotExist());
         assertNoUnexpectedMutation();
         captureIfRequested("01-coach-home.png");
     }
@@ -130,6 +131,7 @@ public final class CoachHomeUiTest {
         onView(tag("coach-new-chat-button")).perform(scrollTo(), click());
         awaitState(state -> state.chatOpen && state.roomId == null && state.messages.isEmpty());
         onView(tag("chat-rooms-sheet")).check(doesNotExist());
+        onView(withText("질문마다 채팅이 저장됩니다.\n건강 기록은 이 계정의 데이터만 참고합니다.")).check(doesNotExist());
         assertEquals(0, fixture.listGets.get()); assertEquals(0, fixture.historyGets.get());
         assertNoUnexpectedMutation();
     }
