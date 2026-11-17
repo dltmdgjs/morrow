@@ -60,7 +60,9 @@ class MockSSM:
 class BundleValidationTest(unittest.TestCase):
     def test_source_deploy_and_only_two_import_csvs_are_allowed(self):
         allowed = ("src/main/java/com/example/myserver/controller/Example.java",
-                   "deploy/scripts/init-secrets.sh", "src/main/resources/application-cloud.properties")
+                   "deploy/scripts/init-secrets.sh", "src/main/resources/application-cloud.properties",
+                   "deploy/compose.catalog.yaml", "deploy/scripts/deploy-menu-catalog.py",
+                   "deploy/tests/test_compose_catalog.py", "deploy/tests/test_deploy_menu_catalog.py")
         _, names = transfer.validate_bundle(bundle([file(name) for name in allowed]))
         self.assertTrue(set(allowed) <= set(names))
 
@@ -69,7 +71,8 @@ class BundleValidationTest(unittest.TestCase):
                      "src/main/resources/application-local.properties", "backup.sql",
                      "deploy/secrets/DB_PASSWORD", "deploy/scripts/private.env",
                      "src/main/resources/data/food-master-v1.csv", "import/data/other.csv",
-                     "myserver/Dockerfile", "src/main/java/com/example/myserver/Secret.properties"):
+                     "myserver/Dockerfile", "src/main/java/com/example/myserver/Secret.properties",
+                     "dining/local/official-menu-catalog.json", "official-menu-catalog.json"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 transfer.validate_bundle(bundle([file(name)]))
 
