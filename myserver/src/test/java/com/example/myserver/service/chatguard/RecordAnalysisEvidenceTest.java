@@ -160,6 +160,72 @@ class RecordAnalysisEvidenceTest {
         assertThat(stale.fallback().detailNotes()).anySatisfy(note -> assertThat(note).contains(START.minusDays(4).toString(), "분석 기간 밖"));
     }
 
+    @Test void selectedPeriodFactsBecomeWeightFoodAndExerciseCardsWithoutChangingTheOriginalEvidence() {
+        var evidence = new RecordAnalysisEvidence(weightData(true, true, true));
+        var insight = evidence.fallback();
+        var original = List.copyOf(insight.evidence());
+        var cards = evidence.cards(insight);
+        assertThat(cards).extracting(card -> card.category()).containsExactly("WEIGHT", "FOOD", "EXERCISE");
+        assertThat(cards.get(0).value()).isEqualTo("72.4 → 71.2 kg");
+        assertThat(cards.get(0).details()).containsExactly("10/19 → 10/21 · 2일 측정", "측정값 차이 -1.2 kg",
+                "현재 목표 67 kg · 목표와 차이 5.4 → 4.2 kg");
+        assertThat(cards.get(1).value()).isEqualTo("1800 kcal");
+        assertThat(cards.get(1).details()).containsExactly("식사 3일 기록 · 기록한 날 기준 평균", "단백질 평균 80 g", "현재 하루 섭취 목표 1900 kcal");
+        assertThat(cards.get(2).value()).isEqualTo("90분");
+        assertThat(cards.get(2).details()).containsExactly("운동 3일 기록", "기록 소모량 450 kcal");
+        assertThat(insight.evidence()).containsExactlyElementsOf(original);
+        assertThat(evidence.input().approvedEvidence().subList(0, 2)).extracting(fact -> fact.text())
+                .containsExactlyElementsOf(original);
+        assertThatThrownBy(() -> cards.add(cards.get(0))).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> cards.get(0).details().add("변경")).isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test void cardsDoNotCreateZeroValuesOrUnselectedFactsWhenMeasurementsAreUnknownOrMissing() {
+        var source = weightData(true, true, true);
+        var unknown = new Totals(3, 3, null, null, null, null, null, null, 3, 3);
+        var evidence = new RecordAnalysisEvidence(new RecordAnalysisToolResult(source.startDate(), source.endDate(), source.totalDays(),
+                null, source.days(), unknown, source.context()));
+        var cards = evidence.cards(evidence.fallback());
+        assertThat(cards).extracting(card -> card.value()).containsExactly("72.4 → 71.2 kg", "섭취 열량 미확인", "운동 시간 미확인");
+        assertThat(cards.get(1).details()).containsExactly("식사 3일 기록 · 기록한 날 기준 평균");
+        assertThat(cards.get(2).details()).containsExactly("운동 3일 기록");
+        var weightOnly = new RecordAnalysisEvidence(weightData(false, false, true));
+        assertThat(weightOnly.cards(weightOnly.fallback())).extracting(card -> card.category()).containsExactly("WEIGHT", "RECORD");
+        assertThat(evidence.cards(null)).isEmpty();
+    }
+
+    @Test void sparseAndEmptyEvidenceKeepTheExactSelectedTextWithoutInferringAWeightTrend() {
+        for (var source : List.of(data(7, totals(2, 1, 1500L, 65L), null), data(7, totals(0, 0, null, null), context(null)),
+                weightData(true, false, false))) {
+            var evidence = new RecordAnalysisEvidence(source);
+            var insight = evidence.fallback();
+            var cards = evidence.cards(insight);
+            assertThat(cards).allSatisfy(card -> {
+                if (card.category().equals("RECORD")) {
+                    assertThat(insight.evidence()).contains(card.value()); assertThat(card.details()).isEmpty();
+                }
+            });
+            assertThat(cards).noneSatisfy(card -> assertThat(card.category()).isEqualTo("WEIGHT"));
+        }
+    }
+
+    @Test void cardAveragesUseRecordedDaysWithTheExistingOneDecimalRoundingAndCurrentGoalCanBeAbsent() {
+        var source = weightData(true, true, true);
+        var trend = source.context().weight().trend();
+        var weight = new WeightContext(trend.lastWeight(), trend.lastDate(), "UNKNOWN", source.context().weight().observations(),
+                new WeightTrend(trend.firstDate(), trend.firstWeight(), trend.lastDate(), trend.lastWeight(), trend.recordedDays(),
+                        trend.change(), null, "UNKNOWN"));
+        var context = new AnalysisContext(List.of(), 0, false, List.of(), 0, false, List.of(), null, weight);
+        var total = new Totals(2, 1, 1501L, null, BigDecimal.ONE, null, 65L, 100L, 2, 1);
+        var evidence = new RecordAnalysisEvidence(new RecordAnalysisToolResult(source.startDate(), source.endDate(), source.totalDays(),
+                null, source.days(), total, context));
+        var cards = evidence.cards(evidence.fallback());
+        assertThat(cards.get(0).details()).contains("현재 목표 체중 미설정");
+        assertThat(cards.get(1).value()).isEqualTo("750.5 kcal");
+        assertThat(cards.get(1).details()).containsExactly("식사 2일 기록 · 기록한 날 기준 평균", "단백질 평균 0.5 g");
+        assertThat(cards.get(2).value()).isEqualTo("65분");
+    }
+
     private static RecordAnalysisToolResult weightData(boolean food, boolean exercise, boolean trendKnown) {
         BigDecimal first = new BigDecimal("72.4"), last = new BigDecimal("71.2"), goal = new BigDecimal("67");
         var observations = trendKnown ? List.of(new WeightObservation(START, first), new WeightObservation(START.plusDays(2), last))

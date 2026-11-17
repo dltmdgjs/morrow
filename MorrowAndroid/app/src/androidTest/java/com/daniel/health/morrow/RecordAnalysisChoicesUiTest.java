@@ -218,6 +218,9 @@ public final class RecordAnalysisChoicesUiTest {
             assertFalse("The structured insight replaces duplicate body text", allText(page).contains(DUPLICATE_BODY));
             assertTrue(allText(page).contains("저녁 식사와 운동을 함께 살펴봤어요."));
             assertTrue(allText(page).contains("식사 2/5일 · 운동 1/5일"));
+            assertNotNull(page.findViewWithTag("chat-insight-evidence-card-0"));
+            assertEquals("65분", ((TextView) page.findViewWithTag("chat-insight-evidence-card-0-value")).getText().toString());
+            assertEquals("기록 소모량 443 kcal", ((TextView) page.findViewWithTag("chat-insight-evidence-card-0-detail-1")).getText().toString());
             assertEquals(View.GONE, page.findViewWithTag("chat-insight-details").getVisibility());
             assertEquals("접힘", ViewCompat.getStateDescription(page.findViewWithTag("chat-insight-details-toggle")));
         });
@@ -240,6 +243,9 @@ public final class RecordAnalysisChoicesUiTest {
             assertEquals(View.VISIBLE, root(activity).findViewWithTag("chat-insight-details").getVisibility());
             assertEquals("펼쳐짐", ViewCompat.getStateDescription(root(activity).findViewWithTag("chat-insight-details-toggle")));
             assertNotNull(root(activity).findViewWithTag("chat-block-ENERGY_TREND"));
+            assertNotNull(root(activity).findViewWithTag("chat-insight-evidence-card-0"));
+            assertEquals("65분", ((TextView) root(activity).findViewWithTag("chat-insight-evidence-card-0-value")).getText().toString());
+            assertEquals("기록 소모량 443 kcal", ((TextView) root(activity).findViewWithTag("chat-insight-evidence-card-0-detail-1")).getText().toString());
         });
         assertEquals(1, chat.posts.get()); assertEquals(0, home.roomCreates.get()); assertNoRecordWrites();
     }
@@ -321,6 +327,8 @@ public final class RecordAnalysisChoicesUiTest {
     private static JsonObject insightPresentation() {
         return JsonParser.parseString("{\"version\":1,\"blocks\":["
                 + "{\"type\":\"RECORD_INSIGHT\",\"title\":\"이번 주 기록\",\"startDate\":\"2026-10-05\",\"endDate\":\"2026-10-09\","
+                + "\"evidenceCards\":[{\"category\":\"EXERCISE\",\"title\":\"운동 기록\",\"value\":\"65분\","
+                + "\"details\":[\"10/8 · 운동 1일 기록\",\"기록 소모량 443 kcal\"]}],"
                 + "\"insight\":{\"headline\":\"저녁 식사와 운동을 함께 살펴봤어요.\","
                 + "\"meaning\":\"식사 기록은 이틀이어서 주간 섭취 부족을 단정하지 않았어요.\","
                 + "\"evidence\":[\"8일 저녁에는 달걀이 기록돼 있어요.\",\"8일에는 운동 65분이 기록돼 있어요.\"],"

@@ -17,7 +17,13 @@ public record ChatPresentationResponse(int version, List<Block> blocks) {
 
     public record Block(String type, String title, String startDate, String endDate,
             Nutrition consumed, Nutrition targets, List<EnergyPoint> points, List<MealOption> meals,
-            List<AnalysisOption> analysisOptions, List<WorkoutOption> workouts, RecordInsight insight) {
+            List<AnalysisOption> analysisOptions, List<WorkoutOption> workouts, RecordInsight insight,
+            List<EvidenceCard> evidenceCards) {
+        public Block(String type, String title, String startDate, String endDate,
+                Nutrition consumed, Nutrition targets, List<EnergyPoint> points, List<MealOption> meals,
+                List<AnalysisOption> analysisOptions, List<WorkoutOption> workouts, RecordInsight insight) {
+            this(type, title, startDate, endDate, consumed, targets, points, meals, analysisOptions, workouts, insight, List.of());
+        }
         public Block(String type, String title, String startDate, String endDate,
                 Nutrition consumed, Nutrition targets, List<EnergyPoint> points, List<MealOption> meals,
                 List<AnalysisOption> analysisOptions, List<WorkoutOption> workouts) {
@@ -37,6 +43,7 @@ public record ChatPresentationResponse(int version, List<Block> blocks) {
             meals = meals == null ? List.of() : List.copyOf(meals);
             analysisOptions = analysisOptions == null ? List.of() : List.copyOf(analysisOptions);
             workouts = workouts == null ? List.of() : List.copyOf(workouts);
+            evidenceCards = evidenceCards == null ? List.of() : List.copyOf(evidenceCards);
         }
     }
 
@@ -48,6 +55,13 @@ public record ChatPresentationResponse(int version, List<Block> blocks) {
         public RecordInsight {
             evidence = evidence == null ? List.of() : List.copyOf(evidence);
             detailNotes = detailNotes == null ? List.of() : List.copyOf(detailNotes);
+        }
+    }
+
+    /** Optional layout-only facts. The original evidence and legacy insight shape remain intact. */
+    public record EvidenceCard(String category, String title, String value, List<String> details) {
+        public EvidenceCard {
+            details = details == null ? List.of() : List.copyOf(details);
         }
     }
 
@@ -92,7 +106,15 @@ public record ChatPresentationResponse(int version, List<Block> blocks) {
                         || block.consumed() != null || block.targets() != null
                         || !block.points().isEmpty() || !block.meals().isEmpty()
                         || !block.workouts().isEmpty() || !block.analysisOptions().isEmpty()) return false;
-            } else if (block.insight() != null) return false;
+            } else if (block.insight() != null || !block.evidenceCards().isEmpty()) return false;
+            if (block.evidenceCards().size() > 4
+                    || new java.util.HashSet<>(block.evidenceCards()).size() != block.evidenceCards().size()) return false;
+            for (EvidenceCard card : block.evidenceCards()) {
+                if (card == null || card.category() == null || !Set.of("WEIGHT", "FOOD", "EXERCISE", "RECORD").contains(card.category())
+                        || !text(card.title(), 24) || !text(card.value(), 180) || card.details().size() > 3
+                        || new java.util.HashSet<>(card.details()).size() != card.details().size()
+                        || card.details().stream().anyMatch(value -> !text(value, 100))) return false;
+            }
             if (block.points().size() > 31 || block.meals().size() > 3) return false;
             LocalDate previous = null;
             for (EnergyPoint point : block.points()) {

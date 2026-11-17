@@ -111,7 +111,7 @@ public class AiCoachGuardedGenerator implements AiChatGenerator, AiChatStreaming
                         audit.increment("recordAnalysisFallbacks");
                     }
                 }
-                if (prepared.presentationAttempt() != null) prepared.presentationAttempt().showRecordInsight(insight);
+                if (prepared.presentationAttempt() != null) prepared.presentationAttempt().showRecordInsight(insight, evidence.cards(insight));
                 return RecordAnalysisEvidence.text(insight, data);
             }
             if (prepared.fixedResponse()) { outcome = "SCOPE_FIXED"; return prepared.scope().fixedResponse(); }

@@ -121,7 +121,7 @@ public final class RecordFirstCoachGenerator implements AiChatGenerator, AiChatS
                 | IllegalArgumentException | java.io.IOException invalidNarrative) {
             audit.increment("recordAnalysisFallbacks");
         }
-        if (presentation != null) presentation.showRecordInsight(insight);
+        if (presentation != null) presentation.showRecordInsight(insight, evidence.cards(insight));
         return RecordAnalysisEvidence.text(insight, data);
     }
 

@@ -275,6 +275,17 @@ class RecordAnalysisChatIntegrationTest {
         assertThat(insight.path("evidence")).hasSize(2);
         assertThat(insight.path("evidence").toString()).contains("72.4", "71.2", "65");
         assertThat(insight.toString()).doesNotContain("흐름", "리듬", "살아났");
+        JsonNode cards = block(sent, "RECORD_INSIGHT").path("evidenceCards");
+        assertThat(cards).hasSize(3);
+        assertThat(cards.get(0).path("category").asText()).isEqualTo("WEIGHT");
+        assertThat(cards.get(0).path("value").asText()).isEqualTo("72.4 → 71.2 kg");
+        assertThat(cards.get(1).path("category").asText()).isEqualTo("FOOD");
+        assertThat(cards.get(1).path("value").asText()).isEqualTo("600 kcal");
+        assertThat(cards.get(1).path("details").toString()).contains("기록한 날 기준 평균", "단백질 평균 30 g");
+        assertThat(cards.get(2).path("category").asText()).isEqualTo("EXERCISE");
+        assertThat(cards.get(2).path("value").asText()).isEqualTo("90분");
+        assertThat(cards.get(2).path("details").toString()).contains("운동 3일 기록", "기록 소모량 450 kcal");
+        assertThat(insight.has("evidenceCards")).isFalse();
         assertThat(history(owner, room).path("messages").get(1).path("presentation"))
                 .isEqualTo(sent.path("assistantMessage").path("presentation"));
         assertThat(foods.countByMemberIdAndDateBetween(owner.getId(), TODAY.withDayOfMonth(1), TODAY)).isEqualTo(3);

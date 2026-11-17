@@ -91,6 +91,7 @@ public class ChatPresentationAssembler {
         private Range graphRange;
         private boolean actualHealthRead;
         private ChatPresentationResponse.RecordInsight recordInsight;
+        private List<ChatPresentationResponse.EvidenceCard> recordEvidenceCards = List.of();
         private int searches;
 
         private Attempt(Long memberId, AiHealthContext context) {
@@ -123,7 +124,15 @@ public class ChatPresentationAssembler {
         }
 
         public synchronized void showRecordInsight(ChatPresentationResponse.RecordInsight insight) {
-            if (actualHealthRead && graphRange != null) recordInsight = insight;
+            showRecordInsight(insight, List.of());
+        }
+
+        public synchronized void showRecordInsight(ChatPresentationResponse.RecordInsight insight,
+                List<ChatPresentationResponse.EvidenceCard> evidenceCards) {
+            if (actualHealthRead && graphRange != null) {
+                recordInsight = insight;
+                recordEvidenceCards = evidenceCards == null ? List.of() : List.copyOf(evidenceCards);
+            }
         }
 
         /** Public catalog read. IDs offered here are the only IDs accepted by selectMeals. */
@@ -224,7 +233,7 @@ public class ChatPresentationAssembler {
             List<Block> blocks = new ArrayList<>();
             if (recordInsight != null && graphRange != null) {
                 blocks.add(new Block("RECORD_INSIGHT", "기록 분석", graphRange.start.toString(), graphRange.end.toString(),
-                        null, null, List.of(), List.of(), List.of(), List.of(), recordInsight));
+                        null, null, List.of(), List.of(), List.of(), List.of(), recordInsight, recordEvidenceCards));
             }
             if (nutritionDate != null && daily.containsKey(nutritionDate)) {
                 Point source = daily.get(nutritionDate);

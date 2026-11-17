@@ -1,6 +1,7 @@
 package com.example.myserver.service.chatguard;
 
 import com.example.myserver.dto.chat.ChatPresentationResponse.RecordInsight;
+import com.example.myserver.dto.chat.ChatPresentationResponse.EvidenceCard;
 import com.example.myserver.dto.chat.tool.RecordAnalysisToolResult;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -117,6 +118,50 @@ public final class RecordAnalysisEvidence {
                 .filter(fact -> fact.id().equals(id)).findFirst().orElseThrow().text()).toList();
         return new RecordInsight(narrative.headline(), narrative.meaning(), selected, narrative.nextStep(), data.totalDays(),
                 data.totals().foodRecordedDays(), data.totals().exerciseRecordedDays(), notes.stream().distinct().limit(4).toList());
+    }
+
+    /** Layout-only views of selected approved facts; never parse numbers out of prose. */
+    public List<EvidenceCard> cards(RecordInsight insight) {
+        if (insight == null) return List.of();
+        List<EvidenceCard> selected = new ArrayList<>();
+        for (String text : insight.evidence()) {
+            Fact fact = facts.stream().filter(candidate -> candidate.text().equals(text)).findFirst().orElse(null);
+            if (fact == null) continue;
+            if (WEIGHT_CHANGE.equals(fact.id())) {
+                var trend = data.context().weight().trend();
+                List<String> details = new ArrayList<>();
+                details.add(shortDate(trend.firstDate()) + " → " + shortDate(trend.lastDate()) + " · " + trend.recordedDays() + "일 측정");
+                details.add("측정값 차이 " + signed(trend.change()) + " kg");
+                details.add(trend.goalWeight() == null ? "현재 목표 체중 미설정"
+                        : "현재 목표 " + number(trend.goalWeight()) + " kg · 목표와 차이 "
+                        + number(trend.firstWeight().subtract(trend.goalWeight()).abs()) + " → "
+                        + number(trend.lastWeight().subtract(trend.goalWeight()).abs()) + " kg");
+                selected.add(new EvidenceCard("WEIGHT", "체중 변화", number(trend.firstWeight()) + " → "
+                        + number(trend.lastWeight()) + " kg", details));
+            } else if (PERIOD_RECORDS.equals(fact.id())) {
+                var total = data.totals();
+                if (total.foodRecordedDays() > 0) {
+                    List<String> details = new ArrayList<>();
+                    details.add("식사 " + total.foodRecordedDays() + "일 기록 · 기록한 날 기준 평균");
+                    if (total.protein() != null)
+                        details.add("단백질 평균 " + average(total.protein(), total.foodRecordedDays()) + " g");
+                    if (data.profile() != null && data.profile().dailyCalorieGoal() != null)
+                        details.add("현재 하루 섭취 목표 " + data.profile().dailyCalorieGoal() + " kcal");
+                    selected.add(new EvidenceCard("FOOD", "기록일 평균 섭취", total.consumedCalories() == null
+                            ? "섭취 열량 미확인" : average(total.consumedCalories(), total.foodRecordedDays()) + " kcal", details));
+                }
+                if (total.exerciseRecordedDays() > 0) {
+                    List<String> details = new ArrayList<>();
+                    details.add("운동 " + total.exerciseRecordedDays() + "일 기록");
+                    if (total.burnedCalories() != null) details.add("기록 소모량 " + total.burnedCalories() + " kcal");
+                    selected.add(new EvidenceCard("EXERCISE", "운동 기록", total.exerciseMinutes() == null
+                            ? "운동 시간 미확인" : total.exerciseMinutes() + "분", details));
+                }
+            } else {
+                selected.add(new EvidenceCard("RECORD", "확인한 기록", fact.text(), List.of()));
+            }
+        }
+        return selected.stream().distinct().limit(4).toList();
     }
     public RecordInsight fallback() {
         boolean food = data.totals().foodRecordCount() > 0, exercise = data.totals().exerciseRecordCount() > 0;

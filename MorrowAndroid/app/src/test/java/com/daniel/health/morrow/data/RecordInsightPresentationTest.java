@@ -72,6 +72,100 @@ public final class RecordInsightPresentationTest {
         assertFalse(ChatPresentation.parse(source).available()); assertFalse(ChatPresentation.parse(source).hasRecordInsight());
     }
 
+    @Test public void evidenceCardsRetainServerValuesWithoutParsingTheOriginalEvidence() {
+        JsonObject source = payload(); block(source).add("evidenceCards", evidenceCards());
+        ChatPresentation.Block parsed = ChatPresentation.parse(source).blocks.get(0);
+        assertEquals(3, parsed.evidenceCards.size());
+        ChatPresentation.EvidenceCard weight = parsed.evidenceCards.get(0);
+        assertEquals("WEIGHT", weight.category); assertEquals("체중 변화", weight.title);
+        assertEquals("63.4 → 62.2 kg", weight.value);
+        assertEquals("11/1~11/13 · 13일 측정", weight.details.get(0));
+        assertEquals("1689.2 kcal", parsed.evidenceCards.get(1).value);
+        assertEquals("식사 13일 기록 · 기록한 날 기준 평균", parsed.evidenceCards.get(1).details.get(0));
+        assertEquals("390분", parsed.evidenceCards.get(2).value);
+        assertEquals("운동 11일 기록", parsed.evidenceCards.get(2).details.get(0));
+        assertEquals("기록 소모량 2019 kcal", parsed.evidenceCards.get(2).details.get(1));
+        assertEquals("24일에는 식사 4건이 기록돼 있어요.", parsed.insight.evidence.get(0));
+        assertThrows(UnsupportedOperationException.class, () -> parsed.evidenceCards.clear());
+        assertThrows(UnsupportedOperationException.class, () -> weight.details.clear());
+        block(source).getAsJsonArray("evidenceCards").get(0).getAsJsonObject().addProperty("value", "changed");
+        assertEquals("63.4 → 62.2 kg", weight.value);
+    }
+
+    @Test public void absentOrEmptyCardsKeepTheOriginalInsightAvailable() {
+        for (String value : new String[]{null, "[]", "null"}) {
+            JsonObject source = payload();
+            if (value != null) block(source).add("evidenceCards", JsonParser.parseString(value));
+            ChatPresentation parsed = ChatPresentation.parse(source);
+            assertTrue(parsed.hasRecordInsight()); assertTrue(parsed.blocks.get(0).evidenceCards.isEmpty());
+            assertEquals(2, parsed.blocks.get(0).insight.evidence.size());
+        }
+    }
+
+    @Test public void malformedOptionalCardsDoNotHideTheInsightOrLegacyEvidence() {
+        for (String value : new String[]{"{}", "true", "[null]", "[1]", "[{}]"}) {
+            JsonObject source = payload(); block(source).add("evidenceCards", JsonParser.parseString(value));
+            assertCardsFallBack(source);
+        }
+        for (String field : new String[]{"category", "title", "value", "details"}) {
+            JsonObject source = payload(); JsonArray cards = evidenceCards();
+            cards.get(0).getAsJsonObject().remove(field); block(source).add("evidenceCards", cards);
+            assertCardsFallBack(source);
+        }
+        for (String category : new String[]{"", "OTHER", "weight", "WEIGHT\n"}) {
+            JsonObject source = payload(); JsonArray cards = evidenceCards();
+            cards.get(0).getAsJsonObject().addProperty("category", category); block(source).add("evidenceCards", cards);
+            assertCardsFallBack(source);
+        }
+        for (String field : new String[]{"title", "value"}) {
+            for (String value : new String[]{"", "  ", "가".repeat(field.equals("title") ? 25 : 181), "앞\n뒤"}) {
+                JsonObject source = payload(); JsonArray cards = evidenceCards();
+                cards.get(0).getAsJsonObject().addProperty(field, value); block(source).add("evidenceCards", cards);
+                assertCardsFallBack(source);
+            }
+        }
+        for (String details : new String[]{"null", "{}", "[1]", "[\"\"]", "[\"a\",\"b\",\"c\",\"d\"]"}) {
+            JsonObject source = payload(); JsonArray cards = evidenceCards();
+            cards.get(0).getAsJsonObject().add("details", JsonParser.parseString(details)); block(source).add("evidenceCards", cards);
+            assertCardsFallBack(source);
+        }
+        JsonObject source = payload(); JsonArray cards = evidenceCards();
+        cards.get(0).getAsJsonObject().add("details", JsonParser.parseString("[\"" + "가".repeat(101) + "\"]"));
+        block(source).add("evidenceCards", cards); assertCardsFallBack(source);
+        source = payload(); cards = evidenceCards();
+        cards.add(cards.get(0).deepCopy()); cards.add(cards.get(1).deepCopy());
+        block(source).add("evidenceCards", cards); assertCardsFallBack(source);
+    }
+
+    @Test public void genericRecordCardsCanRetainLongEvidenceAndEmptyDetails() {
+        JsonObject source = payload();
+        block(source).add("evidenceCards", JsonParser.parseString("[{\"category\":\"RECORD\",\"title\":\"확인한 기록\","
+                + "\"value\":\"24일에는 식사 4건이 기록돼 있어요.\",\"details\":[]}]").getAsJsonArray());
+        ChatPresentation.Block parsed = ChatPresentation.parse(source).blocks.get(0);
+        assertEquals(1, parsed.evidenceCards.size()); assertTrue(parsed.evidenceCards.get(0).details.isEmpty());
+        assertEquals(parsed.insight.evidence.get(0), parsed.evidenceCards.get(0).value);
+        JsonObject card = block(source).getAsJsonArray("evidenceCards").get(0).getAsJsonObject();
+        card.addProperty("title", "가".repeat(24)); card.addProperty("value", "나".repeat(180));
+        card.add("details", JsonParser.parseString("[\"" + "다".repeat(100) + "\",\"짧은 보조 설명\",\"마지막 보조 설명\"]"));
+        ChatPresentation.EvidenceCard bounded = ChatPresentation.parse(source).blocks.get(0).evidenceCards.get(0);
+        assertEquals(24, bounded.title.length()); assertEquals(180, bounded.value.length());
+        assertEquals(3, bounded.details.size()); assertEquals(100, bounded.details.get(0).length());
+    }
+
+    private static void assertCardsFallBack(JsonObject source) {
+        ChatPresentation parsed = ChatPresentation.parse(source);
+        assertTrue(parsed.hasRecordInsight()); assertTrue(parsed.blocks.get(0).evidenceCards.isEmpty());
+        assertEquals(2, parsed.blocks.get(0).insight.evidence.size());
+    }
+    private static JsonArray evidenceCards() {
+        return JsonParser.parseString("[{\"category\":\"WEIGHT\",\"title\":\"체중 변화\",\"value\":\"63.4 → 62.2 kg\","
+                + "\"details\":[\"11/1~11/13 · 13일 측정\",\"-1.2 kg · 현재 목표 60 kg\"]},"
+                + "{\"category\":\"FOOD\",\"title\":\"기록일 평균 섭취\",\"value\":\"1689.2 kcal\","
+                + "\"details\":[\"식사 13일 기록 · 기록한 날 기준 평균\",\"단백질 평균 76.5 g\",\"현재 하루 섭취 목표 1780 kcal\"]},"
+                + "{\"category\":\"EXERCISE\",\"title\":\"운동 기록\",\"value\":\"390분\","
+                + "\"details\":[\"운동 11일 기록\",\"기록 소모량 2019 kcal\"]}]").getAsJsonArray();
+    }
+
     private static JsonObject block(JsonObject value) { return value.getAsJsonArray("blocks").get(0).getAsJsonObject(); }
     private static JsonObject insight(JsonObject value) { return block(value).getAsJsonObject("insight"); }
     private static JsonObject payload() {
