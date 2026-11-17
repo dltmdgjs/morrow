@@ -106,6 +106,79 @@ public final class RecordInsightLayoutTest {
         });
     }
 
+    @Test public void monthlyEvidenceShowsSeparateWeightFoodAndExerciseCardsWithoutDuplicatedParagraphs() {
+        main(() -> {
+            Context context = context(1f); ChatPresentationView view = view(context, monthlyPayload()); layout(view, context);
+            assertEquals(3, ((LinearLayout) tagged(view, "chat-insight-evidence")).getChildCount());
+            assertEquals("체중 변화", text(view, "chat-insight-evidence-card-0-title"));
+            assertEquals("63.4 → 62.2 kg", text(view, "chat-insight-evidence-card-0-value"));
+            assertEquals("기록일 평균 섭취", text(view, "chat-insight-evidence-card-1-title"));
+            assertEquals("1689.2 kcal", text(view, "chat-insight-evidence-card-1-value"));
+            assertEquals("식사 13일 기록 · 기록한 날 기준 평균", text(view, "chat-insight-evidence-card-1-detail-0"));
+            assertEquals("운동 기록", text(view, "chat-insight-evidence-card-2-title"));
+            assertEquals("390분", text(view, "chat-insight-evidence-card-2-value"));
+            assertEquals("운동 11일 기록", text(view, "chat-insight-evidence-card-2-detail-0"));
+            assertEquals("기록 소모량 2019 kcal", text(view, "chat-insight-evidence-card-2-detail-1"));
+            String visible = visibleText(view);
+            assertEquals(1, occurrences(visible, "내 기록에서 확인한 근거"));
+            assertEquals(1, occurrences(visible, "1689.2 kcal"));
+            assertFalse(visible.contains("기간 내 기록일 기준:"));
+            assertFalse(visible.contains("체중 11/1 63.4 → 11/13 62.2 kg"));
+            assertNotNull(tagged(view, "chat-insight-next-step"));
+            assertTextFits(view); capture(view, "record-insight-evidence-cards-synthetic.png");
+        });
+    }
+
+    @Test public void structuredEvidenceWrapsAtLargeFontWithoutClippingOrDroppingValues() {
+        main(() -> {
+            Context context = context(1.8f); ChatPresentationView view = view(context, monthlyPayload()); layout(view, context);
+            assertTextFits(view);
+            assertEquals("63.4 → 62.2 kg", text(view, "chat-insight-evidence-card-0-value"));
+            assertEquals("단백질 평균 76.5 g", text(view, "chat-insight-evidence-card-1-detail-1"));
+            assertEquals("현재 하루 섭취 목표 1780 kcal", text(view, "chat-insight-evidence-card-1-detail-2"));
+            assertEquals("기록 소모량 2019 kcal", text(view, "chat-insight-evidence-card-2-detail-1"));
+            capture(view, "record-insight-evidence-cards-large-font-synthetic.png");
+            view.setInsightDetailsExpanded(true); layout(view, context); assertTextFits(view);
+            assertTrue(visibleText(view).contains("기록된 식사만 합산했어요."));
+        });
+    }
+
+    @Test public void invalidOptionalCardsAndLegacyHistoryKeepOriginalEvidenceReadable() {
+        main(() -> {
+            Context context = context(1f);
+            for (String cards : new String[]{null, "[]", "[{\"category\":\"UNKNOWN\"}]"}) {
+                JsonObject source = payload();
+                if (cards != null) source.getAsJsonArray("blocks").get(0).getAsJsonObject().add("evidenceCards", JsonParser.parseString(cards));
+                ChatPresentationView view = view(context, source); layout(view, context);
+                assertNull(view.findViewWithTag("chat-insight-evidence-card-0"));
+                assertTrue(visibleText(view).contains("24일에는 식사 4건이 기록돼 있어요."));
+                assertTrue(visibleText(view).contains("24일에는 운동 65분이 기록돼 있어요."));
+                assertNotNull(view.findViewWithTag("chat-insight-headline")); assertTextFits(view);
+            }
+        });
+    }
+
+    private static JsonObject monthlyPayload() {
+        JsonObject source = payload(); source.getAsJsonArray("blocks").remove(1);
+        JsonObject block = source.getAsJsonArray("blocks").get(0).getAsJsonObject();
+        block.addProperty("title", "기록 분석");
+        block.addProperty("startDate", "2026-11-01"); block.addProperty("endDate", "2026-11-13");
+        JsonObject insight = block.getAsJsonObject("insight");
+        insight.addProperty("headline", "체중은 줄고 현재 목표와의 차이도 더 좁아졌어요");
+        insight.addProperty("meaning", "체중이 시작일보다 낮아졌고 목표 체중과의 간격도 줄었어요. 기록된 식사 평균 열량은 목표보다 낮았고 운동은 열한 날 기록됐어요.");
+        insight.addProperty("nextStep", "다음 점심에는 비빔밥을 골라보세요.");
+        insight.addProperty("totalDays", 13); insight.addProperty("foodRecordedDays", 13); insight.addProperty("exerciseRecordedDays", 11);
+        insight.add("evidence", JsonParser.parseString("[\"체중 11/1 63.4 → 11/13 62.2 kg(-1.2 kg, 13일 측정) · 현재 목표 60 kg과 차이 3.4 → 2.2 kg.\","
+                + "\"기간 내 기록일 기준: 식사 13일 평균 1689.2 kcal · 단백질 평균 76.5g(현재 하루 목표 1780 kcal) / 운동 11일 · 390분 · 기록 소모 2019 kcal.\"]"));
+        block.add("evidenceCards", JsonParser.parseString("[{\"category\":\"WEIGHT\",\"title\":\"체중 변화\",\"value\":\"63.4 → 62.2 kg\","
+                + "\"details\":[\"11/1~11/13 · 13일 측정\",\"-1.2 kg · 현재 목표 60 kg\",\"목표와의 차이 3.4 → 2.2 kg\"]},"
+                + "{\"category\":\"FOOD\",\"title\":\"기록일 평균 섭취\",\"value\":\"1689.2 kcal\","
+                + "\"details\":[\"식사 13일 기록 · 기록한 날 기준 평균\",\"단백질 평균 76.5 g\",\"현재 하루 섭취 목표 1780 kcal\"]},"
+                + "{\"category\":\"EXERCISE\",\"title\":\"운동 기록\",\"value\":\"390분\","
+                + "\"details\":[\"운동 11일 기록\",\"기록 소모량 2019 kcal\"]}]"));
+        return source;
+    }
+
     private static ChatPresentationView view(Context context, JsonObject payload) { return new ChatPresentationView(context, ChatPresentation.parse(payload), null); }
     private static void main(Runnable action) { InstrumentationRegistry.getInstrumentation().runOnMainSync(action); }
     private static Context context(float scale) {

@@ -113,13 +113,39 @@ public final class ChatPresentationView extends LinearLayout {
         coverage.setContentDescription(dates(block) + ", 앱 기록 범위, " + coverage.getText()); add(card, coverage, 9);
         TextView evidenceLabel = text(context, "내 기록에서 확인한 근거", 11, MUTED, true); add(card, evidenceLabel, 16);
         LinearLayout evidence = column(context); evidence.setTag("chat-insight-evidence");
-        for (String item : value.evidence) add(evidence, text(context, "• " + item, 12, INK, false), 6);
+        if (!block.evidenceCards.isEmpty()) {
+            for (int index = 0; index < block.evidenceCards.size(); index++)
+                add(evidence, evidenceCard(context, block.evidenceCards.get(index), index), 8);
+        } else {
+            // Existing conversations keep their exact evidence without reinterpreting prose as data.
+            for (String item : value.evidence) {
+                TextView fact = text(context, item, 12, INK, false);
+                fact.setPadding(dp(context, 12), dp(context, 12), dp(context, 12), dp(context, 12));
+                fact.setBackground(round(context, BG, 12, 0)); add(evidence, fact, 8);
+            }
+        }
         add(card, evidence, 0);
         LinearLayout next = column(context); next.setPadding(dp(context, 12), dp(context, 12), dp(context, 12), dp(context, 12));
         next.setBackground(round(context, 0xFFF0F3FF, 12, 0));
         add(next, text(context, "다음 행동", 11, BLUE, true), 0);
         TextView action = text(context, value.nextStep, 13, INK, true); action.setTag("chat-insight-next-step"); add(next, action, 6);
         add(card, next, 16); return card;
+    }
+    private LinearLayout evidenceCard(Context context, ChatPresentation.EvidenceCard value, int index) {
+        String tag = "chat-insight-evidence-card-" + index;
+        LinearLayout card = column(context); card.setTag(tag);
+        card.setPadding(dp(context, 12), dp(context, 12), dp(context, 12), dp(context, 12));
+        card.setBackground(round(context, BG, 12, 0));
+        TextView title = text(context, value.title, 11, MUTED, true); title.setTag(tag + "-title");
+        ViewCompat.setAccessibilityHeading(title, true); add(card, title, 0);
+        boolean metric = !"RECORD".equals(value.category);
+        TextView fact = text(context, value.value, metric ? 18 : 12, INK, metric);
+        fact.setTag(tag + "-value"); add(card, fact, 6);
+        for (int detail = 0; detail < value.details.size(); detail++) {
+            TextView line = text(context, value.details.get(detail), 11, MUTED, false);
+            line.setTag(tag + "-detail-" + detail); add(card, line, detail == 0 ? 8 : 4);
+        }
+        return card;
     }
     /** Restore per-message UI state without treating restoration as another user action. */
     public void setInsightDetailsExpanded(boolean expanded) {

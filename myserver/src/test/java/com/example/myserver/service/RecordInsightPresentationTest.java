@@ -89,6 +89,79 @@ class RecordInsightPresentationTest {
         assertThat(new ChatPresentationResponse(1, List.of(block(null))).isValid()).isFalse();
     }
 
+    @Test void optionalEvidenceCardsRoundTripAtBlockLevelWithoutChangingLegacyInsightKeys() throws Exception {
+        var cards = List.of(new EvidenceCard("WEIGHT", "체중 변화", "63.4 → 62.2 kg", List.of("11/1 → 11/13 · 13일 측정")),
+                new EvidenceCard("FOOD", "기록일 평균 섭취", "1689.2 kcal", List.of("식사 13일 기록 · 기록한 날 기준 평균")));
+        var food = mock(FoodMasterService.class); var health = mock(AiHealthDataToolService.class);
+        var attempt = new ChatPresentationAssembler(json, food, health).newAttempt(7L, null);
+        attempt.showRecordInsight(insight(), cards);
+        assertThat(attempt.presentation()).isNull();
+        attempt.accept("getRecordAnalysis", json.writeValueAsString(data()));
+        attempt.showRecordInsight(insight(), cards);
+        var result = attempt.presentation();
+        assertThat(result).isNotNull(); assertThat(result.isValid()).isTrue();
+        assertThat(result.blocks().get(0).evidenceCards()).containsExactlyElementsOf(cards);
+        assertThat(result.blocks().get(0).insight()).isEqualTo(insight());
+        String encoded = ChatPresentationCodec.encode(result);
+        assertThat(ChatPresentationCodec.decode(encoded)).isEqualTo(result);
+        var snapshot = json.readTree(encoded);
+        assertThat(snapshot.get("blocks").get(0).get("insight").size()).isEqualTo(8);
+        assertThat(snapshot.get("blocks").get(0).get("insight").has("evidenceCards")).isFalse();
+        verifyNoInteractions(food, health);
+    }
+
+    @Test void missingAndNullHistoricalCardsStayEmptyAndOriginalEvidenceIsPreserved() throws Exception {
+        var tree = (com.fasterxml.jackson.databind.node.ObjectNode) json.valueToTree(new ChatPresentationResponse(1, List.of(block(insight()))));
+        var first = (com.fasterxml.jackson.databind.node.ObjectNode) tree.get("blocks").get(0);
+        first.remove("evidenceCards");
+        var historical = ChatPresentationCodec.decode(json.writeValueAsString(tree));
+        assertThat(historical).isNotNull(); assertThat(historical.blocks().get(0).evidenceCards()).isEmpty();
+        assertThat(historical.blocks().get(0).insight()).isEqualTo(insight());
+        first.putNull("evidenceCards");
+        var nullCards = ChatPresentationCodec.decode(json.writeValueAsString(tree));
+        assertThat(nullCards).isEqualTo(historical);
+    }
+
+    @Test void evidenceCardBoundsRejectUnknownCategoriesDuplicateRowsAndOversizedText() {
+        var good = new EvidenceCard("RECORD", "확인한 기록", "선택한 원문", List.of());
+        assertThat(withCards(List.of(good)).isValid()).isTrue();
+        for (var invalid : List.of(new EvidenceCard(null, "제목", "값", List.of()),
+                new EvidenceCard("UNKNOWN", "제목", "값", List.of()), new EvidenceCard("FOOD", "가".repeat(25), "값", List.of()),
+                new EvidenceCard("FOOD", "", "값", List.of()), new EvidenceCard("FOOD", "제목", "", List.of()),
+                new EvidenceCard("FOOD", "제목", "가".repeat(181), List.of()),
+                new EvidenceCard("FOOD", "제목", "값", List.of("가".repeat(101))),
+                new EvidenceCard("FOOD", "제목", "값", List.of("하나", "둘", "셋", "넷")),
+                new EvidenceCard("FOOD", "제목", "값", List.of("중복", "중복")),
+                new EvidenceCard("FOOD", "제목", "줄\n바꿈", List.of()))) {
+            var response = withCards(List.of(invalid));
+            assertThat(response.isValid()).isFalse(); assertThat(ChatPresentationCodec.encode(response)).isNull();
+        }
+        assertThat(withCards(List.of(good, good)).isValid()).isFalse();
+        var four = IntStream.range(0, 4).mapToObj(index -> new EvidenceCard("RECORD", "확인한 기록", "기록 " + index, List.of())).toList();
+        assertThat(withCards(four).isValid()).isTrue();
+        var five = new ArrayList<>(four); five.add(new EvidenceCard("RECORD", "확인한 기록", "다섯째", List.of()));
+        assertThat(withCards(five).isValid()).isFalse();
+        var nonInsight = new Block("NUTRIENT_PROGRESS", "섭취 기록", START.toString(), START.toString(),
+                new Nutrition(0d, null, null, null), null, List.of(), List.of(), List.of(), List.of(), null, List.of(good));
+        assertThat(new ChatPresentationResponse(1, List.of(nonInsight)).isValid()).isFalse();
+    }
+
+    @Test void evidenceCardListsAreDefensivelyCopiedAndCannotBeMutatedAfterAssembly() {
+        var details = new ArrayList<>(List.of("기록된 날 기준"));
+        var card = new EvidenceCard("FOOD", "기록일 평균 섭취", "100 kcal", details);
+        var cards = new ArrayList<>(List.of(card)); var response = withCards(cards);
+        details.clear(); cards.clear();
+        assertThat(response.blocks().get(0).evidenceCards()).containsExactly(card);
+        assertThat(card.details()).containsExactly("기록된 날 기준");
+        assertThatThrownBy(() -> response.blocks().get(0).evidenceCards().clear()).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> card.details().clear()).isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    private static ChatPresentationResponse withCards(List<EvidenceCard> cards) {
+        return new ChatPresentationResponse(1, List.of(new Block("RECORD_INSIGHT", "기록 분석", START.toString(), END.toString(),
+                null, null, List.of(), List.of(), List.of(), List.of(), insight(), cards)));
+    }
+
     private static void reject(RecordInsight insight) {
         var presentation = new ChatPresentationResponse(1, List.of(block(insight)));
         assertThat(presentation.isValid()).isFalse(); assertThat(ChatPresentationCodec.encode(presentation)).isNull();

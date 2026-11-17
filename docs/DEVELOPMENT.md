@@ -17,6 +17,10 @@
 - [기록 우선 코칭 생성기](../myserver/src/main/java/com/example/myserver/service/chatguard/RecordFirstCoachGenerator.java)
 - [코칭용 기록 구성](../myserver/src/main/java/com/example/myserver/service/chatguard/RecordCoachingContextService.java)
 
+기록 분석의 근거는 체중 변화·기록일 평균 섭취·운동 기록을 나누어 표시합니다. 서버가 선택된 근거와 같은 기록에서 카드용 수치와 보조 설명을 구성하며, Android가 답변 문장에서 숫자를 추출하지 않습니다. 기록이 없는 날을 평균의 분모에 넣거나 운동 소모량을 섭취량에서 빼지 않습니다.
+
+선택 필드인 `RECORD_INSIGHT` 블록의 `evidenceCards`를 사용하고 기존 `insight.evidence`는 그대로 보존합니다. 예전 앱은 기존 근거를 표시하며, 새 앱에서도 카드가 없는 과거 대화나 잘못된 선택 필드는 원문 근거로 돌아갑니다. 기존 대화·기록을 다시 저장하거나 DB 구조를 바꿀 필요는 없습니다. 새 분석의 수치 카드를 사용하려면 서버와 앱을 함께 업데이트해야 합니다.
+
 ### 2. 음식 인식과 영양 계산의 역할 분리
 
 음식 사진은 **음식명 인식 → DB 후보 검색 → 첫 후보 기본 선택 → 섭취량 조정 → 최종 저장** 순서로 처리합니다. 사용자는 다른 후보로 변경하거나 제외할 수 있고, DB에서 유효한 후보를 찾지 못한 음식은 계산 대상에서 제외합니다.

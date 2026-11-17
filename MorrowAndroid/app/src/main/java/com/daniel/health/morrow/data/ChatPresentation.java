@@ -40,6 +40,16 @@ public final class ChatPresentation {
         }
     }
 
+    /** Optional server-formatted facts. Never infer numeric values from the answer text. */
+    public static final class EvidenceCard {
+        public final String category, title, value;
+        public final List<String> details;
+        private EvidenceCard(String category, String title, String value, List<String> details) {
+            this.category = category; this.title = title; this.value = value;
+            this.details = Collections.unmodifiableList(details);
+        }
+    }
+
     public static final class Nutrition {
         public final BigDecimal calories, carbohydrate, protein, fat;
         private Nutrition(JsonObject value) {
@@ -119,15 +129,17 @@ public final class ChatPresentation {
         public final List<AnalysisOption> analysisOptions;
         public final List<Workout> workouts;
         public final RecordInsight insight;
+        public final List<EvidenceCard> evidenceCards;
         private Block(Type type, String title, LocalDate start, LocalDate end, Nutrition consumed,
                       Nutrition targets, List<Point> points, List<Meal> meals, List<AnalysisOption> options, List<Workout> workouts,
-                      RecordInsight insight) {
+                      RecordInsight insight, List<EvidenceCard> evidenceCards) {
             this.type = type; this.title = title; startDate = start; endDate = end;
             this.consumed = consumed; this.targets = targets;
             this.points = Collections.unmodifiableList(points); this.meals = Collections.unmodifiableList(meals);
             analysisOptions = Collections.unmodifiableList(options);
             this.workouts = Collections.unmodifiableList(workouts);
             this.insight = insight;
+            this.evidenceCards = Collections.unmodifiableList(evidenceCards);
         }
     }
 
@@ -244,7 +256,29 @@ public final class ChatPresentation {
             }
             if (!earliest.equals(start)) return null;
         }
-        return new Block(type, title, start, end, consumed, targets, points, meals, options, workouts, insight);
+        return new Block(type, title, start, end, consumed, targets, points, meals, options, workouts, insight,
+                insight == null ? new ArrayList<>() : evidenceCards(value));
+    }
+
+    /** A damaged optional enhancement must not hide an otherwise valid saved analysis. */
+    private static List<EvidenceCard> evidenceCards(JsonObject block) {
+        JsonArray rows = array(block, "evidenceCards");
+        List<EvidenceCard> cards = new ArrayList<>();
+        if (rows == null || rows.size() > 4) return cards;
+        Set<String> seen = new HashSet<>();
+        Set<String> fields = new HashSet<>(java.util.Arrays.asList("category", "title", "value", "details"));
+        for (JsonElement row : rows) {
+            if (!row.isJsonObject()) return new ArrayList<>();
+            JsonObject card = row.getAsJsonObject();
+            if (!fields.equals(card.keySet())) return new ArrayList<>();
+            String category = plain(card, "category", 12), title = plain(card, "title", 24), value = plain(card, "value", 180);
+            List<String> details = boundedTexts(card, "details", 0, 3, 100);
+            if (!("WEIGHT".equals(category) || "FOOD".equals(category) || "EXERCISE".equals(category) || "RECORD".equals(category))
+                    || title.isEmpty() || value.isEmpty() || details == null
+                    || !seen.add(category + "\u0000" + title + "\u0000" + value + "\u0000" + details)) return new ArrayList<>();
+            cards.add(new EvidenceCard(category, title, value, details));
+        }
+        return cards;
     }
 
     private static RecordInsight insight(JsonObject value, int rangeDays) {
